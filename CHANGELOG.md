@@ -42,6 +42,15 @@ None（逐条人工核对点**永不**进文档级摘要；其余 spec_unverifia
 「中和后 pH 6.88…请对照原页核对原值」、p27 三条、标记丢失 16 张全部存活。
 新增 3 条降噪单测（关键参数/按页卡存活 + 普通条目仍聚合）。
 
+**产物级复验（2026-10-30 12:36，干净工作区 `81a3fc1`，门禁 13/13 PASS）**：单独串行跑
+51 页真实语料 `slm_r8`（`review` 终态、225 条 findings）⇒ `scripts/score_real_run.py`：
+**M1 PASS**（p6「中和后 pH」1 条）、**M2 PASS**（p27 3 条，落在 2–3 的 pin 区间）；
+10 页 `试用批记录` `sy_r10` 判据 **4/4 PASS**（S5 回归钉命中）。M3（跨页「年份差 >10 年」
+重复报警）仍是已登记开放项，`criterion=false`，不计入 recall。
+⚠️ 首次复跑（`slm_r7`）失败属**同机并行**：51 页 e2e 与全量门禁（两个 `release_gate`
+实例）同时跑，单次 `GET /api/jobs` 响应被拖到 6.1s、超过驱动的 10s 读超时 ⇒ 驱动退出并
+kill 后端；后端日志显示 OCR 已 51/51 完成、Stage1 正常 ⇒ **非产品缺陷**，改为串行复跑。
+
 **0-84（企业代理写接口 403）**：`core/security.py` 新增 `allowed_hosts()` 读
 `PBC_ALLOWED_HOSTS`（逗号分隔、默认空）。`is_local_request` 在 Host 精确命中白名单时
 放行设置保存/`/api/shutdown`；Origin 仍须本机或同一白名单，第三方页面 CSRF 仍拒。
