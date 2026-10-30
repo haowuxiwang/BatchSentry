@@ -296,6 +296,75 @@ class TestIsLocalRequest:
         assert is_local_request(req) is True
 
 
+class TestProxyHostAllowlist:
+    """TODO 0-84：企业前置代理的显式 Host 白名单（`PBC_ALLOWED_HOSTS`）。
+
+    默认空集 ⇒ 单机行为零放宽；配置后只做**精确匹配**，且不信任
+    `X-Forwarded-Host`（客户端可伪造）。
+    """
+
+    def _make_request(self, host="", origin="", xfh=""):
+        req = MagicMock()
+        headers = {}
+        if host:
+            headers["host"] = host
+        if origin:
+            headers["origin"] = origin
+        if xfh:
+            headers["x-forwarded-host"] = xfh
+        req.headers = MagicMock()
+        req.headers.get = lambda key, default="": headers.get(key.lower(), default)
+        return req
+
+    def test_default_rejects_proxy_host(self, monkeypatch):
+        monkeypatch.delenv("PBC_ALLOWED_HOSTS", raising=False)
+        req = self._make_request(
+            host="pbc.pharma.example.com", origin="https://pbc.pharma.example.com"
+        )
+        assert is_local_request(req) is False
+
+    def test_allowlisted_domain_matches_any_port(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_HOSTS", "pbc.pharma.example.com")
+        for host in ("pbc.pharma.example.com", "PBC.PHARMA.EXAMPLE.COM:8443"):
+            req = self._make_request(host=host, origin="https://pbc.pharma.example.com")
+            assert is_local_request(req) is True, host
+
+    def test_allowlisted_host_port_is_exact(self, monkeypatch):
+        """条目带端口 ⇒ 只匹配该端口（防通配放宽）。"""
+        monkeypatch.setenv("PBC_ALLOWED_HOSTS", "pbc.pharma.example.com:8443")
+        req = self._make_request(
+            host="pbc.pharma.example.com:9443",
+            origin="https://pbc.pharma.example.com:9443",
+        )
+        assert is_local_request(req) is False
+
+    def test_allowlist_does_not_allow_other_host(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_HOSTS", "pbc.pharma.example.com")
+        req = self._make_request(host="evil.com:8000", origin="http://evil.com")
+        assert is_local_request(req) is False
+
+    def test_mismatched_origin_still_rejected(self, monkeypatch):
+        """Host 命中白名单但 Origin 来自第三方页面 ⇒ CSRF，仍拒。"""
+        monkeypatch.setenv("PBC_ALLOWED_HOSTS", "pbc.pharma.example.com")
+        req = self._make_request(
+            host="pbc.pharma.example.com", origin="https://evil.example.com"
+        )
+        assert is_local_request(req) is False
+
+    def test_forwarded_host_header_is_not_trusted(self, monkeypatch):
+        """`X-Forwarded-Host: localhost` 不能把外部 Host 洗白（可伪造）。"""
+        monkeypatch.delenv("PBC_ALLOWED_HOSTS", raising=False)
+        req = self._make_request(
+            host="evil.com:8000", origin="http://evil.com", xfh="localhost:8000"
+        )
+        assert is_local_request(req) is False
+
+    def test_localhost_still_allowed_with_allowlist(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_HOSTS", "pbc.pharma.example.com")
+        req = self._make_request(host="127.0.0.1:8000", origin="http://127.0.0.1:8000")
+        assert is_local_request(req) is True
+
+
 # ── redact_urls（P1-7）：签名 URL 反刍脱敏 ──────────────────────────────
 
 

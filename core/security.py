@@ -147,6 +147,35 @@ def validate_external_url(url: str, *, require_https: bool = False,
     return True, ""
 
 
+# ── 反向代理部署的 Host 白名单（TODO 0-84） ─────────────────────────────
+# 单机默认只接受 localhost/127.0.0.1/[::1]。企业前置代理（Nginx/Traefik
+# + SSO）会把 Host 改成对外域名 ⇒ 写接口（设置保存、/api/shutdown）全部
+# 403，"读得到、改不了"。这里给管理员一个**显式、精确匹配**的逃生口：
+# 把对外域名填进 `PBC_ALLOWED_HOSTS`（逗号分隔，默认空）。
+# 刻意**不**读 `X-Forwarded-Host` / `X-Forwarded-For` —— 这两个头由客户端
+# 可伪造，信任它们等于把写接口暴露给整段内网。代理只改 Host 到白名单值
+# 即可；未配置时行为与单机逐字一致（零放宽）。
+_ALLOWED_HOSTS_ENV = "PBC_ALLOWED_HOSTS"
+
+
+def allowed_hosts() -> set[str]:
+    """企业代理部署的 Host 白名单（小写、精确匹配）。
+
+    条目可写域名（匹配任意端口）或 `域名:端口`（只匹配该端口）；
+    默认空集 ⇒ 仅本机地址可用。
+    """
+    raw = os.getenv(_ALLOWED_HOSTS_ENV, "") or ""
+    return {h.strip().lower().rstrip(".") for h in raw.split(",") if h.strip()}
+
+
+def _host_name(host: str) -> str:
+    """去掉端口，保留 IPv6 方括号形态（"[::1]:8000" → "[::1]"）。"""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[: end + 1] if end != -1 else host
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
 def is_local_request(request) -> bool:
     """Return True if `request` originated from the local machine.
 
@@ -160,26 +189,33 @@ def is_local_request(request) -> bool:
     而非真实错误，排查极困难。
 
     Checks (in order):
-      1. Host header is localhost/127.0.0.1/[::1] (任意端口)
-      2. Origin header 如果存在，必须是 localhost/127.0.0.1 (任意端口)
+      1. Host header 是本机（localhost / 127.0.0.1 / [::1]，任意端口），
+         或**精确命中** `PBC_ALLOWED_HOSTS`（企业代理部署，TODO 0-84）
+      2. Origin header 如果存在，其主机必须是本机或同一白名单
          Origin 为空时（Electron 内部请求或非浏览器）允许通过，
-         因为 Host 已验证是本机
+         因为 Host 已验证
     """
     host = (request.headers.get("host") or "").lower()
-    if not host or not any(
-        host.startswith(p) for p in ("localhost:", "127.0.0.1:", "[::1]:")
-    ):
+    if not host:
+        return False
+    allowed = allowed_hosts()
+    local = any(host.startswith(p) for p in ("localhost:", "127.0.0.1:", "[::1]:"))
+    if not local and not (host in allowed or _host_name(host) in allowed):
         return False
     origin = (request.headers.get("origin") or "").lower()
     if not origin:
-        # 非浏览器请求（如 Electron 内部 fetch、curl）— Host 已验证本机
+        # 非浏览器请求（如 Electron 内部 fetch、curl）— Host 已验证
         return True
-    # Origin 存在时，必须是 localhost/127.0.0.1 (任意端口)
+    # Origin 存在时，必须是本机或白名单主机（防第三方页面 CSRF）
     try:
         from urllib.parse import urlparse
         parsed = urlparse(origin)
         origin_host = (parsed.hostname or "").lower()
-        return origin_host in ("localhost", "127.0.0.1", "::1")
+        return (
+            origin_host in ("localhost", "127.0.0.1", "::1")
+            or origin_host in allowed
+            or f"[{origin_host}]" in allowed
+        )
     except ValueError:
         return False
 

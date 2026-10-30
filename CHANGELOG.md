@@ -6,7 +6,7 @@
 ---
 
 ## [Unreleased]
-### 关键参数标记丢失的确定性兜底（Round 135，2026-10-30）—— 0-85 修复、发布披露
+### 关键参数标记丢失的确定性兜底 + 企业代理写接口白名单（Round 135，2026-10-30）—— 0-85 / 0-84 修复、发布披露
 
 **根因**：0-72 的护栏用「规格字面量锚点 + ▲/★ 前后窗口」判关键参数，而 `▲/★` 是否被
 OCR 保留**不确定**（同一份 51 页 PDF：`slm_r2` p6 保留、`slm_r3/r4` 丢失）⇒ p6 手写
@@ -29,6 +29,13 @@ OCR 保留**不确定**（同一份 51 页 PDF：`slm_r2` p6 保留、`slm_r3/r4
 - 真实 51 页缓存复验（`slm_r4` 页缓存重跑规则层）：39 条规则 findings、**16 张按页汇总卡**，
   p6 卡明确列出「中和后 pH（6.88）」「透出液体积（33.1m^3）」。
 - 产物级复跑见下节（新构建物）。
+
+**0-84（企业代理写接口 403）**：`core/security.py` 新增 `allowed_hosts()` 读
+`PBC_ALLOWED_HOSTS`（逗号分隔、默认空）。`is_local_request` 在 Host 精确命中白名单时
+放行设置保存/`/api/shutdown`；Origin 仍须本机或同一白名单，第三方页面 CSRF 仍拒。
+**不信任** `X-Forwarded-Host`/`X-Forwarded-For`（可伪造）；未配置时单机行为逐字不变。
+`DEPLOYMENT.md` 前置代理小节同步改写（含"白名单只写你确实做了 SSO 的域名"警告）。
+新增 7 条单测（含 X-Forwarded-Host 不洗白的阴性对照），`test_security.py` **54 passed**。
 
 **发布披露**：`PORTABLE_README.txt` 新增「数据与隐私」段（不收集遥测、页图/文本发往
 配置的 OCR/LLM、云端即数据出企业、内网需 `PBC_ALLOW_PRIVATE_ENDPOINTS=1`、未配置不出网、
