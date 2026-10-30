@@ -121,6 +121,63 @@ class TestInSpecKeyParamGoesToHuman:
         assert "09:52" in findings[0]["description"]
 
 
+#: 真实 p6 的「标记丢失」形态：正文 ▲ 被 OCR 丢弃，只剩页脚图例文字/字形。
+#: 项目 0-85 要求这种页在**每一次**运行都提示人工核对，而不依赖 OCR 是否保留 ▲。
+_REAL_TEXT_MARKER_LOST = (
+    "<td>中和：用磷酸调节 R2101 预处理罐发酵液 pH为 6.8~7.0。</td>"
+    "<td>中和后 pH</td><td>70 L</td>"
+    "...页脚...备注：▲有下划线标的为关键工艺参数，★有下划线标的为质量控制点。"
+)
+
+
+class TestMarkerLostFallback:
+    """0-85：图例声明存在、但 OCR 丢了 ▲/★ 时的按页汇总护栏。"""
+
+    def test_page_level_note_when_marker_lost(self):
+        pages = [_page(_REAL_TEXT_MARKER_LOST, parameters=[
+            _param("中和后 pH", "6.8~7.0", "6.88"),
+            _param("透出液体积", "30~35", "33.1", unit="m^3"),
+        ])]
+        findings, llm_queue = _run(pages)
+        assert llm_queue == []
+        assert len(findings) == 1, "逐参数会淹没队列，必须按页汇总为一条"
+        f = findings[0]
+        assert f["type"] == "spec_unverifiable"
+        assert f["severity"] == "info"
+        assert f["ocr_text"] == "key_marker_lost page=6 count=2"
+        assert "pH" in f["description"] and "2 个" in f["description"]
+        # 判定本身仍是合格；只是不再"静默"
+        params = pages[0]["data"]["steps"][0]["parameters"]
+        assert [p["in_spec"] for p in params] == [True, True]
+
+    def test_marker_present_keeps_per_param_finding(self):
+        """标记没丢时走原护栏，不应再叠一条按页汇总。"""
+        pages = [_page(_REAL_TEXT, parameters=[_param("中和后 pH", "6.8~7.0", "6.88")])]
+        findings, _ = _run(pages)
+        assert len(findings) == 1
+        assert not findings[0]["ocr_text"].startswith("key_marker_lost")
+
+    def test_printed_value_not_flagged_when_marker_lost(self):
+        pages = [_page(_REAL_TEXT_MARKER_LOST, parameters=[
+            _param("中和后 pH", "6.8~7.0", "6.88", source="printed")])]
+        findings, _ = _run(pages)
+        assert findings == []
+
+    def test_no_legend_no_fallback(self):
+        text = "中和：用磷酸调节 R2101 预处理罐发酵液 pH为 6.8~7.0。"
+        pages = [_page(text, parameters=[_param("中和后 pH", "6.8~7.0", "6.88")])]
+        findings, _ = _run(pages)
+        assert findings == []
+
+    def test_many_items_are_capped_in_description(self):
+        params = [_param(f"参数{i}", "1~2", "1.5") for i in range(9)]
+        pages = [_page(_REAL_TEXT_MARKER_LOST, parameters=params)]
+        findings, _ = _run(pages)
+        assert len(findings) == 1
+        assert "等 9 项" in findings[0]["description"]
+        assert findings[0]["ocr_text"].endswith("count=9")
+
+
 class TestCauseRegistration:
     def test_cause_maps_to_spec_unverifiable(self):
         """类型必须由根因派生（CR-12④），不得由调用方自选。"""

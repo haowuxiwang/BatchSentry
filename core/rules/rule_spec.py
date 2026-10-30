@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 #: 原页用来标注「关键工艺参数」「质量控制点」的符号（页脚有图例：
 #: 「▲有下划线标的为关键工艺参数，★有下划线标的为质量控制点」）。
 _KEY_MARKERS = ("▲", "★")
+#: 页脚图例的**文字**声明。OCR 可能丢掉 ▲/★ 字形，但图例文字通常还在；
+#: 只要本页声明过关键参数标记，就不能假设"没看到标记 ⇒ 不是关键参数"。
+_KEY_LEGEND_RE = re.compile(r"(关键工艺参数|质量控制点)")
 #: 标记与规格字面量的最大字符距离。取 90 是因为实测行文形如
 #: `▲pH为 6.8~7.0。` / `★...≤1.5`，而页脚图例里 ▲/★ 不跟规格字面量。
 _MARK_WINDOW_BEFORE = 12
@@ -82,6 +85,32 @@ def _key_param_marked(page_text: str, spec) -> bool:
     return False
 
 
+def _page_declares_key_markers(page_text: str) -> bool:
+    """本页是否**声明过**存在关键参数标记（只看图例文字，不依赖字形是否被 OCR 保留）。"""
+    return bool(page_text) and bool(_KEY_LEGEND_RE.search(str(page_text)))
+
+
+def _marker_lost_finding(page: int, items: list[dict]) -> dict:
+    """把"标记在 OCR 中丢失"的多个参数**按页汇总成一条**，避免逐参数淹没复核队列。"""
+    shown = "、".join(
+        f"{it['name']}（{it['raw']}{it.get('unit') or ''}）" for it in items[:8]
+    )
+    more = f" 等 {len(items)} 项" if len(items) > 8 else ""
+    return {
+        "page": page,
+        "type": "spec_unverifiable",
+        "severity": "info",
+        "description": (
+            f"第{page}页 有 {len(items)} 个手写参数带规格且判定为合格，但本页声明的"
+            f"关键参数标记（▲/★）未能在这些规格附近定位到（可能被 OCR 丢弃或位置漂移）"
+            f"⇒ 无法核定哪些属于关键参数，即使落在规格内也不能自动放行。"
+            f"涉及：{shown}{more}。请对照原页核对原值"
+        ),
+        "ocr_text": f"key_marker_lost page={page} count={len(items)}",
+        "operator": "",
+        "source": "rule",
+    }
+
 
 # ---------------------------------------------------------------------------
 # R3: param_out_of_spec (rule-judgable only; rest go to llm_queue)
@@ -94,24 +123,27 @@ def _check_param_out_of_spec(pages: list[dict], llm_queue: list[dict]) -> list[d
         pno = page["page"]
         # 关键参数标记只在**原文**里（结构化参数没有这一列），故整页取一次。
         page_text = page.get("raw_html") or ""
+        marker_lost: list[dict] = []
         for step in page["steps"]:
             step_no = step.get("step_no", "?")
             # single-value parameters
             for p in step.get("parameters", []) or []:
                 _judge_param(p, pno, step_no, p.get("name", ""), findings, llm_queue,
-                             page_text=page_text)
+                             page_text=page_text, marker_lost=marker_lost)
             # matrix cells
             for m_idx, m in enumerate(step.get("measurements", []) or []):
                 t = m.get("time", "")
                 for col, val in (m.get("values") or {}).items():
                     _judge_cell(val, pno, step_no, col, t, findings, llm_queue,
-                                page_text=page_text)
+                                page_text=page_text, marker_lost=marker_lost)
+        if marker_lost:
+            findings.append(_marker_lost_finding(pno, marker_lost))
     return findings
 
 
 def _judge_param(p: dict, page: int, step_no, name: str,
                  findings: list[dict], llm_queue: list[dict],
-                 page_text: str = "") -> Optional[bool]:
+                 page_text: str = "", marker_lost: Optional[list] = None) -> Optional[bool]:
     """单值参数判定 —— 只是 :func:`_judge_value` 的取字段壳（判定逻辑唯一）。"""
     res = _judge_value(
         page=page, step_no=step_no, name=name,
@@ -119,6 +151,7 @@ def _judge_param(p: dict, page: int, step_no, name: str,
         unit=p.get("unit") or "", kind=KIND_PARAM, where="",
         value_source=p.get("value_source"),
         findings=findings, llm_queue=llm_queue, page_text=page_text,
+        marker_lost=marker_lost,
     )
     if res is not None:
         p["in_spec"] = res
@@ -127,7 +160,7 @@ def _judge_param(p: dict, page: int, step_no, name: str,
 
 def _judge_cell(val: dict, page: int, step_no, col: str, t: str,
                 findings: list[dict], llm_queue: list[dict],
-                page_text: str = "") -> Optional[bool]:
+                page_text: str = "", marker_lost: Optional[list] = None) -> Optional[bool]:
     """矩阵单元格判定 —— 同上，只是 ``where`` 带时间点。"""
     res = _judge_value(
         page=page, step_no=step_no, name=col,
@@ -135,6 +168,7 @@ def _judge_cell(val: dict, page: int, step_no, col: str, t: str,
         unit=val.get("unit") or "", kind=KIND_CELL, where=t,
         value_source=val.get("value_source"),
         findings=findings, llm_queue=llm_queue, page_text=page_text,
+        marker_lost=marker_lost,
     )
     if res is not None:
         val["in_spec"] = res
@@ -144,7 +178,8 @@ def _judge_cell(val: dict, page: int, step_no, col: str, t: str,
 def _judge_value(*, page: int, step_no, name: str, spec, actual, unit: str,
                  kind: str, where: str, value_source,
                  findings: list[dict], llm_queue: list[dict],
-                 page_text: str = "") -> Optional[bool]:
+                 page_text: str = "",
+                 marker_lost: Optional[list] = None) -> Optional[bool]:
     """参数/单元格的**唯一**判定实现。
 
     返回 ``True``（合规）/ ``False``（超差）/ ``None``（不可判，已分流）。
@@ -236,6 +271,14 @@ def _judge_value(*, page: int, step_no, name: str, spec, actual, unit: str,
                 desc_value=actual_num, raw_value=actual, unit=unit or "",
                 spec=spec, where=where,
             ))
+        elif (value_source == "handwritten" and marker_lost is not None
+              and _page_declares_key_markers(page_text)):
+            # TODO 0-85：本页图例声明存在 ▲/★，但 OCR 未在规格附近保留标记
+            # ⇒ "没看到标记"不能证明"不是关键参数"。逐参数不发卡片（实测 51 条
+            # 会淹没队列），改为按页汇总一条人工核对提示。
+            marker_lost.append({
+                "name": name, "raw": actual, "unit": unit or "", "spec": spec,
+            })
         return True
 
     # ③ 越界可信度 —— 这个"越界"本身可信吗？（CR-12 ①②）
