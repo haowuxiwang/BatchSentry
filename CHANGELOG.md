@@ -51,6 +51,10 @@ None（逐条人工核对点**永不**进文档级摘要；其余 spec_unverifia
 实例）同时跑，单次 `GET /api/jobs` 响应被拖到 6.1s、超过驱动的 10s 读超时 ⇒ 驱动退出并
 kill 后端；后端日志显示 OCR 已 51/51 完成、Stage1 正常 ⇒ **非产品缺陷**，改为串行复跑。
 
+**取证工具加固（不入库）**：e2e 驱动凭据从硬编码外置到 `devlogs/_verify/secrets.local.json`
+（gitignored；缺字段点名报错，不降级成空串）；轮询改为容忍偶发超时（连续 3 次才终止，
+失败信息写明「宿主过载，不得与 gate 并行」）。改后 `sy_r11` 实跑 **4/4 PASS**。
+
 **0-84（企业代理写接口 403）**：`core/security.py` 新增 `allowed_hosts()` 读
 `PBC_ALLOWED_HOSTS`（逗号分隔、默认空）。`is_local_request` 在 Host 精确命中白名单时
 放行设置保存/`/api/shutdown`；Origin 仍须本机或同一白名单，第三方页面 CSRF 仍拒。
