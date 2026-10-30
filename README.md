@@ -43,7 +43,7 @@ BatchSentry 是面向制药企业的批生产记录（BPR）审核工具，通�
 ## 下载与校验（Release）
 
 Windows 便携版发布在 [GitHub Releases](../../releases)：下载
-`BatchSentry-Portable-<版本>-win-x64.zip`，解压后双击 `BatchSentry.exe`（无需安装；
+`BatchSentry-Portable-<版本>-<构建日期>.zip`（如 `BatchSentry-Portable-1.2.3-20261030.zip`），解压后双击 `BatchSentry.exe`（无需安装；
 配置与数据在 `%APPDATA%\PBC\`）。源码构建见 [生产打包](#生产打包便携版)。
 
 - **校验完整性**：Release 页附同名 `.sha256` 文件；`Get-FileHash .\*.zip -Algorithm SHA256`
