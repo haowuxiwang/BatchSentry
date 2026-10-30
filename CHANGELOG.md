@@ -30,6 +30,18 @@ OCR 保留**不确定**（同一份 51 页 PDF：`slm_r2` p6 保留、`slm_r3/r4
   p6 卡明确列出「中和后 pH（6.88）」「透出液体积（33.1m^3）」。
 - 产物级复跑见下节（新构建物）。
 
+**产物级复验发现第二层根因（比标记丢失更致命）**：1.2.3 真实 51 页跑完后，
+p6 仍**没有** pH 提示。回查 `findings` 表：`spec_unverifiable` 只剩 1 条 ——
+`core/finding_noise.py::reduce_completeness_noise` 因「既多又广」把
+**33 条「单位不一致」**与关键参数提示**按 type 合并**成一条文档级摘要
+（label 只描述单位不一致），p6 的提示被整组吞掉。
+→ `make_oos_finding` 增加**不落库**的根因回带字段 `_agg_cause`；
+`noise_group_key` 对 `key_param_unverified` / `key_marker_lost` 直接返回
+None（逐条人工核对点**永不**进文档级摘要；其余 spec_unverifiable 仍按原策略
+聚合）。用 r6 页缓存重放整条 Stage3 降噪链复验：35 条保留、p6 出现
+「中和后 pH 6.88…请对照原页核对原值」、p27 三条、标记丢失 16 张全部存活。
+新增 3 条降噪单测（关键参数/按页卡存活 + 普通条目仍聚合）。
+
 **0-84（企业代理写接口 403）**：`core/security.py` 新增 `allowed_hosts()` 读
 `PBC_ALLOWED_HOSTS`（逗号分隔、默认空）。`is_local_request` 在 Host 精确命中白名单时
 放行设置保存/`/api/shutdown`；Origin 仍须本机或同一白名单，第三方页面 CSRF 仍拒。

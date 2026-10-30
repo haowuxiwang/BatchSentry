@@ -46,6 +46,12 @@ SEVERITY_RANK: dict[str, int] = {"critical": 3, "warning": 2, "info": 1}
 AGG_KEY = "_agg_key"
 #: 重建文案的结构化部件（同上，不落库）
 AGG_PARTS = "_agg_parts"
+#: 根因回带字段（不落库）。降噪层（`core/finding_noise.py`）据此识别
+#: **必须逐条可见**的条目 —— 实测 2026-10-30（0-85）：33 条「单位不一致」
+#: 触发文档级聚合，把同类型的关键参数提示整组吞成 1 条，p6 的 pH 提示消失。
+AGG_CAUSE = "_agg_cause"
+#: 「标记丢失」按页汇总卡的根因值（由 `rule_spec._marker_lost_finding` 携带）。
+AGG_CAUSE_KEY_MARKER_LOST = "key_marker_lost"
 
 # 根因标签（**唯一**定义处；聚合键与文案分支都引用它，禁止散落字符串）
 CAUSE_UNIT_MISMATCH = "unit_mismatch"
@@ -162,6 +168,7 @@ def make_oos_finding(
     }
     f[AGG_PARTS] = parts
     f[AGG_KEY] = make_key(parts)
+    f[AGG_CAUSE] = cause
     return f
 
 

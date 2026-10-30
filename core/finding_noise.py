@@ -39,6 +39,12 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from core.rules.finding_aggregate import (
+    AGG_CAUSE,
+    AGG_CAUSE_KEY_MARKER_LOST,
+    CAUSE_KEY_PARAM_UNVERIFIED,
+)
+
 # 结构性缺失的机器可读标记（来自 core/rules/rule_doc.py 的 ocr_text）。
 # tests/unit/test_finding_noise.py 锁定该契约：rule_doc 一旦改标记，测试立即失败。
 MARKER_TIME = "time=空"
@@ -56,6 +62,11 @@ EXTRACTION_KINDS: frozenset[str] = frozenset({"time"})
 # spec_unverifiable：实测值与规格单位/量纲不一致且无换算规则 —— 逐页报会
 # 淹没真正的越界项，聚合为一条更利于复核。
 AGGREGATABLE_TYPES: frozenset[str] = frozenset({"spec_unverifiable"})
+
+#: 见 `noise_group_key`：关键参数证据点必须逐条可见（0-85）。
+_NO_NOISE_CAUSES: frozenset[str] = frozenset({
+    CAUSE_KEY_PARAM_UNVERIFIED, AGG_CAUSE_KEY_MARKER_LOST,
+})
 
 # 摘要条目展示的页清单上限（描述文案里的样例）。
 _PAGE_SAMPLE = 12
@@ -180,7 +191,14 @@ def noise_group_key(finding: dict) -> str | None:
     """该 finding 归属的降噪分组键；None = 不参与降噪（高价值信号原样保留）。
 
     结构性缺失按 kind 细分（time/qa/...）；其余可聚合类型按 type 归组。
+
+    ⚠️ 关键参数类（`key_param_unverified` / `key_marker_lost`）**永不聚合**：
+    它们是"逐条都要人工对照原页"的证据点，不是模板级共性噪声。实测 0-85：
+    p6 的「中和后 pH」提示与 33 条「单位不一致」同属 spec_unverifiable，
+    被文档级摘要整组吞掉 ⇒ 复核员看不到最致命的那一条。
     """
+    if finding.get(AGG_CAUSE) in _NO_NOISE_CAUSES:
+        return None
     kind = structural_kind(finding)
     if kind is not None:
         return kind

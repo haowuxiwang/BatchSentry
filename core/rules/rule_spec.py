@@ -18,6 +18,8 @@ from core.rules.parsing import (
     value_shape_reason,
 )
 from core.rules.finding_aggregate import (
+    AGG_CAUSE,
+    AGG_CAUSE_KEY_MARKER_LOST,
     CAUSE_DECIMAL_LOSS,
     CAUSE_EDGE_MARGIN,
     CAUSE_HARD,
@@ -109,6 +111,8 @@ def _marker_lost_finding(page: int, items: list[dict]) -> dict:
         "ocr_text": f"key_marker_lost page={page} count={len(items)}",
         "operator": "",
         "source": "rule",
+        # 逐条人工核对点：不得被"spec_unverifiable 广泛共性问题"摘要吞掉（0-85）
+        AGG_CAUSE: AGG_CAUSE_KEY_MARKER_LOST,
     }
 
 

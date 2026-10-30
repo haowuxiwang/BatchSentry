@@ -160,6 +160,47 @@ class TestSpecUnverifiableGrouping:
         assert len(kept) == 20 and rep["aggregated"] == {}
 
 
+class TestKeyParamNeverAggregated:
+    """0-85 实测回归：关键参数提示被 spec_unverifiable 摘要整组吞掉。
+
+    真实 51 页（r6）：33 条「单位不一致」触发文档级聚合，p6 的
+    「中和后 pH」提示与它们同类型 ⇒ 一并消失，复核队列看不到最致命的一条。
+    """
+
+    @staticmethod
+    def _noise(page: int) -> dict:
+        return {"page": page, "type": "spec_unverifiable", "severity": "info",
+                "description": "单位不一致", "ocr_text": f"p{page}: spec= actual=1",
+                "source": "rule"}
+
+    def test_key_param_unverified_survives_summary(self):
+        keyp = {"page": 6, "type": "spec_unverifiable", "severity": "info",
+                "description": "第6页 参数 中和后 pH 来自手写…请对照原页核对原值",
+                "ocr_text": "中和后 pH: spec=6.8~7.0 value=6.88", "source": "rule",
+                "_agg_cause": "key_param_unverified"}
+        items = [self._noise(p) for p in range(1, 21)] + [keyp]
+        kept, rep = reduce_completeness_noise(items, total_pages=20)
+        assert rep["aggregated"]["spec_unverifiable"]["count"] == 20
+        assert keyp in kept, "关键参数提示不得被摘要吞掉"
+        assert len(kept) == 2
+
+    def test_marker_lost_card_survives_summary(self):
+        card = {"page": 6, "type": "spec_unverifiable", "severity": "info",
+                "description": "第6页 有 2 个手写参数…",
+                "ocr_text": "key_marker_lost page=6 count=2", "source": "rule",
+                "_agg_cause": "key_marker_lost"}
+        items = [self._noise(p) for p in range(1, 21)] + [card]
+        kept, rep = reduce_completeness_noise(items, total_pages=20)
+        assert card in kept
+        assert rep["aggregated"]["spec_unverifiable"]["count"] == 20
+
+    def test_plain_spec_unverifiable_still_aggregated(self):
+        """无关键参数回带字段的条目仍按原策略聚合（不误伤既有降噪）。"""
+        items = [self._noise(p) for p in range(1, 21)]
+        kept, rep = reduce_completeness_noise(items, total_pages=20)
+        assert len(kept) == 1 and rep["aggregated"]
+
+
 class TestMarkerContract:
     def test_rule_doc_still_emits_markers(self):
         """降噪依赖 rule_doc 的 ocr_text 标记；标记漂移则本测试失败。"""
