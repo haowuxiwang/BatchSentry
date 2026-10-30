@@ -40,6 +40,24 @@ BatchSentry 是面向制药企业的批生产记录（BPR）审核工具，通�
 - **飞书通知**：任务完成/部分完成/失败/取消时推送飞书（webhook 群机器人或自建应用 app_bot 私聊 DM，支持事件订阅 + 90 分钟去重缓存，通知失败不阻塞流水线）
 - **Electron 桌面应用**：Windows 便携版（解压即用），splash 启动、优雅关闭、卡死任务恢复
 
+## 下载与校验（Release）
+
+Windows 便携版发布在 [GitHub Releases](../../releases)：下载
+`BatchSentry-Portable-<版本>-win-x64.zip`，解压后双击 `BatchSentry.exe`（无需安装；
+配置与数据在 `%APPDATA%\PBC\`）。源码构建见 [生产打包](#生产打包便携版)。
+
+- **校验完整性**：Release 页附同名 `.sha256` 文件；`Get-FileHash .\*.zip -Algorithm SHA256`
+  的哈希须与文件内容逐字一致，不一致请勿运行。
+- **未签名**：构建物未做 Authenticode 签名，Windows 可能提示"未知发布者"；
+  请先校验哈希，再运行。
+- **数据出境**：程序本身不收集遥测，也不会在未配置服务时主动出网；但分析依赖
+  你配置的 OCR / LLM 服务 —— PDF 页图与页文本会发送到这些服务，使用云端服务
+  即意味着批记录数据离开本机（甚至离开企业）。内网部署请把端点指向企业内网并
+  设置 `PBC_ALLOW_PRIVATE_ENDPOINTS=1`（前置代理另需 `PBC_ALLOWED_HOSTS`）。
+  详见 zip 内 `PORTABLE_README.txt` 的「数据与隐私」。
+- **合规边界**：本工具是辅助复核工具，不替代人工放行；未做计算机化系统验证
+  （21 CFR Part 11 / GMP 附录 11），输出不得直接作为放行依据。
+
 ## 技术架构
 
 > 深度架构说明（为什么这样构建、成败案例、改动指南）见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
