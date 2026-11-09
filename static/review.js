@@ -203,6 +203,13 @@
       log.warn("goPage — out of range, aborted", { p, max: totalPages });
       return;
     }
+    // P1-2（对抗审查）：总览打开时会**隐藏页内清单**（`setOverviewOpen(true)`
+    // 把 #findings-list / #tier-bar 置为 hidden）。此前这里只 loadPageData，
+    // 底层页换了、总览面板还在 ⇒ 用户看到的是"点了没反应"，必须再点
+    // "返回本页"才发现已跳页。跳页前先收起总览（幂等，且同页跳转也给反馈）。
+    if (R.findings && typeof R.findings.setOverviewOpen === "function") {
+      R.findings.setOverviewOpen(false);
+    }
     if (p === currentPage) {
       log("goPage — same page, aborted");
       return;
@@ -378,6 +385,8 @@
     // 跨页总览的按钮监听（P1）。防御式：review-findings.js 缺席时不该连带
     // 废掉整个 DOMContentLoaded（后面的 PDF 初始化 / SSE 订阅都要跑）。
     if (R.findings && R.findings.initOverview) R.findings.initOverview();
+    // 标注模式开关（人工标注提效）。同样防御式：缺席不连带废掉后续初始化。
+    if (R.findings && R.findings.annotations) R.findings.annotations.init();
 
     // #135：首屏也应用一次页面级 UI（此前只有 AJAX/SSE 路径会调
     // updatePageLevelUI，DOMContentLoaded 不触发）⇒ 直接打开或刷新终态
@@ -513,6 +522,16 @@
     // 防御式取值：本处理器在**每次按键**上运行，一旦抛错会连带废掉全部键盘
     // 导航（比"方向键穿透"更糟）。故宁可 fail-open，不做无保护解引用。
     if (window.PBC && window.PBC.isDialogOpen && window.PBC.isDialogOpen()) {
+      return;
+    }
+    // 标注模式键位（↑↓ 选择 / Enter 确认 / R 拒绝 / C 修正 / S 跳过 / Esc 退出）。
+    // handleKey 返回 true = 已消费，必须 return —— 否则 ↑↓ 之外的方向键虽不冲突，
+    // 但 Esc 之类落到下面的分支会做错事（且未来加键位时容易漏守卫）。
+    if (
+      R.findings &&
+      R.findings.annotations &&
+      R.findings.annotations.handleKey(e)
+    ) {
       return;
     }
     if (e.key === "ArrowLeft") goPage(R.state.currentPage - 1);

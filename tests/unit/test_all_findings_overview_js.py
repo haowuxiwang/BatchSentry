@@ -432,3 +432,78 @@ class TestOverviewIsWired:
         dom = src.index('addEventListener("DOMContentLoaded"')
         call = src.index("R.findings.initOverview()")
         assert call > dom, "initOverview 调用点不在 DOMContentLoaded 之后"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 7. 从总览跳页：必须收起总览（否则"点了没反应"）
+# ─────────────────────────────────────────────────────────────────────
+_REVIEW_FILES = [*FILES, "review.js"]
+
+# review.js 在**加载期**只依赖 `R.progress.safeAutoReload`；其余协作者
+# （pageview / pageinfo / locate / suppressions）在 `loadPageData` 调用期解析，
+# 一并用最小桩顶上 —— 否则跳页后 loadPageData 抛 TypeError，node 以未处理
+# 拒绝退出，探针拿不到 JSON。
+_STUB_FOR_REVIEW_JS = _STUB + r"""
+globalThis.history = { pushState() {} };
+globalThis.PbcReview = {
+  progress: { safeAutoReload: () => {}, subscribe: () => {} },
+  pageview: { updatePageNavActive: () => {}, updatePdfDisplay: () => {} },
+  pageinfo: { applyInitialPageLevelUI: () => {}, updatePageLevelUI: () => {} },
+  locate: { htmlToText: (s) => String(s) },
+  suppressions: { loadSuppressions: async () => {} },
+};
+"""
+
+
+class TestJumpFromOverviewClosesIt:
+    """P1-2（对抗审查）：总览打开时它**隐藏了页内清单** ⇒ 只 loadPageData 会留下
+    总览面板，用户看到"点了没反应"，必须再点"返回本页"才发现已跳页。
+
+    真实探针：加载 review.js 后调用**生产** `goPage`，断言收起总览是同步发生的。
+    反向对照（开总览后不跳页）保持可见，证明不是"总览永远不可见"。
+    """
+
+    def _probe(self, body: str):
+        return run_js_async(
+            _REVIEW_FILES, _PRE + "\n" + body, stub=_STUB_FOR_REVIEW_JS,
+        )
+
+    def test_go_page_closes_overview_before_loading(self):
+        out = self._probe(
+            """
+R.state.currentPage = 1;
+R.state.totalPages = 3;
+queue([mkFinding(1, 1)], 1);
+await openOverview();
+const before = { panel: shown("all-findings-panel"), pageList: shown("findings-list") };
+R.goPage(2);
+// 不 await：收起总览必须在 goPage 内**同步**完成（loadPageData 之后才收，
+// 翻页失败的降级路径就会把用户留在总览里）
+const after = { panel: shown("all-findings-panel"), pageList: shown("findings-list") };
+await settle();
+console.log(JSON.stringify({ before: before, after: after }));
+"""
+        )
+        assert out["before"] == {"panel": True, "pageList": False}, out["before"]
+        assert out["after"]["panel"] is False, (
+            "跳页后总览仍打开 —— 点击总览里的页码看起来没反应"
+        )
+        assert out["after"]["pageList"] is True, "跳页后页内清单未恢复可见"
+
+    def test_same_page_jump_also_closes_overview(self):
+        """点"第 N 页"而 N 就是当前页时，也应收起总览给出可见反馈。"""
+        out = self._probe(
+            """
+R.state.currentPage = 2;
+R.state.totalPages = 3;
+queue([mkFinding(1, 2)], 1);
+await openOverview();
+R.goPage(2);
+console.log(JSON.stringify({
+  panel: shown("all-findings-panel"),
+  pageList: shown("findings-list"),
+}));
+"""
+        )
+        assert out["panel"] is False, "同页跳转后总览仍打开（看起来像点了没反应）"
+        assert out["pageList"] is True, "同页跳转后页内清单未恢复"
