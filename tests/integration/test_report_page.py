@@ -168,3 +168,36 @@ class TestMdEndpointContract:
         assert r.status_code == 200
         assert "text/markdown" in r.headers["content-type"]
         assert r.text.startswith("# GMP")
+
+
+class TestPrintStyles:
+    """P1-3（对抗审查）：打印时必须解除外壳的高度/滚动约束。
+
+    缺陷形态：``<body class="h-full flex flex-col">`` +
+    ``<main class="flex-1 overflow-y-auto">`` 在打印时按**滚动容器可视高度**
+    处理 —— 长报告只输出第一屏（GMP 导出件残缺，且看不出被裁过）。
+    """
+
+    def _print_block(self) -> str:
+        from pathlib import Path
+
+        src = (
+            Path(__file__).resolve().parents[2] / "templates" / "report.html"
+        ).read_text(encoding="utf-8")
+        start = src.index("@media print")
+        end = src.index("</style>", start)
+        return src[start:end]
+
+    def test_print_block_lifts_height_and_scroll(self):
+        block = self._print_block()
+        assert "height: auto" in block, "打印未解除 h-full —— 内容会被裁成第一屏"
+        assert "overflow: visible" in block, (
+            "打印未解除 overflow-y-auto —— 滚动区域内的内容不会输出"
+        )
+        assert "display: block" in block, "打印未把 flex 外壳改回块级流"
+
+    def test_header_is_not_printed(self):
+        block = self._print_block()
+        assert "header" in block and "display: none" in block, (
+            "屏幕顶栏会重复打印在每页（且挤占版面）"
+        )

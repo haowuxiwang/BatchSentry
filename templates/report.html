@@ -25,6 +25,14 @@
         #report-body hr { border: 0; border-top: 1px solid hsl(var(--border)); margin: 1.5rem 0; }
         /* GMP 阅读场景：内容多页滚动，打印时去掉外壳约束 */
         @media print {
+            /* P1-3（对抗审查）：外壳的 `h-full` + `overflow-y-auto` 在打印时会把
+               超出首屏的内容**裁掉**（浏览器按滚动容器的可视高度处理一页）——
+               长报告只能打出第一屏。打印必须解除全部高度/滚动约束，
+               并隐藏只在屏幕上需要的顶栏与跳转链接。 */
+            html, body { height: auto !important; }
+            body { display: block !important; }
+            header, .skip-link { display: none !important; }
+            #main-content { flex: none !important; overflow: visible !important; }
             #report-body { max-width: none; padding: 0; }
         }
     </style>
@@ -34,18 +42,18 @@
     <!-- ============= Top App Bar — 与 review.html 同构，保证外壳一致 ============= -->
     <header class="border-b border-border bg-background/80 backdrop-blur-sm sticky top-0 z-40">
         <div class="max-w-[1700px] mx-auto px-6 h-12 flex items-center gap-3">
-            <span class="text-[11px] font-medium text-muted-foreground tracking-wide uppercase">BatchSentry</span>
+            <span class="text-meta font-medium text-muted-foreground tracking-wide uppercase">BatchSentry</span>
             <span class="text-muted-foreground/40">/</span>
-            <a href="/" class="btn-press text-[13px] font-medium hover:text-muted-foreground transition-colors">
+            <a href="/" class="btn-press text-body font-medium hover:text-muted-foreground transition-colors">
                 批记录辅助审查
             </a>
             <span class="text-muted-foreground/40">/</span>
-            <span class="text-[13px] font-medium truncate max-w-[280px]">{{ filename }}</span>
-            <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span class="text-body font-medium truncate max-w-[280px]">{{ filename }}</span>
+            <span class="inline-flex items-center gap-1 text-meta text-muted-foreground">
                 <span class="w-1.5 h-1.5 rounded-full {{ status_dot_class }}"></span>
                 <span>{{ job_status_zh.get(status, status) }}</span>
             </span>
-            <span class="text-[11px] text-muted-foreground font-mono">{{ job_id }}</span>
+            <span class="text-meta text-muted-foreground font-mono">{{ job_id }}</span>
             <div class="flex-1"></div>
             <nav class="flex items-center gap-2" aria-label="页面导航">
                 <!-- 优雅返回主流程：回到该任务的复核页（浏览器后退的站内等价物） -->

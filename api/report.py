@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
 from db.client import get_db
+from db.audit import insert_audit
 from core.zh_map import zh_finding_status, zh_job_status, zh_severity
 from core.kb.retriever import dedup_refs_for_report
 
@@ -38,9 +39,8 @@ async def _audit_report_export(job_id: str, fmt: str, size: int) -> None:
     """
     try:
         db = await get_db()
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, ?, ?, datetime(\'now\',\'localtime\'))",
-            (job_id, "report_export", f"format={fmt} size={size}"),
+        await insert_audit(
+            db, job_id, "report_export", detail=f"format={fmt} size={size}",
         )
         await db.commit()
     except Exception as e:
@@ -82,7 +82,8 @@ async def _generate_report_md_cached(job_id: str) -> str:
     复核操作改变 findings 时，下次请求会因 key 变化而重新生成。
     """
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     job = await cursor.fetchone()
     if not job:
         raise HTTPException(404, "Job not found")
@@ -95,7 +96,7 @@ async def _generate_report_md_cached(job_id: str) -> str:
     findings = [dict(r) for r in await cursor.fetchall()]
 
     cursor = await db.execute(
-        "SELECT total_pages FROM jobs WHERE id = ?", (job_id,)
+        "SELECT total_pages FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,)
     )
     row = await cursor.fetchone()
     # 总页数以 jobs.total_pages 为准（OCR 时写入的物理页数，P1-4 保证
@@ -106,7 +107,9 @@ async def _generate_report_md_cached(job_id: str) -> str:
         cursor = await db.execute(
             "SELECT COUNT(*) FROM page_cache WHERE job_id = ?", (job_id,)
         )
-        total_pages = (await cursor.fetchone())[0]
+        _count_row = await cursor.fetchone()
+        assert _count_row is not None, "COUNT(*) 必返回一行"
+        total_pages = _count_row[0]
 
     # 缓存 key 的构成见后段 `cache_key`（对抗审查 R84 第二十四批：改为对
     # **渲染输入**取内容摘要）。此处不再单独算 last_id / status_hash —— 二者
@@ -194,7 +197,7 @@ async def _generate_report_md_cached(job_id: str) -> str:
             return _report_cache[cache_key]
 
     # 生成报告（在锁外执行，避免长时间持锁）
-    md = _generate_markdown(job, findings, total_pages, exemptions,
+    md = _generate_markdown(dict(job), findings, total_pages, exemptions,
                             empty_pages=empty_pages,
                             unanalyzed_pages=unanalyzed_pages,
                             review_stats=review_stats,
@@ -239,7 +242,8 @@ async def download_report_json(job_id: str, request: Request = None):
     if request is not None and not is_local_request(request):
         raise HTTPException(403, "Forbidden (non-local request)")
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     job = await cursor.fetchone()
     if not job:
         raise HTTPException(404, "Job not found")
@@ -268,6 +272,12 @@ async def download_report_json(job_id: str, request: Request = None):
     #   · error_message  —— 任务级原因（页级原因在 findings/页诊断里）。
     from api.jobs.status import _count_analyzed_pages, _parse_failed_pages
     pages_analyzed = await _count_analyzed_pages(db, job_id)
+    # B12-2：JSON 导出同样透出分流结果（每条带 needs_manual_check + 独立计数），
+    # 下游不必再自己按 evidence_strength 猜（字段语义唯一来源在 core）。
+    from core.finding_quality import needs_manual_check
+    for f in findings:
+        f["needs_manual_check"] = needs_manual_check(f)
+    manual_check_count = sum(1 for f in findings if f["needs_manual_check"])
     await _audit_report_export(job_id, "json", len(findings))
     return {
         # v9: 对外 JSON 报告加版本字段 —— 后续列演进（如 kb_refs）时
@@ -291,9 +301,37 @@ async def download_report_json(job_id: str, request: Request = None):
         },
         "findings": findings,
         "count": len(findings),
+        "manual_check_count": manual_check_count,
         "ocr_exemptions": exemptions,
         "review_stats": review_stats,
     }
+
+
+def _append_manual_check_section(lines: list[str], manual: list[dict], esc) -> None:
+    """B12-2：追加「需人工核对」章节（证据不足/未识别到，**不删除**）。
+
+    与主清单分离展示：这些条目说的是"系统没读到/读不清"，不是"记录有缺陷"。
+    放在报告附录里保证条目不丢（防假删），同时不污染主问题清单的结论。
+    """
+    lines.append("---")
+    lines.append("")
+    lines.append("## 需人工核对（证据不足 / 未识别到）")
+    lines.append("")
+    lines.append(
+        "> 以下条目**不计入主问题清单**：系统未能从 OCR 结果确认签名/勾选的真实"
+        "状态（手写漏识别、手绘勾选无法判读等）。请对照 PDF 原页逐条核对后"
+        "再判定是否构成缺陷。"
+    )
+    lines.append("")
+    for f in manual:
+        lines.append(
+            f"- **第{f['page']}页** | `{esc(f['type'])}` "
+            f"{esc(zh_finding_status(f['status']))}"
+        )
+        lines.append(f"  - {esc(f['description'])}")
+        if f.get("ocr_text"):
+            lines.append(f"  - OCR原文: `{esc(f['ocr_text'][:100])}`")
+        lines.append("")
 
 
 def _append_exemption_section(lines: list[str], exemptions: list[dict], esc) -> None:
@@ -401,6 +439,11 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
     """
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     failed_pages = sorted(failed_pages or [])
+    # B12-2：主清单与「需人工核对」集合在此分流（读侧唯一入口，见
+    # core.finding_quality.split_manual_check）。证据不足的条目**不删除** ——
+    # 报告附录仍逐条列出，只是不再混进主问题清单的结论里。
+    from core.finding_quality import split_manual_check
+    findings, manual_check = split_manual_check(findings)
     SeverityIcon = {"critical": "🔴", "warning": "🟡", "info": "🔵"}
     StatusIcon = {
         "pending": "⏳",
@@ -435,7 +478,9 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
         f"- **总页数**: {total_pages}",
         f"- **生成时间**: {now}",
         f"- **Job ID**: {job['id']}",
-        f"- **总 Findings**: {len(findings)}",
+        f"- **总 Findings**: {len(findings) + len(manual_check)}"
+        + (f"（主清单 {len(findings)} 条 + 需人工核对 {len(manual_check)} 条）"
+           if manual_check else ""),
     ]
     if failed_pages:
         lines.append(
@@ -461,7 +506,7 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
 
     # 空报告文案：无 findings 时明确告知"未发现问题"，而不是只输出
     # 空分组（复核者导出空报告会困惑是否数据丢失）
-    if not findings:
+    if not findings and not manual_check:
         lines.append("## Findings 列表")
         lines.append("")
         lines.append("未发现问题。")
@@ -483,6 +528,12 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
             lines.append("✅ 未发现问题，无需人工复核。")
         lines.append("")
         return "\n".join(lines)
+
+    # 主清单为空、但有证据不足的条目：不能写"未发现问题"（那会把「没读到」
+    # 说成「没问题」），也不能把它们塞回主清单 —— 明示地去附录核对。
+    if not findings:
+        lines.append("主问题清单未发现问题。")
+        lines.append("")
 
     # Group by severity
     for sev in ["critical", "warning", "info"]:
@@ -509,6 +560,10 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
                 lines.append(f"  - 审查员备注: {esc(f['reviewer_note'])}")
             lines.append("")
 
+    # B12-2：证据不足的条目单独成章（不删除、不混入主清单）
+    if manual_check:
+        _append_manual_check_section(lines, manual_check, esc)
+
     # 门禁 2（OCR 金标发布门禁）：豁免页清单 — 人工已核对原图的 OCR
     # 不完整页面，在报告中显式列出，GMP 审计可追溯。
     if exemptions:
@@ -529,12 +584,16 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
         )
         lines.append("")
         for meta, _refs in _group_kb(kb_cited):
-            title = meta.get("title") or meta.get("source_id") or "未标注来源"
+            # P1-4（对抗审查）：本段此前只转义了条文正文（`esc(body)`），标题/
+            # 文号/版本/条号/章名都直出 —— 而报告页把生成的 HTML 以 Markup
+            # 免转义注入模板（`{{ report_html }}`），注入点就在这里。知识库
+            # 虽是本地 JSON，仍按"无信任数据"处理（防数据文件被替换/导入污染）。
+            title = esc(meta.get("title") or meta.get("source_id") or "未标注来源")
             bits = []
             if meta.get("document_no"):
-                bits.append(str(meta["document_no"]))
+                bits.append(esc(meta["document_no"]))
             if meta.get("version"):
-                bits.append(f"版本 {meta['version']}")
+                bits.append(f"版本 {esc(meta['version'])}")
             suffix = f"（{'，'.join(bits)}）" if bits else ""
             lines.append(f"### {title}{suffix}")
             lines.append("")
@@ -545,7 +604,8 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
                         or (e or {}).get("text_kind") or "original")
                 mark = "" if kind == "original" else "（要点摘编）"
                 lines.append(
-                    f"#### {r['label']}{mark}（{r.get('chapter', '')}）"
+                    f"#### {esc(r['label'])}{mark}"
+                    f"（{esc(r.get('chapter', '') or '')}）"
                 )
                 lines.append("")
                 lines.append(esc(body))
