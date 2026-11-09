@@ -83,6 +83,20 @@ CREATE TABLE IF NOT EXISTS audit_log (
     row_hash TEXT
 );
 
+CREATE TABLE IF NOT EXISTS audit_anchor (
+    -- v19：审计链尾部锚点（单行）。链的 prev_hash 串联**看不到整段删尾**
+    -- （剩余行仍然自洽），故把「已确认的链尾状态」独立存在本表：首行 hash /
+    -- 行数 / 尾行 hash。写入由 `db/audit.insert_audit` 随同一事务更新，
+    -- 校验由 `db/audit.verify_audit_chain` 在链自洽后核对。
+    -- 本表与 audit_log 同库 ⇒ 能改库文件的人可以连锚点一起改；这是没有
+    -- 外部可信锚定时的固有上限，不主张能防"整库重写"。
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    head_hash TEXT NOT NULL DEFAULT '',
+    row_count INTEGER NOT NULL DEFAULT 0,
+    last_hash TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS llm_call_audit (
     -- GMP 审计追踪：记录每次 LLM 调用的 provider/model/prompt_version/token 用量
     -- 用于追溯"哪个模型的哪个版本给出了这条 finding"

@@ -69,6 +69,84 @@ async def test_deleted_middle_row_breaks_the_chain(test_db):
     assert "prev_hash" in result["reason"]
 
 
+# ── 尾部锚点（v19）────────────────────────────────────────────────────────
+# 只靠 prev_hash 串联，**整段删尾**不会留下断点；锚点负责把这个洞补上。
+
+
+@pytest.mark.asyncio
+async def test_anchor_tracks_chain_tail(test_db):
+    first_hash = await insert_audit(test_db, "job-1", "a", detail="d1")
+    last_hash = await insert_audit(test_db, "job-1", "b", detail="d2")
+    await test_db.commit()
+
+    cur = await test_db.execute(
+        "SELECT head_hash, row_count, last_hash FROM audit_anchor WHERE id = 1")
+    anchor = dict(await cur.fetchone())
+    assert anchor == {"head_hash": first_hash, "row_count": 2, "last_hash": last_hash}
+
+
+@pytest.mark.asyncio
+async def test_tail_truncation_is_detected(test_db):
+    """删掉最后一行：链本身仍然自洽（这正是旧的盲区），锚点必须判红。"""
+    for i in range(3):
+        await insert_audit(test_db, "job-1", f"a{i}", detail=f"d{i}")
+    await test_db.commit()
+
+    await test_db.execute("DELETE FROM audit_log WHERE id = 3")
+    await test_db.commit()
+
+    result = await verify_audit_chain(test_db)
+    assert result["ok"] is False, "整段删尾没有被发现 —— 锚点校验失效"
+    assert result["first_bad_id"] is None, "锚点只能说明尾部不完整，指不出行号"
+    assert "锚点" in result["reason"]
+    assert "截断" in result["reason"]
+
+
+@pytest.mark.asyncio
+async def test_missing_anchor_is_reported(test_db):
+    """锚点被删除/未迁移 ⇒ fail-closed，不得静默返回 ok。"""
+    await insert_audit(test_db, "job-1", "a", detail="d1")
+    await test_db.commit()
+    await test_db.execute("DELETE FROM audit_anchor")
+    await test_db.commit()
+
+    result = await verify_audit_chain(test_db)
+    assert result["ok"] is False
+    assert "缺少审计链锚点" in result["reason"]
+
+
+@pytest.mark.asyncio
+async def test_tampered_anchor_is_detected(test_db):
+    await insert_audit(test_db, "job-1", "a", detail="d1")
+    await test_db.commit()
+    await test_db.execute(
+        "UPDATE audit_anchor SET last_hash = 'forged' WHERE id = 1")
+    await test_db.commit()
+
+    result = await verify_audit_chain(test_db)
+    assert result["ok"] is False
+    assert "锚点" in result["reason"]
+
+
+@pytest.mark.asyncio
+async def test_insert_audit_self_heals_missing_anchor_table(tmp_path):
+    """未经 init_schema 的库（只建了 audit_log）也要能写并自建锚点。"""
+    db_path = str(tmp_path / "bare_audit.db")
+    async with aiosqlite.connect(db_path) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            "CREATE TABLE audit_log ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,"
+            " finding_id INTEGER, action TEXT NOT NULL, detail TEXT,"
+            " created_at TIMESTAMP, prev_hash TEXT, row_hash TEXT)")
+        await db.commit()
+
+        await insert_audit(db, "job-1", "a", detail="d1")
+        await db.commit()
+
+        assert (await verify_audit_chain(db))["ok"] is True
+
+
 # ── 迁移回填（v16 → v17） ──────────────────────────────────────────────────
 
 
@@ -108,6 +186,14 @@ async def test_migrate_v17_backfills_history_and_is_idempotent(tmp_path):
 
         first = await verify_audit_chain(db)
         assert first["ok"] is True and first["rows"] == 2
+
+        # v19：升级时按已提交的链一次性初始化锚点（首 hash / 行数 / 尾 hash）
+        anchor = dict(await (await db.execute(
+            "SELECT head_hash, row_count, last_hash FROM audit_anchor WHERE id = 1"
+        )).fetchone())
+        assert anchor["row_count"] == 2
+        assert anchor["head_hash"] and anchor["last_hash"]
+        assert anchor["head_hash"] != anchor["last_hash"]
 
         # 幂等 + 不重算：再跑一次迁移，两列与两行哈希逐字不变
         hashes_before = [

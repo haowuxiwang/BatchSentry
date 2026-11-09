@@ -4,7 +4,7 @@ import asyncio
 import logging
 from pathlib import Path
 from config import config
-from db.audit import audit_row_hash
+from db.audit import ANCHOR_DDL, audit_row_hash
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ def _get_init_lock() -> asyncio.Lock:
     return _db_init_lock
 
 # Current schema migration level, persisted via PRAGMA user_version.
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 async def get_db() -> aiosqlite.Connection:
@@ -140,6 +140,9 @@ async def migrate(db: aiosqlite.Connection):
 
     if current_version < 18:
         await _migrate_v18(db)
+
+    if current_version < 19:
+        await _migrate_v19(db)
 
     # PRAGMA user_version cannot be parameterized; SCHEMA_VERSION is an int
     # constant defined in this module, so f-string is safe.
@@ -619,6 +622,47 @@ async def _migrate_v18(db: aiosqlite.Connection):
         await db.commit()
     except Exception as e:
         logger.warning(f"Migration skip findings.evidence_strength: {e}")
+
+
+async def _migrate_v19(db: aiosqlite.Connection):
+    """v19: ``audit_anchor`` 尾部锚点（补上"整段删尾"看不见的洞）。
+
+    **为什么需要**：v17 的 `prev_hash` 串联只能发现"中间被删/被改"——把
+    **最后 N 行**直接删掉，剩余行仍逐行自洽，``verify_audit_chain`` 会返回
+    ok（21 CFR Part 11 11.10(e) 要求不得掩盖此前记录的信息，\"能删而不被
+    发现\"与\"可掩盖\"等价）。本迁移创建单行锚点表，按当前已提交的链**一次性**
+    初始化：首行 hash / 行数 / 尾行 hash。此后由 ``insert_audit`` 随写入
+    增量维护，``verify_audit_chain`` 在链自洽后核对。
+
+    实现取舍：
+    - 初始化是**一次性**的：迁移只服务"首次升级到 v19"，不承担日常修复；
+      已有锚点时 ``INSERT OR IGNORE`` 不覆盖（否则会把截断洗白）。
+    - 缺 ``audit_log`` 的构造性库：仍写入空锚点（0 行），之后任何绕过
+      ``insert_audit`` 的补行都会被 verify 判为不一致（fail-closed）。
+    - 幂等：迁移由 ``user_version`` 守卫，不重复执行。
+    """
+    try:
+        await db.execute(ANCHOR_DDL)
+        cur = await db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='audit_log'")
+        if await cur.fetchone() is None:
+            await db.execute(
+                "INSERT OR IGNORE INTO audit_anchor "
+                "(id, head_hash, row_count, last_hash) VALUES (1, '', 0, '')")
+        else:
+            # COUNT(*) 在空表上仍返回一行 ⇒ 空链也落一条 0 行锚点。
+            await db.execute(
+                "INSERT OR IGNORE INTO audit_anchor "
+                "(id, head_hash, row_count, last_hash) "
+                "SELECT 1,"
+                " COALESCE((SELECT row_hash FROM audit_log ORDER BY id ASC LIMIT 1), ''),"
+                " COUNT(*),"
+                " COALESCE((SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1), '')"
+                " FROM audit_log")
+        logger.info("Migration: audit_anchor ready")
+    except Exception as e:
+        logger.warning(f"Migration skip audit_anchor: {e}")
+    await db.commit()
 
 
 async def close_db():

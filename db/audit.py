@@ -22,6 +22,18 @@
   `datetime('now','localtime')` 同口径），保证"参与哈希的字符串"与
   "落库的值"逐字一致；依赖 DEFAULT 会算出一个永远对不上的哈希。
 
+## 尾部锚点（v19）—— 链本身看不见「整段删尾」
+
+只靠 `prev_hash` 串联时，**删掉最后 N 行不会留下任何断点**：剩余行的
+prev/row_hash 仍然逐行自洽，verify 会返回 ok。`audit_anchor` 单行表把
+「已确认的链尾状态」（首行 hash / 行数 / 尾行 hash）独立于 `audit_log`
+保存，每次写入随**同一事务**更新；verify 在链本身自洽后再核对锚点，
+从而把「尾部被截断」从"看不见"变成"报错"。
+
+锚点自身也在同一个库文件里：能改库文件的人可以连锚点一起改。这不是
+遗漏，而是没有**外部**可信时间戳/远端锚定时的固有上限；本模块只保证
+「只删 `audit_log` 尾部」这种最常见、也是最容易发生的形态能被发现。
+
 ## 已知边界（不自动修复）
 
 失败事务回滚会让链在**已提交行之间**出现断点（回滚只能撤掉自己那行，
@@ -33,11 +45,36 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import sqlite3
 import weakref
 from datetime import datetime
 
 CHAIN_TAG = "audit-chain-v1"
 _SEP = "\x1f"  # ASCII Unit Separator：字段值里不会自然出现，避免拼接歧义
+
+# 尾部锚点表（v19）。`schema.sql` 里有同一份定义；这里保留一份是为了
+# `insert_audit` 在**未经 init_schema 的库**（单测直接建 audit_log）上也能自愈。
+# 三处（schema.sql / 本常量 / 迁移）刻意都是 `IF NOT EXISTS`，重复执行无副作用。
+ANCHOR_DDL = (
+    "CREATE TABLE IF NOT EXISTS audit_anchor ("
+    "id INTEGER PRIMARY KEY CHECK (id = 1),"
+    "head_hash TEXT NOT NULL DEFAULT '',"
+    "row_count INTEGER NOT NULL DEFAULT 0,"
+    "last_hash TEXT NOT NULL DEFAULT '',"
+    "updated_at TIMESTAMP)"
+)
+
+# 锚点只增不改地跟随链尾：`row_count + 1`，尾 hash 取新行；首 hash 仅在
+# 计数为 0（空链）时初始化为新行 —— 之后不再覆盖（覆盖会掩盖头部删除）。
+ANCHOR_UPSERT = (
+    "INSERT INTO audit_anchor (id, head_hash, row_count, last_hash, updated_at) "
+    "VALUES (1, ?, 1, ?, ?) "
+    "ON CONFLICT(id) DO UPDATE SET "
+    "row_count = audit_anchor.row_count + 1, "
+    "head_hash = CASE WHEN audit_anchor.row_count = 0 "
+    "THEN excluded.head_hash ELSE audit_anchor.head_hash END, "
+    "last_hash = excluded.last_hash, updated_at = excluded.updated_at"
+)
 
 # 每个事件循环一把锁（见模块 docstring「设计约束」）。
 _locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
@@ -110,6 +147,9 @@ async def insert_audit(
         created_at: 显式时间（默认取当前本地时间）。
     """
     async with _audit_lock():
+        # 锚点表缺失的库（单测直接建 audit_log / 没跑 init_schema）先自愈；
+        # IF NOT EXISTS 在已建表路径上是廉价 no-op。
+        await db.execute(ANCHOR_DDL)
         cursor = await db.execute(
             "SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1")
         row = await cursor.fetchone()
@@ -129,17 +169,46 @@ async def insert_audit(
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (job_id, finding_id, action, detail, stamp, prev_hash, row_hash),
         )
+        # 与审计行**同一事务**（本函数不 commit）—— 回滚时锚点一起回退，
+        # 不会留下「锚点比链更超前」的假截断。
+        await db.execute(ANCHOR_UPSERT, (row_hash, row_hash, stamp))
         return row_hash
 
 
+async def _read_anchor(db) -> dict | None:
+    """读尾部锚点（单行）；表不存在或没有锚点行时返回 None。
+
+    表缺失是**旧库/构造性库**的形态，不是异常：verify 会据此报「无法确认
+    尾部完整」，而不是抛错（校验端点不能因为表缺失就 500）。
+    """
+    try:
+        cursor = await db.execute(
+            "SELECT head_hash, row_count, last_hash FROM audit_anchor WHERE id = 1")
+        row = await cursor.fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return None if row is None else dict(row)
+
+
 async def verify_audit_chain(db) -> dict:
-    """按 id ASC 重算整条链，返回校验结论。
+    """按 id ASC 重算整条链 + 核对尾部锚点，返回校验结论。
 
     Returns:
         ``{"ok": bool, "rows": int, "first_bad_id": int | None, "reason": str | None}``
 
     只读、不修复：任何不一致都交由人工确认（见模块 docstring「已知边界」）。
+    链本身先校验（能定位到具体行），**之后**才核对锚点 —— 锚点只能回答
+    "尾部少了/多了"，指不出是哪一行，故只在链自洽时才有意义。
+
+    整个校验持有 `_audit_lock`：`insert_audit` 在**同一临界区**里写
+    audit_log 行与锚点，因此这里看到的是"要么都有、要么都没有"的一致快照。
+    否则并发写入恰好落在"读链"与"读锚点"之间，会误报「尾部被截断」。
     """
+    async with _audit_lock():
+        return await _verify_audit_chain_unlocked(db)
+
+
+async def _verify_audit_chain_unlocked(db) -> dict:
     cursor = await db.execute(
         "SELECT id, job_id, finding_id, action, detail, created_at, "
         "prev_hash, row_hash FROM audit_log ORDER BY id ASC")
@@ -183,4 +252,30 @@ async def verify_audit_chain(db) -> dict:
                 "reason": f"第 {r.get('id')} 行 row_hash 与内容不一致（疑似被篡改）",
             }
         prev = stored_hash
+
+    anchor = await _read_anchor(db)
+    if anchor is None:
+        return {
+            "ok": False,
+            "rows": len(rows),
+            "first_bad_id": None,
+            "reason": (
+                "缺少审计链锚点（v19 迁移未执行或锚点表被删除），"
+                "无法确认链尾未被截断"
+            ),
+        }
+    anchor_rows = int(anchor.get("row_count") or 0)
+    anchor_head = _norm(anchor.get("head_hash"))
+    anchor_last = _norm(anchor.get("last_hash"))
+    actual_head = _norm(rows[0]["row_hash"]) if rows else ""
+    if (anchor_rows, anchor_head, anchor_last) != (len(rows), actual_head, prev):
+        return {
+            "ok": False,
+            "rows": len(rows),
+            "first_bad_id": None,
+            "reason": (
+                f"审计链与锚点不一致（锚点 {anchor_rows} 行，实际 {len(rows)} 行）："
+                "疑似尾部被截断，或存在绕过 insert_audit 的写入"
+            ),
+        }
     return {"ok": True, "rows": len(rows), "first_bad_id": None, "reason": None}
