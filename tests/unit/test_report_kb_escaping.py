@@ -8,8 +8,6 @@
 """
 from __future__ import annotations
 
-import pytest
-
 import api.report as report_mod
 
 _JOB = {"id": "j1", "filename": "batch.pdf", "status": "review"}
