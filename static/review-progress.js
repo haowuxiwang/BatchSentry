@@ -213,19 +213,24 @@
         if (typeof PbcEta !== "undefined" && analyzedCount > 0) {
           PbcEta.pushSample(etaSamples, analyzedCount);
         }
-        if (
-          analyzedCount > lastPagesAnalyzed &&
-          analyzedCount > 0 &&
-          state.currentPage <= analyzedCount
-        ) {
-          lastPagesAnalyzed = analyzedCount;
+        // a7c：只在**当前页由"未完成"变为"已完成"**的那一帧刷新一次。
+        // 旧条件 `analyzedCount > lastPagesAnalyzed && currentPage <= analyzedCount`
+        // 在逐页分析期间（停在第 1 页时 counts 1→2→3…）**每帧都满足** ⇒ 每
+        // 3s 重建一次本页清单：标注模式下选中项与滚动位置被反复清掉。
+        // 现在把"已分析页数"当作**单调水位**：当前页一旦越过水位就刷新一次，
+        // 之后水位继续上涨也不再重建（用户翻页时 loadPageData 自己会取数据）。
+        const page = state.currentPage;
+        const wasReady = page > 0 && lastPagesAnalyzed >= page;
+        const nowReady = page > 0 && analyzedCount >= page;
+        if (nowReady && !wasReady) {
           log(
-            "SSE stream — page analyzed, refreshing current page",
-            { currentPage: state.currentPage, pagesAnalyzed: analyzedCount, status: d.status },
+            "SSE stream — current page just analyzed, refreshing once",
+            { currentPage: page, pagesAnalyzed: analyzedCount, status: d.status },
           );
           // 静默刷新当前页 findings（不显示 loading overlay，避免干扰）
           R.refreshCurrentPageFindings();
         }
+        lastPagesAnalyzed = analyzedCount;
 
         // 计算进度百分比
         let pct = 0;

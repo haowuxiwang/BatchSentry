@@ -187,3 +187,71 @@ console.log(JSON.stringify({ cleared: fb.cleared, reloaded: !!globalThis.__reloa
 """
         )
         assert out == {"cleared": True, "reloaded": True}
+
+
+# ── a7c：当前页清单的刷新必须只在"本页刚分析完成"时发生一次 ──────────────
+_FRAME_PRELUDE = r"""
+const R = globalThis.PbcReview;
+R.progress.subscribe("j1");
+const opts = globalThis.__captured;
+if (!opts || typeof opts.onFrame !== "function") {
+  console.log(JSON.stringify({ error: "onFrame 未被捕获 —— harness 失效" }));
+  return;
+}
+globalThis.__refresh = 0;
+R.refreshCurrentPageFindings = () => { globalThis.__refresh += 1; };
+R.pageview = { buildPageNav() {}, updatePageNavDots() {} };
+function frame(n, page) {
+  R.state.currentPage = page;
+  opts.onFrame({
+    status: "analyzing", pages_analyzed: n, total_pages: 20, phase: "page",
+  });
+}
+"""
+
+
+class TestRefreshOnlyOnOwnCompletion:
+    def test_harness_is_not_vacuous(self):
+        """正向对照：本页刚完成 → 必须刷新一次（否则下面的计数断言会假绿）。"""
+        out = _drive(
+            _FRAME_PRELUDE
+            + """
+frame(1, 1);
+console.log(JSON.stringify({ refresh: globalThis.__refresh }));
+"""
+        )
+        assert out == {"refresh": 1}
+
+    def test_does_not_rebuild_on_every_later_page(self):
+        """停在第 1 页、后台逐页推进 1→6：只允许刷新 1 次。
+
+        旧实现每帧都满足 `pages_analyzed > last && currentPage <= pages_analyzed`
+        ⇒ 每 3 秒重建一次本页清单，标注模式的选中项/滚动位置被反复清掉。
+        """
+        out = _drive(
+            _FRAME_PRELUDE
+            + """
+for (let n = 1; n <= 6; n++) frame(n, 1);
+console.log(JSON.stringify({ refresh: globalThis.__refresh }));
+"""
+        )
+        assert out["refresh"] == 1, (
+            f"本页只完成一次却重建了 {out['refresh']} 次清单 —— 会导致"
+            "标注选中项/滚动位置每 3s 丢失"
+        )
+
+    def test_refreshes_when_user_jumps_to_an_analyzed_page(self):
+        """翻到尚未完成的页：等它完成那一帧刷新一次，之后不再重建。"""
+        out = _drive(
+            _FRAME_PRELUDE
+            + """
+for (let n = 1; n <= 3; n++) frame(n, 1);
+frame(3, 4);   // 第 4 页还没分析完 → 不刷新
+frame(4, 4);   // 恰好完成 → 刷新一次
+frame(5, 4);   // 水位继续上涨，但本页已完成 → 不重建
+console.log(JSON.stringify({ refresh: globalThis.__refresh }));
+"""
+        )
+        assert out["refresh"] == 2, (
+            f"期望 2 次（第 1 页 1 次 + 第 4 页完成 1 次），实际 {out['refresh']}"
+        )
