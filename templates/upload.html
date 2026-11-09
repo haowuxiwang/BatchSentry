@@ -21,7 +21,7 @@
         <div>
           <div class="flex items-center gap-2 mb-0.5">
             <span
-              class="text-[11px] font-medium text-muted-foreground tracking-wide uppercase"
+              class="text-meta font-medium text-muted-foreground tracking-wide uppercase"
               >BatchSentry</span
             >
             <span class="text-muted-foreground/40">/</span>
@@ -64,10 +64,10 @@
         <div
           class="shrink-0 w-5 h-5 rounded-full bg-warning/15 flex items-center justify-center mt-0.5"
         >
-          <span class="text-warning text-[11px] font-semibold">!</span>
+          <span class="text-warning text-meta font-semibold">!</span>
         </div>
         <div class="flex-1 min-w-0">
-          <p class="text-[13px] font-medium">尚未配置 LLM 服务商</p>
+          <p class="text-body font-medium">尚未配置 LLM 服务商</p>
           <p class="text-[12px] text-muted-foreground mt-0.5">
             上传后无法进行结构化分析，请先完成配置
           </p>
@@ -91,10 +91,10 @@
         <div
           class="shrink-0 w-5 h-5 rounded-full bg-warning/15 flex items-center justify-center mt-0.5"
         >
-          <span class="text-warning text-[11px] font-semibold">!</span>
+          <span class="text-warning text-meta font-semibold">!</span>
         </div>
         <div class="flex-1 min-w-0">
-          <p class="text-[13px] font-medium">尚未配置 OCR 解析服务</p>
+          <p class="text-body font-medium">尚未配置 OCR 解析服务</p>
           <p class="text-[12px] text-muted-foreground mt-0.5">
             上传 PDF 后将无法识别文字，请至少配置 PaddleOCR 或 MinerU 之一
           </p>
@@ -117,7 +117,7 @@
         >
           <div class="px-5 py-4 border-b border-border">
             <h2 class="text-[14px] font-medium">上传文件</h2>
-            <p class="text-[11px] text-muted-foreground mt-0.5">
+            <p class="text-meta text-muted-foreground mt-0.5">
               {# 限额由 config.UPLOAD_LIMITS 派生（单一真值）—— 不再手写死值 #}
               支持 PDF 或图片（jpg/jpeg/png/webp/bmp/tif/tiff），最大 {{ (limits.max_bytes // 1024 // 1024) }}MB、{{ limits.max_pages }} 页；可一次选择/拖入多份
             </p>
@@ -161,8 +161,8 @@
                   </svg>
                 </div>
                 <div>
-                  <p class="text-[13px] font-medium">点击选择或拖拽 PDF / 图片</p>
-                  <p class="text-[11px] text-muted-foreground mt-1">
+                  <p class="text-body font-medium">点击选择或拖拽 PDF / 图片</p>
+                  <p class="text-meta text-muted-foreground mt-1">
                     批生产记录将被自动分析
                   </p>
                 </div>
@@ -172,7 +172,7 @@
             {# 上传进度条 #}
             <div id="upload-progress" class="hidden mt-3">
               <div
-                class="flex items-center justify-between text-[11px] text-muted-foreground mb-1.5"
+                class="flex items-center justify-between text-meta text-muted-foreground mb-1.5"
               >
                 <span id="upload-progress-text">上传中…</span>
                 <span id="upload-progress-pct" class="tabular-nums">0%</span>
@@ -194,12 +194,12 @@
            ═══════════════════════════════════════════════════ -->
       <section id="history-section" class="stagger-in" style="--i: 2">
         <div class="flex items-center justify-between mb-3 px-1">
-          <h2 class="text-[13px] font-medium text-muted-foreground">
+          <h2 class="text-body font-medium text-muted-foreground">
             历史记录
           </h2>
           <span
             id="history-count"
-            class="text-[11px] text-muted-foreground tabular-nums"
+            class="text-meta text-muted-foreground tabular-nums"
           ></span>
         </div>
         <div class="bg-card border border-border rounded-lg overflow-hidden">
@@ -243,7 +243,7 @@
     </div>
 
     {# robustness-C8: 日志路径可见性 — 排查问题时不需猜测日志位置 #}
-    <footer class="mt-6 pb-4 text-center text-[11px] text-muted-foreground">
+    <footer class="mt-6 pb-4 text-center text-meta text-muted-foreground">
       日志目录：<code class="font-mono">{{ log_dir }}</code>
     </footer>
 
@@ -261,16 +261,20 @@
       };
     </script>
     {# R63 P2-1 拆分：upload.js 只留上传交互，历史列表/SSE 聚合/归档
-       平移至 upload-jobs.js。依赖序：sse.js 依赖 status.js 的
-       PbcStatus.sseErrorAction；upload-jobs.js 依赖 PbcSse/PbcStatus/
-       PbcEta/__PBC__；upload.js 仅依赖 __PBC__/PbcStatus，与
-       upload-jobs.js 松耦合（refreshHistory 挂 window）。顺序由
-       tests/unit/test_review_js_modules.py 风格的机检锁定。 #}
+       平移至 upload-jobs.js。TODO 0-86 再按职责拆一层：纯渲染
+       （状态徽章/摘要行/行节点）在 upload-jobs-render.js（window.PbcJobRows），
+       状态编排仍在 upload-jobs.js。依赖序：sse.js 依赖 status.js 的
+       PbcStatus.sseErrorAction；upload-jobs-render.js 只读 PbcStatus；
+       upload-jobs.js 依赖 PbcSse/PbcStatus/PbcEta/__PBC__/PbcJobRows；
+       upload.js 仅依赖 __PBC__/PbcStatus，与 upload-jobs.js 松耦合
+       （refreshHistory 挂 window）。顺序由 tests/unit/test_review_js_modules.py
+       风格的机检锁定。 #}
     <script src="/static/eta.js?v={{ asset_ver('eta.js') }}" defer></script>
     <script src="/static/status.js?v={{ asset_ver('status.js') }}" defer></script>
     <script src="/static/sse.js?v={{ asset_ver('sse.js') }}" defer></script>
     <script src="/static/pbc-fallback.js?v={{ asset_ver('pbc-fallback.js') }}" defer></script>
     <script src="/static/confirm-dialog.js?v={{ asset_ver('confirm-dialog.js') }}" defer></script>
+    <script src="/static/upload-jobs-render.js?v={{ asset_ver('upload-jobs-render.js') }}" defer></script>
     <script src="/static/upload-jobs.js?v={{ asset_ver('upload-jobs.js') }}" defer></script>
     <script src="/static/upload.js?v={{ asset_ver('upload.js') }}" defer></script>
   </body>

@@ -21,10 +21,8 @@ from __future__ import annotations
 import pytest
 
 from core.cross_page_analyzer import _normalize_pages
-from core.rules.llm_finding_guard import (
-    _is_cross_midnight_clock_claim,
-    review_llm_findings,
-)
+from core.rules.llm_finding_guard import review_llm_findings
+from core.rules.llm_guard_checks import _is_cross_midnight_clock_claim
 from core.rules.parsing import crosses_midnight, page_anchor_date
 from core.rules.rule_doc import _check_measurement_time_sequence
 from core.rules.rule_time import (

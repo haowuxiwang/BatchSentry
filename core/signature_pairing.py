@@ -191,6 +191,9 @@ def pairing_findings(page_no, raw_html: str | None) -> list[dict]:
             "ocr_text": f"label={label} date_only={len(dates)}",
             "operator": "",
             "source": "rule",
+            # B12-2：这是"OCR 只读到日期、漏掉姓名"的证据不足形态
+            # （TODO 0-63 已登记该系统性缺口），不是"记录方没签" ⇒ 核对集。
+            "evidence_strength": "unreadable",
         })
     for label, names in name_only.items():
         out.append({

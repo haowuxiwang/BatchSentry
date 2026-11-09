@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from core.rules.gmp_basis import GMP_BASIS_MAP
+from core.rules.rule_cleaning import _check_cleaning_record_gap
 from core.rules.rule_doc import (
     _check_batch_consistency,
     _check_check_consistency,
@@ -175,6 +176,9 @@ RULE_REGISTRY: tuple[RuleSpec, ...] = (
              lambda pages, ctx: _check_deviation_link(pages, ctx.oos_pages)),
     RuleSpec("R17", "alteration",
              "涂改规范（划改留痕）", _wrap(_check_alteration)),
+    # ── P2：清洗段（指令 → 记录）──
+    RuleSpec("R18", "cleaning_record_gap",
+             "清洗指令未落实到清洗记录", _wrap(_check_cleaning_record_gap)),
 )
 
 

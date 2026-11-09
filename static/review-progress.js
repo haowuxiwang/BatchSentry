@@ -78,7 +78,7 @@
         '<div class="flex-1 min-w-0">' +
         '<div class="text-[12px] font-semibold text-foreground mb-1">任务处理失败</div>' +
         '<p class="text-[12px] text-muted-foreground leading-relaxed break-words"></p>' +
-        '<p id="job-error-hint" class="text-[11px] text-muted-foreground mt-1.5"></p>' +
+        '<p id="job-error-hint" class="text-meta text-muted-foreground mt-1.5"></p>' +
         "</div>";
       // 与 SSR 同位置：右侧栏顶部、severity-summary 之前
       const host = document.querySelector(".severity-summary");

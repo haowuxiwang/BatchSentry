@@ -32,6 +32,11 @@ from core.blank_column import _TABLE_RE, _grid, _looks_like_header
 #: 多列只会让判据更保守（更容易判成"有签名列"），不会造成漏识别。
 _SIG_WORDS: tuple[str, ...] = ("签名", "签字", "签批")
 
+#: 交接类列名。真实 p5 的放罐通知单表头是「交料者 | 接料者 | 时间」，
+#: 没有「签名」二字；LLM 却把交接栏当成签名栏、报「签名栏缺少日期」。
+#: 只有当文案自己点名这些列时才启用（见 `unfounded_reason`），不扩大全局词表。
+_HANDOVER_WORDS: tuple[str, ...] = ("交料者", "接料者")
+
 #: 日期类表头写法。**不含"时间"** —— 实测「水洗开始时间」这类列是工序时刻，
 #: 与签名是否要写日期无关；把它算进来会让判据几乎永不触发（等于没修）。
 _DATE_HEADER_RE = re.compile(r"日期|年月日|年\s*月\s*日|日\s*期")
@@ -61,21 +66,47 @@ _OTHER_DEFECT_RE = re.compile(
     r"N/?A|为空|空白|未签|漏签|缺失签名|无签名|涂改|划改|错位|异常"
 )
 
+#: **LLM 自我否证**的句式（B12-3）—— 该句自己已经排除了这条缺陷。
+#:
+#: 实测 `e50e9a7e` p6 原话：「…签名栏'李伟胜'旁无日期，但表头仅为'签名'，
+#: **未要求日期**，此条**不视为缺失**。」LLM 自己说"不是缺失"，却仍输出。
+#: 旧 `_OTHER_DEFECT_RE` 里的裸「缺失」会把这句的"不视为缺失"当成别的缺陷
+#: ⇒ 整条被判非纯日期断言而放行。故本表在**判纯度之前**先把这类分句剥掉。
+#:
+#: 只认**明确的自我否定**，不认"可能/待确认"——后者仍是要复核的缺陷。
+_SELF_REFUTE_RE = re.compile(
+    r"(?:表头|栏目|表单|该栏|签名栏|此栏)(?:仅为|只有|只写|只设|只列|只含)\s*"
+    r"[「'\"“‘]?(?:签名|签字|签批)[」'\"”’]?"
+    r"|(?:未|不)(?:明确)?要求(?:填写)?(?:的|签名)?(?:日期|时间)"
+    r"|(?:不|无)(?:需|须)(?:要)?(?:填写)?(?:的|签名)?(?:日期|时间)"
+    r"|不(?:视为|构成|属于|算作?|作为)(?:缺失|缺陷|问题|不符)"
+    r"|不是(?:缺失|缺陷|问题)"
+    r"|(?:没有|未设|无)(?:日期|签名)(?:栏|列|格)"
+)
 
-def signature_date_required(raw_html: str | None) -> bool | None:
+
+def signature_date_required(
+    raw_html: str | None, extra_sig_words: tuple[str, ...] = (),
+) -> bool | None:
     """该页是否有"签名必须带日期"的表头。
+
+    Args:
+        raw_html: 原始页 HTML。
+        extra_sig_words: 由**文案自己点名**的交接类列名（如「交料者/接料者」）。
+            只在 `unfounded_reason` 里按文案启用，避免把交接栏全局当成签名栏。
 
     Returns:
         ``True``  —— 找到「签名和日期」这类表头，或签名列同行另有日期列；
         ``False`` —— 只找到「签名」列，同行无任何日期字样；
         ``None``  —— 看不到签名列表头（弃权，不抑制）。
     """
+    words = _SIG_WORDS + tuple(extra_sig_words)
     verdict: bool | None = None
     for table in _TABLE_RE.findall(str(raw_html or "")):
         for row in _grid(table):
             if not _looks_like_header(row):
                 continue
-            sig_cells = [c for c in row if any(w in c for w in _SIG_WORDS)]
+            sig_cells = [c for c in row if any(w in c for w in words)]
             if not sig_cells:
                 continue
             # ① 同一格写「签名和日期」/「签名/日期」
@@ -101,21 +132,43 @@ def claims_missing_signature_date(description: str | None) -> bool:
 def is_pure_date_claim(description: str | None) -> bool:
     """文案的**全部**缺陷断言是否只是"签名缺日期"。
 
-    逐分句看：每个提到签名与日期缺失的分句，都不得再含其他缺陷措辞
-    （不清/姓氏/不符/为空/N/A…）。只要有一句在说别的事 ⇒ 不是纯日期断言，
-    **不抑制** —— 复合文案里的"签名缺失"是另一回事，不能连坐。
+    逐分句看（B12-3 起）：
+      - 含**自我否证**句式（`_SELF_REFUTE_RE`）的分句 ⇒ 从缺陷证据里**排除**
+        （剥掉否定短语后再看有没有别的缺陷，避免"不视为缺失"里的"缺失"反过来
+        被当成缺陷）；该分句即使含"无日期"也**不再计入**缺陷证据。
+      - 提到签名、既非自我否证、又不匹配"日期缺失" ⇒ **不是**纯日期断言（不抑制）。
+      - 含任何日期之外的缺陷措辞 ⇒ **不是**纯日期断言（复合文案里的"签名缺失"
+        是另一回事，不能连坐）。
+
+    只要**文本上**存在"签名缺日期"的断言（`_DATE_MISSING_RE`）且没有其它缺陷证据，
+    就判为纯日期断言 —— 全部缺陷证据都已被 LLM 自己否证的情形（P6）同样属于
+    "不该报"，必须抑制。
     """
     text = str(description or "")
     sentences = [s for s in _SENTENCE_RE.findall(text) if s.strip()]
     if not sentences:
         return False
+    saw_date_claim = False
     for sentence in sentences:
         if not any(w in sentence for w in _SIG_WORDS):
-            return False
+            # 与签名无关的分句：只拦"在说别的缺陷"，不拦陈述/背景。
+            if _OTHER_DEFECT_RE.search(sentence):
+                return False
+            continue
+        if _SELF_REFUTE_RE.search(sentence):
+            stripped = _SELF_REFUTE_RE.sub("", sentence)
+            if _OTHER_DEFECT_RE.search(stripped):
+                return False
+            continue
         if not _DATE_MISSING_RE.search(sentence):
             return False
         if _OTHER_DEFECT_RE.search(sentence):
             return False
+        saw_date_claim = True
+    if not saw_date_claim:
+        # 只有自我否证、没有原始日期断言 ⇒ 文案本就不是"缺日期"断言（交给
+        # `claims_missing_signature_date` 判空，这里只是保守返回 False）。
+        return any(_DATE_MISSING_RE.search(s) for s in sentences)
     return True
 
 
@@ -130,7 +183,10 @@ def unfounded_reason(
     """
     if source is not None and not str(source).startswith("llm_"):
         return None
-    if signature_date_required(raw_html) is not False:
+    # 交接类列名只在文案自己点名时才算签名列（真实 p5 的「交料者/接料者」）。
+    text = str(description or "")
+    extra = tuple(w for w in _HANDOVER_WORDS if w in text)
+    if signature_date_required(raw_html, extra) is not False:
         return None  # True = 表头要求日期；None = 看不清 ⇒ 都不抑制
     if not claims_missing_signature_date(description):
         return None

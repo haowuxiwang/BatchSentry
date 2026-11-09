@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 
@@ -38,6 +39,7 @@ from tests.js_harness import js_sources, run_js_async
 
 REPO = Path(__file__).resolve().parents[2]
 RULES_PY = REPO / "api" / "settings" / "rules.py"
+SETTINGS_HTML = REPO / "templates" / "settings.html"
 
 #: settings 页按依赖序加载的全部模块（拆分见
 #: docs/ADVERSARIAL_REVIEW_2026-09-28.md §维度 4）。
@@ -110,6 +112,9 @@ def _settings(**over) -> dict:
         s["ocr"]["backend"] = over["ocr_backend"]
     if "feishu" in over:
         s["feishu"].update(over["feishu"])
+    if "thinking" in over:
+        # None = auto（后端 `llm.enable_thinking` 的三态之一，见 read.py）
+        s["llm"]["enable_thinking"] = over["thinking"]
     return s
 
 
@@ -250,6 +255,22 @@ def _probe_kb(body: str, *, settings: dict | None = None):
         FILES,
         _PRE + "\nawait settle();\n" + body,
         stub=_stub(settings, None) + "\n" + _KB_EXTRA,
+    )
+
+
+# 思考模式下拉（B14-10）在 LLM 分区，模板里恒在 DOM；生产代码对它有
+# `if (!el) return;` 守卫，故不放进 `_REQUIRED_IDS`（那类是"缺了就整页挂掉"）。
+_THINK_EXTRA = r"""
+__el("llm_enable_thinking", "select");
+"""
+
+
+def _probe_thinking(body: str, *, settings: dict | None = None):
+    """同 `_probe`，但建出思考模式 `<select>`（三态回填用）。"""
+    return run_js_async(
+        FILES,
+        _PRE + "\nawait settle();\n" + body,
+        stub=_stub(settings, None) + "\n" + _THINK_EXTRA,
     )
 
 
@@ -812,3 +833,56 @@ console.log(JSON.stringify({
         out = _probe_kb(body, settings=s)
         assert out["checked"] is True, "保存失败后必须回滚到旧值"
         assert out["msg"].startswith("✗"), out["msg"]
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 思考模式下拉（B14-10）—— 此前只有 API 可写，界面无控件
+# ─────────────────────────────────────────────────────────────────────
+class TestEnableThinkingControl:
+    """三态必须与后端语义一一对齐：None=auto / True=true / False=false。
+
+    漏掉任何一态都会让界面显示一个**与后端实际行为不同**的值（例如
+    后端是 auto，界面却显示 true）—— 用户据此判断"思考已关闭"，实际没有。
+    """
+
+    def test_reads_tristate_from_payload(self):
+        cases = [(None, "auto"), (True, "true"), (False, "false")]
+        for payload, expected in cases:
+            body = """
+console.log(JSON.stringify({ value: el("llm_enable_thinking").value }));
+"""
+            got = _probe_thinking(body, settings=_settings(thinking=payload))
+            assert got == {"value": expected}, f"payload={payload!r} → {got}"
+
+    def test_defaults_to_auto_when_payload_omits_field(self):
+        """字段缺失（旧后端 / 精简响应）必须回填 auto，不能落到第一个
+        option 之外的空值 —— 空值会让底部保存提交一个后端不认识的串。"""
+        s = _settings()
+        s["llm"].pop("enable_thinking", None)
+        body = """
+console.log(JSON.stringify({ value: el("llm_enable_thinking").value }));
+"""
+        assert _probe_thinking(body, settings=s) == {"value": "auto"}
+
+
+class TestEnableThinkingWhitelistParity:
+    """控件选项 == 后端白名单（`api/settings/write.py::_THINKING_MODES`）。
+
+    两处漂移的后果：界面提供 `on` 之类的值 → 提交后后端报 invalid 并**不落盘**，
+    而用户看到的是"保存成功"（错误只在 errors 字段里）。
+    同时断言控件带 `name` —— 底部"保存全部设置"靠 FormData 按 name 收集。
+    """
+
+    def test_select_options_match_backend_and_are_submitted(self):
+        from api.settings.write import _THINKING_MODES
+
+        html = SETTINGS_HTML.read_text(encoding="utf-8")
+        m = re.search(
+            r'<select[^>]*id="llm_enable_thinking"[^>]*>(.*?)</select>', html, re.S
+        )
+        assert m, "settings.html 必须包含 #llm_enable_thinking 下拉"
+        assert 'name="llm_enable_thinking"' in m.group(0), (
+            "控件缺 name ⇒ FormData 收集不到，底部保存不会提交该字段"
+        )
+        values = set(re.findall(r'<option value="([^"]+)"', m.group(1)))
+        assert values == set(_THINKING_MODES)

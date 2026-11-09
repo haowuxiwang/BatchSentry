@@ -58,9 +58,12 @@ def _make_page(page_no, steps, findings=None, page_info=None, event_year_groups=
 
 
 def _make_step(step_no, start_time=None, end_time=None, operator="", reviewer="",
-               measurements=None, parameters=None, signatures=None, handwritten=None):
+               measurements=None, parameters=None, signatures=None, handwritten=None,
+               operation=None):
     """构造 step 字典。"""
     s = {"step_no": step_no}
+    if operation:
+        s["operation"] = operation
     if start_time:
         s["start_time"] = start_time
     if end_time:
@@ -316,16 +319,32 @@ class TestSignConventionUncertain:
 
     def test_rule_layer_emits_spec_unverifiable_for_vacuum(self):
         """真实 p14：_judge_param 须把 -0.090 MPa / ≤0.08MPa 降级人工复核，
-        而不是静默判为合规则（原行为：-0.09 <= 0.08 → in_spec=True）。"""
+        而不是静默判为合规则（原行为：-0.09 <= 0.08 → in_spec=True）。
+
+        B12-8：该条是"检查没做成"（符号约定不明），不是"发现缺陷" ⇒ 降级为
+        info 并进**核对集**（`evidence_strength=unreadable`），不进主清单。
+        """
         findings, queue = [], []
         p = {"name": "浓缩结束真空度", "spec_range": "≤0.08MPa",
              "value": "-0.090 MPa", "unit": "MPa"}
         _judge_param(p, 14, "1", "浓缩结束真空度", findings, queue)
         assert len(findings) == 1
         assert findings[0]["type"] == "spec_unverifiable"
-        assert findings[0]["severity"] == "warning"
+        assert findings[0]["severity"] == "info"
+        assert findings[0]["evidence_strength"] == "unreadable"
         assert queue == []
         assert "in_spec" not in p  # 未静默下结论
+
+    def test_sign_uncertain_stays_in_main_list_only_when_conclusive(self):
+        """反向控制：符号无歧义的**真超差**仍是 warning、留在主清单。"""
+        findings, queue = [], []
+        p = {"name": "浓缩结束真空度", "spec_range": "≥0.08MPa",
+             "value": "0.05 MPa", "unit": "MPa"}
+        _judge_param(p, 14, "1", "浓缩结束真空度", findings, queue)
+        assert len(findings) == 1
+        assert findings[0]["type"] == "param_out_of_spec"
+        assert findings[0]["severity"] == "warning"
+        assert findings[0].get("evidence_strength") is None
 
     def test_rule_layer_positive_vacuum_still_judged_normally(self):
         findings, queue = [], []
@@ -2564,44 +2583,81 @@ class TestMeasurementCrossPageRules:
     def test_missing_column_across_pages_flagged(self):
         from core.cross_page_analyzer import _check_measurement_column_consistency
 
+        def _rows(include_pressure):
+            rows = []
+            for hm in ("09:00", "09:10", "09:20"):
+                vals = {
+                    "温度": _make_cell(25, "20-30", "℃"),
+                    "湿度": _make_cell(50, "40-60", "%"),
+                }
+                if include_pressure:
+                    vals["压力"] = _make_cell(2.0, "1-3", "kPa")
+                rows.append({"time": hm, "values": vals})
+            return rows
+
         pages = _norm([
-            _make_page(1, [_make_step(4, measurements=[
-                {"time": "09:00", "values": {
-                    "温度": _make_cell(25, "20-30", "℃"),
-                    "湿度": _make_cell(50, "40-60", "%"),
-                    "压力": _make_cell(2.0, "1-3", "kPa"),
-                }},
-            ])]),
+            _make_page(1, [_make_step(4, operation="吸附", measurements=_rows(True))]),
             # 第 2 页缺"压力"列（整列提取丢失）
-            _make_page(2, [_make_step(4, measurements=[
-                {"time": "09:10", "values": {
-                    "温度": _make_cell(25, "20-30", "℃"),
-                    "湿度": _make_cell(50, "40-60", "%"),
-                }},
-            ])]),
+            _make_page(2, [_make_step(4, operation="吸附", measurements=_rows(False))]),
         ])
         findings = _check_measurement_column_consistency(pages)
         assert len(findings) == 1
         assert findings[0]["page"] == 2
         assert findings[0]["severity"] == "info"
         assert "压力" in findings[0]["description"]
+        assert "吸附" in findings[0]["description"]
+
+    def test_continuation_page_is_skipped(self):
+        """B12-6：续页只有一两行数据（表头没重印）⇒ 不参与列集合比对。
+
+        实测 `0c5cfb00` p9 就是这种续页，旧实现把所有页"缺列"一起报（误报）。
+        """
+        from core.cross_page_analyzer import _check_measurement_column_consistency
+
+        def _rows(n, include_pressure):
+            out = []
+            for i in range(n):
+                vals = {"温度": _make_cell(25, "20-30", "℃")}
+                if include_pressure:
+                    vals["压力"] = _make_cell(2.0, "1-3", "kPa")
+                out.append({"time": f"09:0{i}", "values": vals})
+            return out
+
+        pages = _norm([
+            _make_page(1, [_make_step(4, operation="吸附", measurements=_rows(4, True))]),
+            _make_page(2, [_make_step(4, operation="吸附", measurements=_rows(1, False))]),
+        ])
+        assert _check_measurement_column_consistency(pages) == []
+
+    def test_same_step_no_different_operation_not_grouped(self):
+        """B12-6：同号不同工序是两张表（p8 预处理 / 其余页吸附）⇒ 不比对。"""
+        from core.cross_page_analyzer import _check_measurement_column_consistency
+
+        def _rows(n, cols):
+            return [{"time": f"09:0{i}",
+                     "values": {c: _make_cell(1, "0-9") for c in cols}}
+                    for i in range(n)]
+
+        pages = _norm([
+            _make_page(1, [_make_step(3, operation="预处理岗位操作",
+                                      measurements=_rows(4, ["A", "B"]))]),
+            _make_page(2, [_make_step(3, operation="吸附",
+                                      measurements=_rows(4, ["C", "D"]))]),
+        ])
+        assert _check_measurement_column_consistency(pages) == []
 
     def test_consistent_columns_no_finding(self):
         from core.cross_page_analyzer import _check_measurement_column_consistency
 
+        def _rows():
+            return [{"time": f"09:0{i}", "values": {
+                "温度": _make_cell(25, "20-30", "℃"),
+                "湿度": _make_cell(50, "40-60", "%"),
+            }} for i in range(3)]
+
         pages = _norm([
-            _make_page(1, [_make_step(4, measurements=[
-                {"time": "09:00", "values": {
-                    "温度": _make_cell(25, "20-30", "℃"),
-                    "湿度": _make_cell(50, "40-60", "%"),
-                }},
-            ])]),
-            _make_page(2, [_make_step(4, measurements=[
-                {"time": "09:10", "values": {
-                    "温度": _make_cell(25, "20-30", "℃"),
-                    "湿度": _make_cell(50, "40-60", "%"),
-                }},
-            ])]),
+            _make_page(1, [_make_step(4, operation="吸附", measurements=_rows())]),
+            _make_page(2, [_make_step(4, operation="吸附", measurements=_rows())]),
         ])
         assert _check_measurement_column_consistency(pages) == []
 

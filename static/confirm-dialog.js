@@ -164,7 +164,7 @@
       if (statusBadge) {
         const badge = document.createElement("div");
         badge.className =
-          "inline-flex items-center gap-1.5 mt-2 text-[11px] text-muted-foreground bg-muted/50 px-2 py-0.5 rounded";
+          "inline-flex items-center gap-1.5 mt-2 text-meta text-muted-foreground bg-muted/50 px-2 py-0.5 rounded";
         const dot = document.createElement("span");
         dot.className = `w-1.5 h-1.5 rounded-full ${statusBadge.dotClass}`;
         badge.appendChild(dot);

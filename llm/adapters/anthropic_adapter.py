@@ -17,6 +17,7 @@ is actually instantiated, not at app startup.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from config import ProviderConfig
 from .base import (
@@ -68,10 +69,16 @@ class AnthropicAdapter(LLMAdapter):
                 "the 'anthropic' package is not installed. "
                 "Run: pip install anthropic" % provider_cfg.name
             ) from e
-        # base_url defaults to https://api.anthropic.com when None
+        # base_url defaults to https://api.anthropic.com when None。
+        # ⚠️ Anthropic SDK 自己在 base_url 后拼 `/v1/messages`；而设置页的
+        # base_url 通常按 OpenAI 习惯填成 `.../v1` ⇒ 会变成 `/v1/v1/messages`
+        # （实测网关返回 404）。这里只剥离**末尾的 /v1**，其余路径原样保留。
+        base = (provider_cfg.base_url or "").rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
         self.client = AsyncAnthropic(
             api_key=provider_cfg.api_key or "EMPTY",
-            base_url=provider_cfg.base_url or None,
+            base_url=base or None,
         )
 
     async def chat(
@@ -86,13 +93,14 @@ class AnthropicAdapter(LLMAdapter):
         # Anthropic uses a top-level `system` field, not a system message.
         # response_format: Anthropic 无等价参数，忽略（JSON 约束由 prompt
         # + client 侧修复链承担）。
+        messages: list[Any] = [{
+            "role": "user",
+            "content": _to_anthropic_content(user_content),
+        }]
         resp = await self.client.messages.create(
             model=self.model,
             system=system_prompt,
-            messages=[{
-                "role": "user",
-                "content": _to_anthropic_content(user_content),
-            }],
+            messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
             timeout=timeout,

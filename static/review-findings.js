@@ -30,13 +30,221 @@
     if (lEl) lEl.textContent = String(tally.llm);
   }
 
+  // ============================================================
+  // 标注模式（人工标注提效）
+  // ============================================================
+  //
+  // 动机：逐页复核时每条 finding 都要「点按钮 → 整页 reload → 重新找位置」，
+  // 一页 20 条就是 20 次整页刷新，且列表里已裁决条目只是变淡、不会移出，
+  // 复核员还要自己在一堆淡条目里找下一条待办。
+  //
+  // 做法：DOM 级过滤（只显示 `data-status="pending"` 的卡片）+ 键盘逐条裁决。
+  // **不引入第二份 findings 数据源** —— SSR 首屏的卡片不经过
+  // `renderFindings`，若把可见集合建立在模块内的 JS 数组上，首屏一开标注模式
+  // 就会把服务端渲染的清单当成"空"、然后渲染成"本页无问题"（假阴性）。
+  // 真值始终是 DOM 上的卡片（`data-status` 由模板与 renderFindings 同源写入）。
+  //
+  // 这些是**模块局部**变量，不进 `PbcReview.state`：页内其他模块不读它，
+  // 而 `state` 键面被 tests/unit/test_review_state_js.py 快照锁定。
+  let annotationMode = false;
+  let selectedIndex = -1;
+  // 单飞守卫：一次裁决请求未落地前不接受第二次（键盘长按/连点会重复提交，
+  // 同一 finding 两次 PATCH 的审计记录会重复）。
+  let actionInFlight = false;
+
+  function findingsListEl() {
+    return document.getElementById("findings-list");
+  }
+
+  function cardStatus(card) {
+    // 缺 `data-status` 时按 pending 处理（与后端"未裁决"默认一致）
+    return (card.dataset && card.dataset.status) || "pending";
+  }
+
+  function visibleCards() {
+    const list = findingsListEl();
+    if (!list) return [];
+    return Array.from(list.querySelectorAll(".finding-card")).filter(
+      (c) => !c.classList.contains("hidden"),
+    );
+  }
+
+  function applyAnnotationSelection() {
+    const list = findingsListEl();
+    if (!list) return;
+    const cards = Array.from(list.querySelectorAll(".finding-card"));
+    cards.forEach((c) => c.classList.remove("is-selected"));
+    if (!annotationMode) {
+      selectedIndex = -1;
+      return;
+    }
+    const visible = cards.filter((c) => !c.classList.contains("hidden"));
+    if (!visible.length) {
+      selectedIndex = -1;
+      return;
+    }
+    if (selectedIndex < 0) selectedIndex = 0;
+    if (selectedIndex > visible.length - 1) selectedIndex = visible.length - 1;
+    const card = visible[selectedIndex];
+    card.classList.add("is-selected");
+    // 长列表里键盘移动必须让选中项可见（块级 nearest 不打断阅读位置）
+    if (typeof card.scrollIntoView === "function") {
+      card.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function applyAnnotationFilter() {
+    const list = findingsListEl();
+    if (!list) return;
+    // B12-2：标注模式逐条走 DOM 卡片（含「需人工核对」折叠区）。折叠区
+    // 默认收起，键盘选中到里面的卡片时用户看不到 —— 标注模式下一律展开。
+    const manual = document.getElementById("manual-check-list");
+    if (manual && annotationMode) manual.open = true;
+    list.querySelectorAll(".finding-card").forEach((card) => {
+      card.classList.toggle(
+        "hidden",
+        annotationMode && cardStatus(card) !== "pending",
+      );
+    });
+    applyAnnotationSelection();
+    syncAnnotationStatus();
+  }
+
+  // 头部计数与提示状态。计数**只报本页已渲染的卡片**（与清单同一口径，
+  // 单页 >200 条的截断提示由 hasMore 文案承担）。
+  function syncAnnotationStatus() {
+    const list = findingsListEl();
+    const cards = list ? Array.from(list.querySelectorAll(".finding-card")) : [];
+    const pending = cards.filter((c) => cardStatus(c) === "pending").length;
+    const countEl = document.getElementById("annotation-pending-count");
+    const statusEl = document.getElementById("annotation-status");
+    if (countEl) countEl.textContent = pending ? `（${pending}）` : "";
+    if (statusEl) {
+      // 页内一条卡片都没有（空页 / 分析失败）时留给 emptyFindingsNote 说明原因，
+      // 这里不能报"已全部处理"——那是把失败页伪装成合规页（GMP 假阴性）。
+      statusEl.textContent =
+        !annotationMode || cards.length === 0
+          ? ""
+          : pending
+            ? `待复核 ${pending} 条`
+            : "本页待复核已全部处理，可翻页继续";
+    }
+  }
+
+  function setAnnotationMode(on) {
+    const next = !!on;
+    // 与跨页总览互斥：总览会隐藏本页清单，两者并存时键盘语义会分裂
+    if (next && overviewOpen) setOverviewOpen(false);
+    annotationMode = next;
+    selectedIndex = next ? 0 : -1;
+    const toggle = document.getElementById("annotation-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-pressed", next ? "true" : "false");
+      toggle.classList.toggle("is-on", next);
+    }
+    const hint = document.getElementById("annotation-hint");
+    if (hint) hint.classList.toggle("hidden", !next);
+    applyAnnotationFilter();
+    return annotationMode;
+  }
+
+  function moveSelection(delta) {
+    if (!annotationMode) return false;
+    const cards = visibleCards();
+    if (!cards.length) return false;
+    if (selectedIndex < 0) selectedIndex = 0;
+    else selectedIndex = Math.max(0, Math.min(cards.length - 1, selectedIndex + delta));
+    applyAnnotationSelection();
+    return true;
+  }
+
+  function selectedId() {
+    const card = visibleCards()[selectedIndex];
+    if (!card) return null;
+    const m = String(card.id || "").match(/^finding-(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }
+
+  // 对选中项执行裁决。`skip` 只移动选中位（不产生裁决记录）。
+  function act(action) {
+    if (!annotationMode) return false;
+    const cards = visibleCards();
+    const card = cards[selectedIndex];
+    if (!card) return false;
+    const idMatch = String(card.id || "").match(/^finding-(\d+)$/);
+    if (!idMatch) return false;
+    const fid = Number(idMatch[1]);
+    if (action === "confirm") { updateFinding(null, fid, "confirmed"); return true; }
+    if (action === "reject") { updateFinding(null, fid, "rejected"); return true; }
+    if (action === "correct") { correctFinding(null, fid); return true; }
+    if (action === "skip") {
+      if (cards.length < 2) return true;
+      selectedIndex = (selectedIndex + 1) % cards.length;
+      applyAnnotationSelection();
+      return true;
+    }
+    return false;
+  }
+
+  /** 键盘映射 —— 返回 true 表示**已消费**该按键（调用方不得再落到翻页逻辑）。
+   *
+   * 守卫分四层（调用方 review.js 已做前两层，这里重做一遍是为了本函数可被
+   * 单测；防御式双写比"依赖调用顺序"更可靠）：
+   *   1. 输入框/文本域/下拉框/可编辑区不劫持（否则 R 键会打断输入）；
+   *   2. Ctrl/⌘/Alt 组合键不劫持（`Ctrl+R` 是刷新，`Ctrl+C` 是复制）；
+   *   3. 焦点在按钮/链接上时的 Enter 交给原生语义（否则一次回车会触发两次）；
+   *   4. 输入法组合中不劫持（R/Enter 在中文输入法里可能是候选词确认）。
+   */
+  function handleKey(e) {
+    if (!annotationMode || !e) return false;
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
+    // 输入法组合中不劫持（中文输入法里 R/Enter 可能是候选词确认）
+    if (e.isComposing) return false;
+    const tag = e.target && e.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return false;
+    if (e.target && e.target.isContentEditable) return false;
+    const prevent = () => {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+    };
+    switch (e.key) {
+      case "ArrowUp":
+        moveSelection(-1); prevent(); return true;
+      case "ArrowDown":
+        moveSelection(1); prevent(); return true;
+      case "Escape":
+        setAnnotationMode(false); return true;
+      case "Enter":
+        // 焦点在可激活元素（按钮/链接）上时，Enter 有原生语义（点击/跳转），
+        // 再处理一次就会"既跳转又裁决"
+        if (tag === "BUTTON" || tag === "A") return false;
+        act("confirm"); prevent(); return true;
+      case "r": case "R":
+        act("reject"); prevent(); return true;
+      case "c": case "C":
+        act("correct"); prevent(); return true;
+      case "s": case "S":
+        act("skip"); prevent(); return true;
+      default:
+        return false;
+    }
+  }
+
+  function initAnnotations() {
+    const toggle = document.getElementById("annotation-toggle");
+    if (toggle) {
+      toggle.addEventListener("click", () => setAnnotationMode(!annotationMode));
+    }
+    // 首屏卡片由 SSR 渲染：进来先把计数填上（清单本身不动）
+    syncAnnotationStatus();
+  }
+
   // 空 findings 的文案（#136）。**单一副本**：SSR 首屏（模板）与 AJAX 翻页
   // 走同一判据（分析失败 / 空页 / 确实无问题），否则两套标记必然漂移。
   // 依据的是**当前页**的结构化标记（`currentPageFlags`，由 updatePageLevelUI
   // 每次刷新时写入）—— 不能用 ctx（那是首屏注入的，翻页后已过期）。
   function emptyFindingsNote() {
     const flags = R.state.currentPageFlags || {};
-    const base = "py-8 text-center text-[13px] text-muted-foreground";
+    const base = "py-8 text-center text-body text-muted-foreground";
     if (flags.parseError) {
       return (
         `<div class="${base}" id="findings-empty-note">本页未能分析（LLM 解析失败），` +
@@ -53,6 +261,73 @@
     return `<div class="${base}" id="findings-empty-note">本页无问题</div>`;
   }
 
+  // B12-2「未识别到 ≠ 缺失」：证据不足条目的折叠区（与 SSR 模板同款）。
+  // **不删除**（防假删）—— 独立计数、可裁决；判据来自后端 needs_manual_check，
+  // 前端不做描述关键词匹配（同一句话改标点不该换通道）。
+  function manualCheckHtml(manual) {
+    const typeZh = FM.TYPE_ZH;
+    const severityZh = FM.SEVERITY_ZH;
+    const zhOrUnknown = FM.zhOrUnknown;
+    const esc = FM.esc;
+    const rows = manual
+      .map((f) => {
+        const fid = Number(f.id);
+        const sevDot =
+          f.severity === "critical"
+            ? "bg-destructive"
+            : f.severity === "warning"
+              ? "bg-warning"
+              : "bg-info";
+        const opacity =
+          f.status === "confirmed"
+            ? "opacity-50"
+            : f.status === "rejected"
+              ? "opacity-40"
+              : "";
+        const actions =
+          f.status === "pending"
+            ? `<div class="action-btns mt-1.5 flex items-center gap-2">` +
+              `<button onclick="updateFinding(event, ${fid}, 'confirmed')" class="btn-press text-meta font-medium text-foreground hover:text-muted-foreground">确认</button>` +
+              `<span class="text-muted-foreground/30">·</span>` +
+              `<button onclick="updateFinding(event, ${fid}, 'rejected')" class="btn-press text-meta font-medium text-muted-foreground hover:text-foreground">拒绝</button>` +
+              `</div>`
+            : "";
+        // CR-23：证据行用「证据：」（非实现语"OCR："），且**不截断** ——
+        // 规格与单位常落在原文后半段（全量可悬停查看）。
+        const ocr = f.ocr_text
+          ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(f.ocr_text)}</p>`
+          : "";
+        return (
+          `<div id="finding-${fid}" class="finding-card tier-${f.tier === "llm" ? "llm" : "rule"} hover-lift border-b border-border last:border-b-0 ${opacity} py-2.5 px-1"` +
+          ` data-tier="${f.tier === "llm" ? "llm" : "rule"}" data-status="${esc(f.status || "pending")}"` +
+          ` data-ocr="${esc(f.ocr_text || "")}" data-manual-check="1">` +
+          `<div class="flex items-start gap-2">` +
+          `<span class="w-1.5 h-1.5 rounded-full ${sevDot} mt-[7px] shrink-0"></span>` +
+          `<div class="flex-1 min-w-0">` +
+          `<div class="flex items-center gap-2 mb-0.5">` +
+          `<span class="text-body font-medium text-foreground">${esc(zhOrUnknown(typeZh, f.type))}</span>` +
+          `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="证据不足：OCR 未能确认该栏的真实状态">待核对</span>` +
+          `<span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">${esc(zhOrUnknown(severityZh, f.severity))}</span>` +
+          `</div>` +
+          `<p class="text-body text-muted-foreground leading-relaxed">${esc(f.description)}</p>` +
+          ocr +
+          actions +
+          `</div></div></div>`
+        );
+      })
+      .join("");
+    return (
+      `<details id="manual-check-list" class="border-b border-border py-2 px-1">` +
+      `<summary class="cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">` +
+      `需人工核对（${manual.length} 条，证据不足 / 未识别到）</summary>` +
+      `<p class="mt-1 text-meta text-muted-foreground leading-relaxed">` +
+      `以下条目系统<span class="text-foreground font-medium">未能确认</span>签名/勾选的真实状态（手写漏识别、手绘勾选无法判读等），` +
+      `不代表记录存在缺陷。请对照 PDF 原页逐条核对后再判定。</p>` +
+      rows +
+      `</details>`
+    );
+  }
+
   // 渲染 findings 列表
   // total：后端返回的**当前过滤集**总数（本页问题总数）。截断提示要报真实
   // 缺口就离不开它，故为可选第三参（旧调用点缺省时降级为不报数字）。
@@ -67,8 +342,11 @@
     const statusZh = FM.FINDING_STATUS_ZH;
     const zhOrUnknown = FM.zhOrUnknown;
     const esc = FM.esc;
+    // B12-2：主清单 / 需人工核对 两路（后端已打 needs_manual_check）
+    const manual = findings.filter((f) => f && f.needs_manual_check);
+    const main = findings.filter((f) => !(f && f.needs_manual_check));
 
-    if (findings.length === 0) {
+    if (main.length === 0 && manual.length === 0) {
       // #136：空 findings 的**原因**必须区分，三种情况视觉上不能相同：
       //   - 分析失败（_parse_error）→ "未能分析，清单为空不代表无问题"
       //   - 空页（_ocr_empty）      → "无 OCR 内容，未执行分析"
@@ -76,10 +354,12 @@
       // 只按 `findings.length === 0` 判断会把失败页伪装成合规页（GMP 假阴性）。
       list.innerHTML = emptyFindingsNote();
       updateTierCounts(findings);
+      // 新页/空页也要把标注模式的计数与选中位收敛到当前 DOM
+      applyAnnotationFilter();
       return;
     }
 
-    list.innerHTML = findings
+    list.innerHTML = main
       .map((f, i) => {
         const sevDot =
           f.severity === "critical"
@@ -98,17 +378,17 @@
         const tier = f.tier === "llm" ? "llm" : "rule";
         const statusTag =
           f.status !== "pending"
-            ? `<span class="text-[11px] text-muted-foreground">· ${esc(zhOrUnknown(statusZh, f.status))}</span>`
+            ? `<span class="text-meta text-muted-foreground">· ${esc(zhOrUnknown(statusZh, f.status))}</span>`
             : "";
         const sourceTag =
           f.source && f.source !== "rule"
-            ? `<span class="text-[11px] text-muted-foreground">· ${esc(zhOrUnknown(sourceZh, f.source))}</span>`
+            ? `<span class="text-meta text-muted-foreground">· ${esc(zhOrUnknown(sourceZh, f.source))}</span>`
             : "";
         // #8 字段级置信度：低置信条目显式标记（LLM 生成 + 所在页带
         // 完整性警告 → 评分下降），提示复核员优先对照原图
         const lowConfTag =
           typeof f.confidence === "number" && f.confidence < 0.6
-            ? `<span class="text-[11px] px-1 py-0.5 rounded bg-warning/10 text-warning" title="置信度 ${f.confidence}（来源可靠性/页面完整性加权）">低置信</span>`
+            ? `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="置信度 ${f.confidence}（来源可靠性/页面完整性加权）">低置信</span>`
             : "";
         // CR-23（R100）：这条是**证据行**，复核员要拿它对照 PDF 原页。
         // 两个改动：① 标签从 "OCR：" 改为 "证据：" —— "OCR" 是实现语，
@@ -116,12 +396,12 @@
         // （规格与单位常落在 90 字之后，截掉后恰好把判据本身丢了），
         // 改为视觉省略 + title 悬停给全量。数据本身不截断。
         const ocrSnippet = f.ocr_text
-          ? `<p class="text-[11px] text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(f.ocr_text)}</p>`
+          ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(f.ocr_text)}</p>`
           : "";
         // GMP 依据引用（v7）：法规知识库映射（gmp_basis.py），复核员可
         // 直接引用到复核记录；无映射（ocr_noise/user_rule）不显示
         const basisInfo = f.gmp_basis
-          ? `<p class="text-[11px] text-muted-foreground mt-1 border-l-2 border-border pl-1.5">依据：${esc(f.gmp_basis)}</p>`
+          ? `<p class="text-meta text-muted-foreground mt-1 border-l-2 border-border pl-1.5">依据：${esc(f.gmp_basis)}</p>`
           : "";
         // 知识库条文引用（v8）：kb_refs 为 JSON 字符串，坏数据安全退化
         let kbRefsInfo = "";
@@ -137,12 +417,12 @@
             const rowsHtml = refs
               .map(
                 (r) =>
-                  `<p class="text-[11px] text-muted-foreground leading-relaxed">` +
+                  `<p class="text-meta text-muted-foreground leading-relaxed">` +
                   `<span class="font-medium text-foreground">${esc(r.label)}</span>：${esc(r.excerpt || "")}</p>`,
               )
               .join("");
             kbRefsInfo =
-              `<details class="mt-1 group"><summary class="text-[11px] text-muted-foreground ` +
+              `<details class="mt-1 group"><summary class="text-meta text-muted-foreground ` +
               `cursor-pointer select-none hover:text-foreground">依据条文（${refs.length}）</summary>` +
               `<div class="mt-1 space-y-1 border-l-2 border-border pl-1.5">${rowsHtml}</div></details>`;
           }
@@ -152,10 +432,10 @@
         // 或备注后详情从视图中消失，复核记录审计不可见。
         const correctedInfo =
           f.status === "corrected" && f.corrected_text
-            ? `<p class="text-[11px] text-foreground mt-1">修正：${esc(f.corrected_text)}</p>`
+            ? `<p class="text-meta text-foreground mt-1">修正：${esc(f.corrected_text)}</p>`
             : "";
         const noteInfo = f.reviewer_note
-          ? `<p class="text-[11px] text-muted-foreground mt-1">备注：${esc(f.reviewer_note)}</p>`
+          ? `<p class="text-meta text-muted-foreground mt-1">备注：${esc(f.reviewer_note)}</p>`
           : "";
         // CR-1 ④（R120）：**系统判定说明**。
         // `guard_reason` 是"为什么这条被降级/收权"的机器理由 —— R97 起它与用户
@@ -164,9 +444,9 @@
         // （GMP 要求结论变更可解释）。这里默认折叠：不折叠会把"L2 溯源失败"
         // 这类内部语摆到正文，正是 R97 要消掉的东西。
         const guardInfo = f.guard_reason
-          ? `<details class="mt-1 group"><summary class="text-[11px] text-muted-foreground ` +
+          ? `<details class="mt-1 group"><summary class="text-meta text-muted-foreground ` +
             `cursor-pointer select-none hover:text-foreground">系统判定说明</summary>` +
-            `<p class="mt-1 text-[11px] text-muted-foreground leading-relaxed ` +
+            `<p class="mt-1 text-meta text-muted-foreground leading-relaxed ` +
             `border-l-2 border-border pl-1.5">${esc(f.guard_reason)}</p></details>`
           : "";
         // f.id is INTEGER from DB; coerce to Number to prevent string injection
@@ -181,32 +461,32 @@
           delete R.state.regionRefs[fid];
         }
         const locateBtn = f.region_ref && Array.isArray(f.region_ref.page_bbox)
-          ? `<button onclick="locateRegion(event, ${fid})" class="btn-press text-[11px] font-medium text-muted-foreground hover:text-foreground" title="在左侧页面上高亮该问题所在的 OCR 版面区域（区域级定位，非单元格级）">定位原图</button>`
+          ? `<button onclick="locateRegion(event, ${fid})" class="btn-press text-meta font-medium text-muted-foreground hover:text-foreground" title="在左侧页面上高亮该问题所在的 OCR 版面区域（区域级定位，非单元格级）">定位原图</button>`
           : "";
         const actionBtns =
           f.status === "pending"
             ? `
                 <div class="action-btns mt-1.5 flex items-center gap-2">
-                    <button onclick="updateFinding(event, ${fid}, 'confirmed')" class="btn-press text-[11px] font-medium text-foreground hover:text-muted-foreground">确认</button>
+                    <button onclick="updateFinding(event, ${fid}, 'confirmed')" class="btn-press text-meta font-medium text-foreground hover:text-muted-foreground">确认</button>
                     <span class="text-muted-foreground/30">·</span>
-                    <button onclick="updateFinding(event, ${fid}, 'rejected')" class="btn-press text-[11px] font-medium text-muted-foreground hover:text-foreground">拒绝</button>
+                    <button onclick="updateFinding(event, ${fid}, 'rejected')" class="btn-press text-meta font-medium text-muted-foreground hover:text-foreground">拒绝</button>
                     <span class="text-muted-foreground/30">·</span>
-                    <button onclick="correctFinding(event, ${fid})" class="btn-press text-[11px] font-medium text-muted-foreground hover:text-foreground">修正</button>
+                    <button onclick="correctFinding(event, ${fid})" class="btn-press text-meta font-medium text-muted-foreground hover:text-foreground">修正</button>
                 </div>`
             : "";
         return `
-                <div id="finding-${fid}" class="finding-card tier-${tier} stagger-in hover-lift border-b border-border last:border-b-0 ${statusOpacity} py-2.5 px-1" data-tier="${tier}" data-ocr="${esc(f.ocr_text || "")}" style="--i: ${i}">
+                <div id="finding-${fid}" class="finding-card tier-${tier} stagger-in hover-lift border-b border-border last:border-b-0 ${statusOpacity} py-2.5 px-1" data-tier="${tier}" data-status="${esc(f.status || "pending")}" data-ocr="${esc(f.ocr_text || "")}" style="--i: ${i}">
                     <div class="flex items-start gap-2">
                         <span class="w-1.5 h-1.5 rounded-full ${sevDot} mt-[7px] shrink-0"></span>
                         <div class="flex-1 min-w-0">
                             <div class="flex items-center gap-2 mb-0.5">
-                                <span class="text-[13px] font-medium text-foreground">${esc(zhOrUnknown(typeZh, f.type))}</span>
+                                <span class="text-body font-medium text-foreground">${esc(zhOrUnknown(typeZh, f.type))}</span>
                                 ${statusTag}
                                 ${sourceTag}
                                 ${lowConfTag}
-                                <span class="text-[11px] text-muted-foreground uppercase tracking-wider ml-auto">${esc(zhOrUnknown(severityZh, f.severity))}</span>
+                                <span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">${esc(zhOrUnknown(severityZh, f.severity))}</span>
                             </div>
-                            <p class="text-[13px] text-muted-foreground leading-relaxed">${esc(f.description)}</p>
+                            <p class="text-body text-muted-foreground leading-relaxed">${esc(f.description)}</p>
                             ${ocrSnippet}
                             ${basisInfo}
                             ${kbRefsInfo}
@@ -235,7 +515,7 @@
       .concat(
         hasMore
           ? (() => {
-              const shown = findings.length;
+              const shown = main.length;
               const missing =
                 typeof total === "number" && total > shown ? total - shown : null;
               const detail =
@@ -243,17 +523,23 @@
                   ? `本页已显示 ${shown} 条，仍有多条未显示`
                   : `本页共 ${total} 条问题，按置信度仅显示前 ${shown} 条，尚有 ${missing} 条未显示`;
               return (
-                `<div class="py-2 px-1 text-[11px] text-muted-foreground text-center">` +
+                `<div class="py-2 px-1 text-meta text-muted-foreground text-center">` +
                 `${detail}（超出单页显示上限；全部问题可在报告导出中查看）</div>`
               );
             })()
           : "",
-      );
+      )
+      // B12-2：证据不足条目折叠区（不删除；独立计数，可裁决）
+      .concat(manual.length ? manualCheckHtml(manual) : "");
     // 三色计数条随本页清单同步（AJAX 翻页后红/蓝数字必须跟上）
     updateTierCounts(findings);
+    // 标注模式下新渲染的卡片要立即套用过滤与选中态（翻页/SSE 刷新路径都会到这里）
+    applyAnnotationFilter();
   }
 
   function updateFinding(e, findingId, status) {
+    if (actionInFlight) return;
+    actionInFlight = true;
     const jobId = R.state.jobId;
     log("updateFinding() called", { findingId, status });
     const btn = e && e.currentTarget ? e.currentTarget : null;
@@ -288,12 +574,21 @@
         const el = document.getElementById("finding-" + findingId);
         if (el) {
           el.classList.add(status);
+          // data-status 是标注模式的唯一真值（列表过滤按它判定）
+          el.dataset.status = status;
           log("updateFinding — class applied", {
             id: "finding-" + findingId,
             classAdded: status,
           });
         } else {
           log.warn("updateFinding — element not found", "finding-" + findingId);
+        }
+        // 标注模式：**不**整页刷新 —— 刷新会丢掉选中位、打断连续标注，
+        // 而且用户刚看的 PDF/OCR 面板也会重载。就地把它移出待办集合，
+        // 选中位原地停住即自动前进到下一条。
+        if (annotationMode) {
+          applyAnnotationFilter();
+          return;
         }
         log("updateFinding — reloading page");
         location.reload();
@@ -311,6 +606,9 @@
           "更新失败: " + err.message + "\n请查看控制台排查",
           "err",
         );
+      })
+      .finally(() => {
+        actionInFlight = false;
       });
   }
 
@@ -328,6 +626,9 @@
       log("correctFinding — user cancelled (empty input)");
       return;
     }
+    // 弹窗关闭后才占单飞位：弹窗期间由 isDialogOpen 守卫键盘，无需这里拦
+    if (actionInFlight) return;
+    actionInFlight = true;
     const jobId = R.state.jobId;
     const btn = e && e.currentTarget ? e.currentTarget : null;
     R.setButtonLoading(btn, true);
@@ -361,6 +662,15 @@
       })
       .then((data) => {
         log("correctFinding — success", data);
+        const el = document.getElementById("finding-" + findingId);
+        if (el) {
+          el.dataset.status = "corrected";
+        }
+        // 同 updateFinding：标注模式不整页刷新，就地前进
+        if (annotationMode) {
+          applyAnnotationFilter();
+          return;
+        }
         log("correctFinding — reloading page");
         location.reload();
       })
@@ -376,6 +686,9 @@
           "修正失败: " + err.message + "\n请查看控制台排查",
           "err",
         );
+      })
+      .finally(() => {
+        actionInFlight = false;
       });
   }
 
@@ -445,6 +758,11 @@
           ? "bg-warning"
           : "bg-info";
     const tierZh = f.tier === "llm" ? "LLM 辅助" : "规则命中";
+    // B12-2：总览是全量清单（含证据不足条目），逐行标出"待核对"，
+    // 避免读者把它当主清单里的确定性结论。
+    const manualTag = f.needs_manual_check
+      ? `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning">待核对</span>`
+      : "";
     const statusTag =
       f.status && f.status !== "pending"
         ? ` · ${esc(zhOrUnknown(statusZh, f.status))}`
@@ -456,19 +774,20 @@
       `<span class="mt-1.5 w-1.5 h-1.5 rounded-full ${sevDot} shrink-0"></span>` +
       `<div class="min-w-0 flex-1">` +
       `<div class="flex items-center gap-2 flex-wrap">` +
-      `<span class="text-[11px] font-medium text-foreground">${esc(zhOrUnknown(typeZh, f.type))}</span>` +
-      `<span class="text-[11px] text-muted-foreground">${esc(zhOrUnknown(severityZh, f.severity))}</span>` +
-      `<span class="text-[11px] text-muted-foreground">${tierZh}</span>` +
-      `<span class="text-[11px] text-muted-foreground">${esc(zhOrUnknown(sourceZh, f.source))}${statusTag}</span>` +
+      `<span class="text-meta font-medium text-foreground">${esc(zhOrUnknown(typeZh, f.type))}</span>` +
+      `<span class="text-meta text-muted-foreground">${esc(zhOrUnknown(severityZh, f.severity))}</span>` +
+      manualTag +
+      `<span class="text-meta text-muted-foreground">${tierZh}</span>` +
+      `<span class="text-meta text-muted-foreground">${esc(zhOrUnknown(sourceZh, f.source))}${statusTag}</span>` +
       `</div>` +
-      `<div class="text-[13px] text-foreground leading-relaxed mt-0.5"` +
+      `<div class="text-body text-foreground leading-relaxed mt-0.5"` +
       // R120：总览是**导航列表**，塞一个可展开块会把行高撑乱 ⇒ 这里只挂 title
       // 提示（悬停可见）；完整说明在页内卡片（`renderFindings`）里。
       (f.guard_reason ? ` title="${esc(f.guard_reason)}"` : "") +
       `>${esc(f.description || "")}</div>` +
       `</div>` +
       (page > 0
-        ? `<button type="button" class="shrink-0 text-[11px] text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2" onclick="goPage(${page})">第 ${page} 页</button>`
+        ? `<button type="button" class="shrink-0 text-meta text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2" onclick="goPage(${page})">第 ${page} 页</button>`
         : "") +
       `</div>`
     );
@@ -528,7 +847,7 @@
       if (rows.length === 0 && overviewOffset === 0) {
         if (list) {
           list.innerHTML =
-            `<div class="py-8 text-center text-[13px] text-muted-foreground">本任务没有问题记录</div>`;
+            `<div class="py-8 text-center text-body text-muted-foreground">本任务没有问题记录</div>`;
         }
       }
       syncOverviewChrome();
@@ -548,9 +867,9 @@
           ? esc(String(err && err.message ? err.message : err))
           : "";
         list.innerHTML = detail
-          ? `<div class="py-8 text-center text-[13px] text-destructive">` +
+          ? `<div class="py-8 text-center text-body text-destructive">` +
             `跨页总览加载失败（${detail}），请重试或改用逐页复核</div>`
-          : `<div class="py-8 text-center text-[13px] text-destructive">` +
+          : `<div class="py-8 text-center text-body text-destructive">` +
             `跨页总览加载失败，请重试或改用逐页复核</div>`;
       }
       if (window.PBC && window.PBC.showToast) {
@@ -564,6 +883,8 @@
   /** 展开/收起总览。展开时**隐藏**页内清单与 tier 图例 —— 图例文案是"本页"口径，
    *  与总览并排显示会自相矛盾。收起时原样恢复（不重算页内清单）。 */
   function setOverviewOpen(open) {
+    // 与标注模式互斥：总览隐藏本页清单，而标注键盘语义只对页内清单成立
+    if (open && annotationMode) setAnnotationMode(false);
     overviewOpen = !!open;
     const panel = overviewEl("all-findings-panel");
     const toggle = overviewEl("all-findings-toggle");
@@ -599,6 +920,17 @@
     emptyFindingsNote: emptyFindingsNote,
     updateFinding: updateFinding,
     correctFinding: correctFinding,
+    // 标注模式（人工标注提效）：开关、选中位、键盘映射
+    annotations: {
+      init: initAnnotations,
+      setMode: setAnnotationMode,
+      isOn: () => annotationMode,
+      move: moveSelection,
+      act: act,
+      handleKey: handleKey,
+      selectedId: selectedId,
+      refresh: applyAnnotationFilter,
+    },
     // 跨页总览（P1）
     overviewRow: overviewRow,
     overviewSummaryText: overviewSummaryText,

@@ -114,6 +114,52 @@ def _is_blocked_host(host: str) -> bool:
     return False
 
 
+#: 精确主机白名单（企业内网部署的最小权限逃生口，默认空）。
+#:
+#: `PBC_ALLOW_PRIVATE_ENDPOINTS=1` 是**全量**放行（所有私网/环回都过），
+#: 而企业实际往往只需要放行**一台**推理网关。本开关按条目**精确匹配**
+#: 主机（可带端口），未登记的主机仍按默认 SSRF 策略拒绝。
+#: 条目形如 `10.0.0.8:8000`（只放行该端口）或 `10.0.0.8`（任意端口）；
+#: IPv6 用方括号 `[fd00::1]:8000`。link-local（云元数据）**登记了也拒**。
+_ALLOWED_PRIVATE_HOSTS_ENV = "PBC_ALLOWED_PRIVATE_HOSTS"
+
+
+def allowed_private_hosts() -> set[str]:
+    """读取 `PBC_ALLOWED_PRIVATE_HOSTS`（逗号分隔，默认空 ⇒ 一个都不放行）。"""
+    raw = os.getenv(_ALLOWED_PRIVATE_HOSTS_ENV, "") or ""
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
+def _split_host_entry(entry: str) -> tuple[str, str | None]:
+    """白名单条目 → (host, port|None)。支持 `[v6]:port` / `host:port` / `host`。"""
+    e = entry.strip().lower()
+    if e.startswith("["):
+        end = e.find("]")
+        if end == -1:
+            return e.strip("[]"), None
+        rest = e[end + 1:]
+        return e[1:end], (rest[1:] if rest.startswith(":") and rest[1:] else None)
+    if ":" in e:
+        host, _, port = e.rpartition(":")
+        return host, (port or None)
+    return e, None
+
+
+def _matches_private_allowlist(host: str, port: int | None) -> bool:
+    """`host:port` 是否被精确登记在 `PBC_ALLOWED_PRIVATE_HOSTS` 中。"""
+    h = (host or "").lower().strip("[]").rstrip(".")
+    if not h:
+        return False
+    p = str(port) if port is not None else None
+    for entry in allowed_private_hosts():
+        e_host, e_port = _split_host_entry(entry)
+        if e_host.rstrip(".") != h:
+            continue
+        if e_port is None or (p is not None and e_port == p):
+            return True
+    return False
+
+
 def validate_external_url(url: str, *, require_https: bool = False,
                           kind: str = "url") -> tuple[bool, str]:
     """Validate that `url` points to a non-internal endpoint.
@@ -139,10 +185,26 @@ def validate_external_url(url: str, *, require_https: bool = False,
     if require_https and scheme != "https":
         return False, f"{kind} 必须 https://（当前: {scheme}）"
     host = parsed.hostname or ""
+    try:
+        port = parsed.port
+    except ValueError:
+        return False, f"{kind} 端口非法"
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    # link-local 是云元数据端点：即便管理员误登记到白名单，也必须拒。
+    ip = _parse_host_as_ip(host.lower().strip("[]"))
+    if ip is not None and ip.is_link_local:
+        return False, (
+            f"{kind} 指向内部地址 {host}（link-local，云元数据端点，任何模式都不放行）"
+        )
+    # 精确登记的内网主机：只放行这一台，其余私网仍被拒绝（最小权限）。
+    if _matches_private_allowlist(host, port):
+        return True, ""
     if _is_blocked_host(host):
         return False, (
             f"{kind} 指向内部地址 {host}，已被安全策略阻止"
-            f"（不允许 link-local/loopback/private 网段）"
+            f"（不允许 link-local/loopback/private 网段；"
+            f"企业内网端点请在 PBC_ALLOWED_PRIVATE_HOSTS 中精确登记）"
         )
     return True, ""
 

@@ -91,6 +91,7 @@ async def _run_stage1_full(
     if reuse_pages is not None:
         # used_backend="cached" 仅用于日志/审计；不覆盖 jobs.ocr_backend_used
         # （保留上次真实后端，见下方 UPDATE 条件）。
+        ocr_failures: list[str]
         pages, used_backend, ocr_failures = reuse_pages, "cached", []
     else:
         # 双 OCR 兜底：主后端失败（异常 / 0 页 / 严重缺页）自动切换备后端
@@ -126,7 +127,7 @@ async def _run_stage1_full(
         await transition_status(db, job_id, "error", "OCR 失败（所有后端）")
         await db.commit()
         await _audit_log(db, job_id, "stage1_failed", err_msg)
-        return
+        return None
 
     if used_backend != "cached":
         # F3: 缓存复用路径不覆盖 jobs.ocr_backend_used — 保留上次真实后端

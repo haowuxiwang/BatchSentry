@@ -1060,7 +1060,7 @@ D5 主窗口 1.01s / D6 优雅关闭 `exitCode=0` / D7 checkpoint 收敛）。
 [免费端点] GET /models                        -> HTTP 200
 [计费端点] POST /chat/completions V3.2        -> HTTP 402 code=30001 balance insufficient
 [计费端点] POST /chat/completions V4-Flash    -> HTTP 402
-[计费端点] POST /chat/completions Qwen3.8-27B -> HTTP 402
+[计费端点] POST /chat/completions 内部模型 -> HTTP 402
 ```
 ⇒ 与"产品挑了个贵模型"无关，是**账户层面付不起** ⇒ **非产品缺陷**。
 

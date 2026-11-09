@@ -11,7 +11,7 @@ Features:
 import logging
 import re
 from datetime import datetime
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, cast
 
 from llm.client import (
     DETERMINISTIC_TEMPERATURE,
@@ -20,6 +20,9 @@ from llm.client import (
 )
 from core.hw_signal import _extract_low_conf_tokens
 from config import config as _app_config
+from core.grounding import _grounding_check
+from core.html_budget import _clean_html
+from core.page_prompts import CURRENT_PROMPT_VERSION, PROMPTS
 
 logger = logging.getLogger(__name__)
 
@@ -32,197 +35,6 @@ class AnalysisCancelled(Exception):
     it as a failed page: cancelling is a user action, not an analysis defect.
     """
 
-# ── Prompt versioning ──────────────────────────────────────────
-PROMPTS = {
-    # v2 kept for history; replaced by v3 (Phase 1 baseline exposed v2 issues:
-    # - "all-page mode year" rule caused 100% false-positive year_contradiction
-    # - page2 time_reversal was stuffed into ocr_noise instead of findings
-    # - page9 matrix was collapsed into comma-separated value strings
-    "v2": {
-        "system": """你是一个 GMP 批生产记录数据提取专家。
-给定一页批生产记录的 HTML 表格（OCR 识别产物），请提取结构化数据。
-
-重点提取：
-1. 页面标题（岗位/工序名称）
-2. 文件编号、版本号、产品批号、生产日期
-3. 工序步骤：编号、操作描述、开始/结束时间、参数（名称/规格限/实测值/单位/是否合格）、操作人、复核人
-4. 时间异常检测：多年份矛盾、时间非单调递增、未来年份、顺序错误
-
-时间规则：
-- HH:MM 格式从页面顶部"生产日期"推断完整日期
-- "X日X时X分"需推断缺省年份
-- 同页出现多个不同年份 → 标 year_contradiction
-- 同工序时间戳非单调递增 → 标 time_reversal
-- 年份早于2000或晚于当前年份+1 → 标 suspicious_year
-
-严格输出 JSON，不要 Markdown 代码包裹。""",
-        "user_suffix": """
-
-输出 JSON 格式：{"page_info":{"title":"","file_code":"","version":"","batch_no":"","production_date":""},"steps":[{"step_no":"","operation":"","start_time":"","end_time":"","parameters":[{"name":"","spec_range":"","value":"","unit":""}],"operator":"","reviewer":"","handwritten":[],"anomalies":[]}],"time_anomalies":[],"ocr_noise":[],"overall_confidence":"high|medium|low"}""",
-    },
-    # v3 — Phase 1 (see spike/baseline_report.md for ground truth)
-    # ⚠️ prompt caching 不变量：system 必须保持全静态（所有页共享同一
-    # 前缀，DeepSeek/SiliconFlow 自动前缀缓存按命中价计费，51 页 job
-    # 省 ~90% system token 成本）。日期/页码/任务号等动态内容只能进
-    # user 侧（_build_user_message 组装处），不得拼进 system。
-    "v3": {
-        "system": """你是一个 GMP 批生产记录数据提取专家。
-给定一页批生产记录的 HTML 表格（OCR 识别产物），请提取结构化数据。
-
-## 核心原则（半自动定位）
-- 能判的合规异常直接产 finding（结构化），不要塞 ocr_noise 文本字段
-- 不能判的标注低置信度，留给人工复核
-- 优先低误报：漏报可由人工兜底，误报浪费人工时间
-
-## 提取内容
-
-1. page_info: 标题、文件编号、版本、批号、生产日期
-2. event_year_groups: 按事件类型分组的年份
-   - 同页可合法存在不同事件年份（如起草 2022 / 生产 2015 / 审核 2025 / 发放 2027）
-   - draft(起草) | production(生产) | review(审核) | approval(批准) | issue(记录发放) | other
-3. steps[]: 工序步骤
-   - 单值参数 → parameters[]（spec_range + value）
-   - 矩阵参数 → measurements[]（time + values{column: {spec, actual, unit, in_spec}}）
-   - 签名 → signatures[]（role + name + sign_time + confidence）
-4. findings[]: 本页内识别到的合规异常（必须结构化输出）
-
-## 列级可信度（value_source 必填）
-每个 parameters[].value 和 measurements[].values{}.actual 必须同时输出 value_source 字段，取值为：
-- "printed"：印刷固定列（列名如"操作指导/岗位操作/操作要点/规格范围/检查项目/标准"或印刷的"√是/□否"选项模板、规范参数范围）。此类内容是文件固有的印刷信息，可直接作为规则判定基准
-- "handwritten"：手写录入列（列名如"实际值/实测/记录数据/偏差说明/签名/日期/复核意见"）。此类单元格是操作者手写填入，OCR 对手写识别可能出错（数字粘连/符号误读），提取时原样保留但标注 value_source="handwritten"，供规则层做"逻辑合理性检查"而非字面死磕
-- "unknown"：无法确认来源的单元格
-- "√是/□否"这类印刷选项模板本身是印刷体（value_source="printed"），不要误判为手写勾选；真实勾选标记（☑/☐/√ 加粗手绘形态）出现在数据列中才视为手写勾选
-- 机器事实硬规则：某列任意单元格原始值内含「[手写内容未识别]」→ 该列所有单元格 value_source 必须为 "handwritten"（该标记来自 OCR 低置信度占位符，是"内容不可信"的直接证据，优先级最高，不得标 printed/unknown）
-- 缺省（不输出 value_source）= "unknown"，但尽量判定，不要省略该字段
-
-## 时间处理规则
-- HH:MM 从页面顶部 production_date 推断完整日期
-- OCR 串扰如 "2022/4/202205.07" 应清洗为 "2022.05.07"
-- 同事件类型内年份矛盾 → year_contradiction（只在同类型内比，不跨类型比）
-- 开始时间晚于结束时间 → time_reversal (critical) finding
-- 年份 < 2000 或 > 当前年份+1 → suspicious_date finding
-- 签名时间早于操作时间 → signature_time_anomaly finding
-
-## findings 字段（每条必填）
-{"page":页码, "type":"time_reversal|year_contradiction|signature_time_anomaly|suspicious_date|param_out_of_spec|completeness", "severity":"critical|warning|info", "description":"问题描述", "ocr_text":"原文摘录"}
-
-## 矩阵示例（仅展示数据结构，实际设备编号/指标名/时间行数因批记录而异）
-表格多行时间 × N 设备 × M 指标，应抽成：
-measurements: [
-  {"time":"11:04", "values":{"设备A_流速":{"spec":"0.5-1.0","actual":"0.974","unit":"m³/h","in_spec":true}, "设备A_压力":{"spec":"<0.3","actual":"0.15","unit":"MPa","in_spec":true}, "设备B_流速":{...}, ...}},
-  {"time":"12:06", "values":{...}},
-  ...
-]
-列名格式: "{设备编号}_{指标}"，编号和指标名从实际表格中提取，不要臆造。
-
-## 签名粘连示例（姓名+日期粘连是常见 OCR 现象，需拆分）
-"张三2027.01.17"（姓名+日期粘连）应拆成：
-signatures: [{"role":"issuer", "name":"张三", "sign_time":"2027.01.17", "confidence":"low"}]
-"李四 2025.01.30" 应拆成：
-signatures: [{"role":"workshop_reviewer", "name":"李四", "sign_time":"2025.01.30", "confidence":"medium"}]
-
-## 关键约束
-- findings 必须结构化输出，不要把异常塞 ocr_noise 文本字段
-- measurements 必须按时间分行，每行一个时间点，values 是 {列名: {spec, actual, unit, in_spec}}
-- 签名+日期粘连必须拆成 signatures 结构化字段
-- 封面/目录页 steps 可为空，但 event_year_groups 仍应提取
-- 印刷体字段（标题/文件编号/批号/印刷参数范围）应标记 confidence=high，可直接作为规则判定依据
-- 手写体字段（操作人签名/手填数值/手写日期）应标记 confidence=low，规则不直接判定，提示人工重点核对
-- overall_confidence 综合判断：印刷体为主且清晰=high；手写体占多数或模糊=low；混合=medium
-- [手写内容未识别] 标记表示该处有手写内容（通常为签名/手填数字）但 OCR 无法识别。不要把它当作人名、日期或数值数据；如该标记位于签名/日期字段，保留字段但值为空并在 findings 中提示人工核对
-- handwritten[] 只收录"手写填写的实际记录值"（签名、手填日期/数值、手绘勾选），且必须结合上下文判断：印刷的表头/列名/操作指导/规格范围绝不是手写内容，不要列入（如表格列名"罐号/体积/周期/交料者"是印刷体表头）。无法确认是否手写时宁可不列，也不要把印刷体当手写
-- 手写区域识别结果可能串行粘连（如"操作者应严修复核者杨冬"）、数字错识（如"2025年01月201109时05分"应为"2025年01月20日11时05分"）。遇到与上下文明显矛盾的日期/数值（年份相差 10 年以上、时间格式残缺），优先怀疑 OCR 错误，在 findings 或 time_anomalies 中标注，不要编造合理值
-
-## 勾选提取（checks）
-表格中出现"是/否/N/A"勾选（☑是 ☐否 ☐N/A、√是/□否 等形态）时，提取为 steps[].checks[]：
-{"item":"检查项目文字","selected":"是|否|N/A|无法识别","marker":"√|☑|☐|×|手绘"}
-- selected 取操作者实际勾选的那一项（勾选符号紧邻的选项）
-- 印刷选项模板中未被勾选的项（如"□否"）不算 selected
-- 无法分辨勾选哪项时 selected="无法识别"、marker="手绘"，不要臆造
-- 无勾选表格的页面 checks 留空数组
-
-严格输出 JSON，不要 Markdown 代码包裹。""",
-        "user_suffix": """
-
-输出 JSON 格式：
-{"page_info":{"title":"","file_code":"","version":"","batch_no":"","production_date":""},
- "event_year_groups":{"draft":[],"production":[],"review":[],"approval":[],"issue":[],"other":[]},
- "steps":[{"step_no":"","operation":"","start_time":"","end_time":"",
-   "parameters":[{"name":"","spec_range":"","value":"","unit":"","in_spec":true,"value_source":"printed|handwritten|unknown"}],
-   "measurements":[{"time":"","values":{"列名":{"spec":"","actual":"","unit":"","in_spec":true,"value_source":"printed|handwritten|unknown"}}}],
-   "operator":"","reviewer":"",
-   "signatures":[{"role":"operator","name":"","sign_time":"","confidence":"high"}],
-   "checks":[{"item":"","selected":"是|否|N/A|无法识别","marker":"√|☑|☐|×|手绘"}],
-   "handwritten":[],"anomalies":[]}],
- "findings":[{"page":1,"type":"time_reversal|year_contradiction|signature_time_anomaly|suspicious_date|param_out_of_spec|completeness","severity":"critical|warning|info","description":"","ocr_text":""}],
- "time_anomalies":[],
- "ocr_noise":[],
-  "overall_confidence":"high|medium|low"}""",
-    },
-}
-
-# v4：模板继承 v3 + KB-2 条文参考块（运行时注入 user 侧）+ 完整性
-# 检查收紧（降噪 N2）。注册独立版本号使审计可区分"带条文/新规范"调用。
-_v4 = dict(PROMPTS["v3"])
-# schema 示例中锚定 completeness 的输出位置（PARSE 论文：字段描述精确化）
-_v4["user_suffix"] = _v4["user_suffix"].replace(
-    '"ocr_noise":[],',
-    '"ocr_noise":[],\n'
-    ' "completeness_notes":"仅当可从原文确证缺失时逐项填写；禁止推测；同类合并",',
-    1,
-)
-PROMPTS["v4"] = {
-    **_v4,
-    "user_suffix": _v4["user_suffix"] + (
-        "\n\n[完整性检查规范] completeness 类 finding 仅允许以下情形，"
-        "且必须能在 OCR 原文中找到对应空白或缺失证据：\n"
-        "1. 签名栏存在但为空（缺操作人/复核人签名）\n"
-        "2. 必填字段无值（批号/日期/版本号等留白）\n"
-        "3. 复核勾选框矛盾或漏勾\n"
-        "4. 页面元素缺失（整栏/整表在原 PDF 布局中不存在）\n"
-        "禁止输出「无法准确识别」「可能缺失」「疑似遗漏」等推测性表述 —— "
-        "识别不清属于 overall_confidence=low 与 handwritten 标记的职责，"
-        "不属于 completeness。同类缺失合并为一条并逐项列举。"
-    ),
-}
-
-# v5：**签名是否要带日期，由表头决定**（R108/P1-5，用户 2026-10-26 第 12 条）。
-# 单独升版而不是改 v4 正文：`_prompt_version` 进 llm_call_audit 做 GMP 追溯，
-# 内容变了版本号不变，审计就会把"旧提示词产出"和"新提示词产出"混成一批。
-PROMPTS["v5"] = {
-    **PROMPTS["v4"],
-    "user_suffix": PROMPTS["v4"]["user_suffix"] + (
-        "\n\n[签名日期要求] 判断「签名是否缺日期」时，以该栏**表头文案**为准，"
-        "不要按「签名就该带日期」的常识推断：\n"
-        "1. 表头只写「签名」/「签字」，同一表头行没有日期列 ⇒ 该栏只要求签名，"
-        "sign_time 为空是正常的，**不得**报「签名无日期/缺日期」，"
-        "也不得据此推出「无法进行签名时间逻辑检查」；\n"
-        "2. 表头写「签名和日期」「签名/日期」，或同一表头行另有独立「日期」列 "
-        "⇒ 两者都必须有，缺日期才是缺陷；\n"
-        "3. 表头看不清（被 OCR 截断/合并单元格错位）⇒ 不要就日期下结论。"
-    ),
-}
-
-# v6：**production_date 只取"生产"语义**（R109/CR-24）。
-# 实测 `0c5cfb00` p1 整页没有「生产日期」栏，只有「执行日期：2022.06.01」
-# （SOP 执行日期），LLM 把它填进 production_date ⇒ 该页日期锚点比真实生产日期
-# 早 2.5 年。用户已确认「2022 年生效的空白记录用于 2025 年批次是合规的」，
-# 所以这不是"文件过期"，是**取错字段**。
-PROMPTS["v6"] = {
-    **PROMPTS["v5"],
-    "user_suffix": PROMPTS["v5"]["user_suffix"] + (
-        "\n\n[生产日期取哪个] page_info.production_date 只放**生产**语义的日期"
-        "（「生产日期」「开始生产日期」）。**不要**放文件执行日期/生效日期/批准日期/"
-        "审核日期/发放日期/起草日期 —— 那些是文件控制信息，与批次生产日期是两件事"
-        "（2022 年生效的空白记录用于 2025 年批次是合规的）。\n"
-        "该页没有「生产日期」栏时 **production_date 留空**，不要用别的日期顶替；"
-        "留空由程序用签名日期兜底，填一个错的日期反而会让后续时间判定全部偏移。"
-    ),
-}
-
-
-
-CURRENT_PROMPT_VERSION = "v6"  # v6: production_date 只取生产语义（R109/CR-24）
 
 # robustness-E1: 稀疏内容页判定阈值 — (a) 无表格时文本低于该长度，
 # (b) 有表格但行数 < 3 且总文本量低于该阈值，视为"OCR 可能解析不完整"。
@@ -539,7 +351,7 @@ async def analyze_page(
             f"[{job_id}] Page {page_num}: empty OCR content after warning "
             f"strip, skipping LLM call"
         )
-        result = {
+        result: dict[str, Any] = {
             "page_number": page_num,
             "_parse_error": False,
             "_ocr_empty": True,
@@ -590,7 +402,8 @@ async def analyze_page(
     # `_kb_version` 先置空：`kb_prompt_inject=False` 或内容过短时不会走到
     # 下面的赋值，而审计那两处用了条件表达式（falsy 时不取字典）—— 显式
     # 初始化让"依赖求值顺序"这件事不再成立。
-    kb_block, kb_refs_used = "", []
+    kb_block: str = ""
+    kb_refs_used: list[dict] = []
     _kb_version = ""
     if getattr(_app_config["app"], "kb_prompt_inject", True) and len(cleaned) >= 40:
         try:
@@ -681,7 +494,7 @@ async def analyze_page(
         logger.info(f"[{job_id}] Page {page_num}: analysis cancelled (before LLM call)")
         raise AnalysisCancelled(page_num)
 
-    result = await client.chat_json(
+    result = cast("dict[str, Any]", await client.chat_json(
         prompt_cfg["system"],
         prompt,
         # Phase 1: raised from 4000 to 6000 — page9 matrix (9 timepoints x 8
@@ -714,7 +527,7 @@ async def analyze_page(
                 else None
             ),
         },
-    )
+    ))
 
     # P1-2: cancel 检查点 — 单个 240s 调用无法中途打断，但重试链（chat_json
     # 内部 2 次 fix-hint 重试 + 下面 schema 修复重试）之间有检查点；取消后
@@ -872,297 +685,3 @@ async def analyze_page(
     if grounding:
         result["_grounding_warn"] = grounding
     return result
-
-
-# 幻觉防护：最多报告的可疑数值数（横幅长度控制，防刷屏）
-_GROUNDING_MAX_ITEMS = 8
-# 数值子串检查的最小长度 — 短数字（如 "25"、"6"）在文本中极易命中
-# （页码/年份/其他表格的巧合），长度 ≥4 的数值（0.974、12.50、250.0）
-# 具有区分度，误报率低；不足者跳过检查以保住低误报优先原则。
-_GROUNDING_MIN_DIGITS = 4
-
-
-def _grounding_check(html: str, data: dict) -> list:
-    """LLM 数值幻觉防护：measurements[].values[*].actual 与
-    steps[].parameters[].value 中的数字应能在 OCR 原文找到。
-
-    纯文本子串匹配（零 LLM 调用成本）。OCR 与 LLM 输出的格式差异容忍：
-    - 去标签、去空白、转小写后匹配
-    - 值可能带单位/比较符/范围（如 "25.5℃"、"<0.3"、"1.5-2.5"）—
-      拆分出每个数字分量逐个匹配，任一命中即认为 grounded
-    - 截断只影响发给 LLM 的文本，grounding 用完整原始 html 核对
-
-    返回可疑描述列表（最多 _GROUNDING_MAX_ITEMS 条），为空表示全部通过。
-    """
-    plain = re.sub(r"<[^>]+>", " ", html)
-    text = _normalize_grounding_text(plain)
-    if len(text) < _GROUNDING_MIN_DIGITS:
-        return []  # 原文太短（空页/纯空白）不做核对
-    tokens = _normalize_preserving_tokens(plain)
-
-    suspects = []
-    stepped = data.get("steps") or []
-    if not isinstance(stepped, list):
-        return []
-    for step in stepped:
-        if not isinstance(step, dict):
-            continue
-        for m in step.get("measurements") or []:
-            if not isinstance(m, dict):
-                continue
-            cells = m.get("values")
-            if not isinstance(cells, dict):
-                continue
-            for col, cell in cells.items():
-                if not isinstance(cell, dict):
-                    continue
-                v = cell.get("actual")
-                if v is None or str(v) == "":
-                    continue
-                if not _value_grounded(text, str(v), tokens):
-                    suspects.append(f"{m.get('time') or ''} {col}: {v}")
-        for p in step.get("parameters") or []:
-            if not isinstance(p, dict):
-                continue
-            v = p.get("value")
-            if v is None or str(v) == "":
-                continue
-            if not _value_grounded(text, str(v), tokens):
-                suspects.append(f"{p.get('name') or '参数'}={v}")
-    return suspects[:_GROUNDING_MAX_ITEMS]
-
-
-# 全角数字 → 半角映射（OCR 原文/LLM 输出均可能出现全角形态）
-_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９．，", "0123456789.,")
-
-
-def _normalize_grounding_text(s: str) -> str:
-    """grounding 归一化：全角→半角、去千分位逗号、去空白、转小写。
-
-    千分位剥离仅针对数字间的逗号（"1,250" → "1250"），避免影响
-    正常文本。尾零等价（"25.0" vs "25"）由分量匹配 + 边界规则处理。
-    """
-    s = (s or "").translate(_FULLWIDTH_DIGITS)
-    s = re.sub(r"(?<=\d),(?=\d)", "", s)
-    return re.sub(r"\s+", "", s).lower()
-
-
-def _normalize_preserving_tokens(s: str) -> list[str]:
-    """token 保留版归一化：同样变换但不跨空白合并 —— 相邻 OCR 单元格
-    （"12"+"50"）不得拼出幻觉数字 "1250"（对抗审查 P2 通道一）。"""
-    s = (s or "").translate(_FULLWIDTH_DIGITS)
-    s = re.sub(r"(?<=\d),(?=\d)", "", s).lower()
-    return [t for t in re.split(r"\s+", s) if t]
-
-
-def _value_grounded(text: str, value: str,
-                    tokens: list[str] | None = None) -> bool:
-    """value 的数字分量是否能在 text 中找到（任一分量命中即通过）。
-
-    双方都经 _normalize_grounding_text 归一化：全角数字、千分位逗号
-    不再造成假阴性；尾部归一化（0.974 命中 "0.9740"）靠子串包含；
-    短数字要求边界防误命中。
-
-    tokens（可选）：token 保留版归一化的词元列表 —— 不论数字长短都优先
-    走 token 精确/尾零匹配。这既根除"相邻单元格拼接幻观数字"与"前向嵌入
-    量级错误"两条假阴性通道，也是短数字（"0.15"）唯一可用的判据：去空白
-    的 text 把相邻单元格粘成 "0.150.15"，边界判据必然失效。未提供时保持
-    旧子串语义。
-    """
-    v = _normalize_grounding_text(value)
-    if not v or not re.search(r"\d", v):
-        return True  # 无数字的值不核对
-    parts = re.findall(r"\d+\.?\d*", v)
-    if not parts:
-        return True
-    for part in parts:
-        digits = re.sub(r"[^0-9]", "", part)
-        # token 保留版命中（长度分支之前统一判定）。与 `text` 不同，token 按
-        # 单元格切分，保住了边界 —— 这是短数字唯一可用的判据（`text` 去空白
-        # 后把相邻单元格粘成 "0.150.15"，边界判据必然失效；实证：真实第 9 页
-        # 21 处 "0.15" 全被误判，31/51 页挂"疑似幻觉"横幅，被标记的清一色是
-        # 3 位数字，4 位数字因走 token 分支从不被标记 —— 症状与根因一致）。
-        #
-        # 比对 token 内的**数字核心**而非原始 token：OCR 常把符号/单位/前后缀
-        # 粘进同一单元格（"-0.094 MPa"、"100.4%"、"见附表14"），原始 token 与
-        # 分量不同形 → 真实存在的值被判幻觉。取数字核心消除这层不对称。
-        #
-        # 两条不变式（防"修过头"把幻觉放过）：
-        # ① 匹配只在**单个 token 内部**发生 —— "12"+"50" 不得合成 "1250"；
-        # ② 只允许**相等**或**小数尾零延展** —— "0.974" ↔ "0.9740" 是格式差异，
-        #    而整数补零（"125" ↔ "1250"）是 10× 量级错误，必须拒绝。
-        tok_ok = False
-        if tokens is not None:
-            decimal = "." in part
-            for t in tokens:
-                for cand in re.findall(r"\d+\.?\d*", t):
-                    if cand == part or (
-                        decimal
-                        and len(cand) > len(part)
-                        and cand.startswith(part)
-                        and set(cand[len(part):]) <= {"0"}
-                    ):
-                        tok_ok = True
-                        break
-                if tok_ok:
-                    break
-        if tok_ok:
-            return True
-        if len(digits) >= _GROUNDING_MIN_DIGITS:
-            if tokens is not None:
-                continue  # token 语义下未命中 → 本分量不通过
-            # 旧语义（tokens 未提供）：纯子串包含，保持既有调用方行为
-            if part in text:
-                return True
-        else:
-            # 短数字兜底：要求以句点/比较符/范围符为边界，避免误命中
-            # 长数字的头部（如 "25" 命中 "250" 的部分）。此支仅在 token
-            # 未命中时走到，处理 "25℃"、"25," 这类 token 与值不同形的值。
-            for m in re.finditer(re.escape(part), text):
-                start, end = m.start(), m.end()
-                prev_ok = start == 0 or text[start - 1] not in "0123456789."
-                next_ok = end >= len(text) or text[end] not in "0123456789."
-                if prev_ok and next_ok:
-                    return True
-    return False
-
-
-# HTML 截断上限 — 超长表格页（大矩阵/多表页）防 token 溢出；截断带显式标记
-_MAX_HTML_CHARS = 12000
-# 截断标记预留预算 — 标记文本（含跳过表格数/裁剪说明）≤ 128 字符
-_MARKER_BUDGET = 128
-
-
-def _clean_html(html: str) -> tuple[str, bool]:
-    """Reduce HTML token noise: strip style attributes, class names, etc.
-
-    返回 (cleaned, truncated)：truncated=True 表示内容超过
-    _MAX_HTML_CHARS 上限已发生截断（review 页横幅可见 — 截断是
-    "OCR 不完整"的另一常见根因，此前仅 LLM prompt 内标记，人工
-    复核页无感知）。
-
-    截断策略（OCR 完整性，P1-5 重构）：上限 MAX_HTML_CHARS（12000 字符
-    ≈ 6-10K tokens，主流模型上下文安全）。
-
-    表格优先（batch records 的核心信息在表格）：
-    1. 提取整页所有 <table> 块，预算优先保证表格完整保留（按原顺序）；
-       预算不足时跳过靠后的表格（不切开，语义完整）
-    2. 表间正文文本在剩余预算内裁剪，超出部分截断 — 文本可砍，表格不砍
-    3. 显式截断标记：LLM 看到 [HTML 已截断] 会知道信息不完整，不会把
-       残缺内容当完整内容分析（静默截断是"OCR 缺内容"另一常见根因）
-
-    无表格页退回 P2-5 的安全截断（对齐 </table>/<tr>/<td> 边界，避免
-    切开标签给 LLM 非法 HTML）。
-    """
-    orig_len = len(html)
-    # Remove style='...' and style="..."
-    cleaned = re.sub(r"""\s*style=['"][^'"]*['"]""", "", html)
-    # Remove width='...' and width="..."
-    cleaned = re.sub(r"""\s*width=['"][^'"]*['"]""", "", cleaned)
-    # Simplify long URLs in img src (keep only filename)
-    cleaned = re.sub(r"""(src=["'])[^"']*/([^/"']+)(["'>])""", r"\1\2\3", cleaned)
-    # Collapse excessive whitespace
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    if len(cleaned) <= _MAX_HTML_CHARS:
-        return cleaned, False
-    return _truncate_tables_first(cleaned, orig_len), True
-
-
-def _truncate_tables_first(cleaned: str, orig_len: int) -> str:
-    """表格优先截断：表格预算优先保证，表间文本用剩余预算裁剪。
-
-    两遍评估：
-    - 表格总长 ≤ 预算 → 全部表格完整保留（按原顺序），正文在剩余预算
-      内裁剪（文本可砍，表格不砍）
-    - 表格总长 > 预算：
-      - 单表超限 → 回退表内安全对齐截断（P2-5），保留前半数据
-      - 多表超限 → 按序保留放得下的表格，超预算的表整表跳过（不切开，
-        语义完整）+ 标记告知
-    """
-    table_re = re.compile(r"<table[\s>].*?</table>", re.S)
-    matches = list(table_re.finditer(cleaned))
-    if not matches:
-        # 无表格页 — 保留 P2-5 安全对齐截断逻辑
-        return _truncate_plain(cleaned, orig_len)
-
-    # 组装有序片段流：text / table 交替
-    segments: list[tuple[str, str]] = []
-    pos = 0
-    for m in matches:
-        if m.start() > pos:
-            segments.append(("text", cleaned[pos:m.start()]))
-        segments.append(("table", m.group(0)))
-        pos = m.end()
-    if pos < len(cleaned):
-        segments.append(("text", cleaned[pos:]))
-
-    budget = _MAX_HTML_CHARS - _MARKER_BUDGET
-    table_total = sum(len(s) for k, s in segments if k == "table")
-    keep_all_tables = table_total <= budget
-    text_budget = budget - table_total if keep_all_tables else 0
-
-    out: list[str] = []
-    used = 0
-    truncated_text = False
-    skipped_tables = 0
-    for kind, seg in segments:
-        if kind == "table":
-            if keep_all_tables or used + len(seg) <= budget:
-                out.append(seg)
-                used += len(seg)
-            else:
-                # 预算不足的表格整表跳过 — 不切开，语义完整 + 标记告知
-                skipped_tables += 1
-        else:
-            if text_budget <= 0:
-                truncated_text = True
-                continue
-            if len(seg) <= text_budget:
-                out.append(seg)
-                text_budget -= len(seg)
-            else:
-                # 文本可裁剪：截到剩余预算并去尾部空白
-                out.append(seg[:text_budget].rstrip())
-                text_budget = 0
-                truncated_text = True
-
-    # 单表超限：表格一个都没保住 → 回退表内对齐截断（保留前半数据）
-    if skipped_tables == len([s for k, s in segments if k == "table"]) and not out:
-        return _truncate_plain(cleaned, orig_len)
-
-    marker = f"\n[HTML 已截断：原文 {orig_len} 字符，超过上限 {_MAX_HTML_CHARS}"
-    if skipped_tables:
-        marker += f"，跳过 {skipped_tables} 个表格"
-    if truncated_text:
-        marker += "，部分正文被裁剪"
-    marker += "，本页信息可能不完整]"
-    return "".join(out) + marker
-
-
-def _truncate_plain(cleaned: str, orig_len: int) -> str:
-    """无表格内容的安全截断（P2-5 对齐）：避免把 <tr>/<td> 从中间切断。"""
-    cut = cleaned[:_MAX_HTML_CHARS]
-    boundary = cut.rfind("</table>")
-    if boundary > _MAX_HTML_CHARS * 0.6:
-        cut = cut[: boundary + len("</table>")]
-    else:
-        # 对抗审查 P2-5：截断点落在未闭合的单个大表中间时找不到 </table>，
-        # 原实现直接字符截断，可能切开 <td>/<tr> 标签 → LLM 收到非法 HTML，
-        # 后半行数据被忽略或误读。对齐到最近的完整行标签边界。
-        tr_boundary = cut.rfind("<tr")
-        td_boundary = cut.rfind("<td")
-        line_boundary = max(tr_boundary, td_boundary)
-        if line_boundary > _MAX_HTML_CHARS * 0.6:
-            cut = cut[:line_boundary]
-    # B3 修复（对抗性审查）：截断后若表格未闭合（<table 出现次数 >
-    # </table>，单行超长表/行边界在预算前段都可能触发），补 </table>
-    # 让 LLM 收到结构合法的 HTML — 不依赖 <tr 位置阈值。
-    # 注意不能用 str.count("<table")：</table> 内含子串 "<table"，会把
-    # 完整闭合的表误判为未闭合。用带后缀的锚定正则只匹配开标签。
-    open_tables = len(re.findall(r"<table[\s>]", cut))
-    close_tables = cut.count("</table>")
-    if open_tables > close_tables:
-        cut += "</table>"
-    cut += f"\n[HTML 已截断：原文 {orig_len} 字符，超过上限 {_MAX_HTML_CHARS}，"
-    cut += "本页信息可能不完整]"
-    return cut

@@ -121,7 +121,8 @@ async def get_job_page_image(job_id: str, page_num: int, request: Request = None
     if request is not None and not is_local_request(request):
         raise HTTPException(403, "Forbidden (non-local request)")
     db = await get_db()
-    cursor = await db.execute("SELECT pdf_path FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT pdf_path FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     row = await cursor.fetchone()
     if not row or not row["pdf_path"]:
         raise HTTPException(404, "任务不存在或缺少 PDF")
@@ -158,6 +159,7 @@ async def get_job_page_image(job_id: str, page_num: int, request: Request = None
         etag = None
     if (
         etag
+        and request is not None
         and request.headers.get("if-none-match", "").strip() == etag
     ):
         return Response(status_code=304, headers={"ETag": etag})

@@ -144,8 +144,8 @@ def _location_independence_problems(src: str) -> list[str]:
     改提示语不会误红，删掉守卫则必红。
     """
     problems = []
-    if '_served_js(["/static/upload.js", "/static/upload-jobs.js"])' not in src:
-        problems.append("upload 判据未同时扫 upload.js 与 upload-jobs.js")
+    if '_served_js(["/static/upload.js", "/static/upload-jobs-render.js", "/static/upload-jobs.js"])' not in src:
+        problems.append("upload 判据未同时扫 upload.js 与 upload-jobs*.js 全部模块")
     if '_served_js(["/static/review.js", "/static/review-pageinfo.js"])' not in src:
         problems.append("原因判据未同时扫 review.js 与 review-pageinfo.js")
     if "assert not _empty" not in src:
@@ -162,7 +162,7 @@ def test_catches_single_file_judge_regression():
     """变异：把 upload 判据改回"只扫 upload.js"，体检必须红。"""
     mutated = _sub(
         E2E_FROZEN,
-        '_served_js(["/static/upload.js", "/static/upload-jobs.js"])',
+        '_served_js(["/static/upload.js", "/static/upload-jobs-render.js", "/static/upload-jobs.js"])',
         'requests.get(f"{BASE}/static/upload.js", timeout=5).text',
     )
     problems = _location_independence_problems(mutated)

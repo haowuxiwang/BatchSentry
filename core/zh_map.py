@@ -58,6 +58,8 @@ FINDING_TYPE_ZH = {
     "self_review": "自检自核",
     "signature_unreadable": "签名无法辨认",
     "equipment_state": "设备/清洁状态",
+    "cleaning_state": "清洁/清洗状态",
+    "cleaning_record_gap": "清洗记录缺失",
     "env_monitor": "环境监测",
     "doc_version": "文件版本",
     "deviation_link": "偏差关联",

@@ -19,6 +19,7 @@ import logging.handlers
 import os
 import sys
 import uuid
+from collections.abc import Mapping
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -120,7 +121,7 @@ _NOISY_THIRD_PARTY_LOGGERS = (
 _LOG_LEVEL_NAMES = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
-def resolve_file_log_level(env: dict | None = None) -> tuple[int, str | None]:
+def resolve_file_log_level(env: Mapping[str, str] | None = None) -> tuple[int, str | None]:
     """解析 `PBC_LOG_LEVEL` → (级别, 警告文本或 None)。
 
     只作用于**文件** handler。console 级别仍由 `setup_logging(level=...)` 决定

@@ -9,11 +9,8 @@
 """
 from __future__ import annotations
 
-from core.rules.llm_finding_guard import (
-    _check_grounding,
-    apply_review,
-    review_llm_findings,
-)
+from core.rules.llm_finding_guard import apply_review, review_llm_findings
+from core.rules.llm_guard_values import _check_grounding
 
 # ── 真实页的最小 structured 复现 ────────────────────────────────────────
 

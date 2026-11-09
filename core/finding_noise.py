@@ -110,7 +110,7 @@ def self_referential_kind(finding: dict) -> str | None:
 
 def _self_ref_summary(kind: str, items: list[dict]) -> dict:
     """构造文档级自指噪声摘要（保留条数与页清单 —— 信息不丢失）。"""
-    pages = sorted({f.get("page") for f in items if f.get("page") is not None})
+    pages = sorted({p for f in items if (p := f.get("page")) is not None})
     label = _SELF_REF_LABEL.get(kind, kind)
     sample = "、".join(str(p) for p in pages[:_PAGE_SAMPLE])
     more = f" 等 {len(pages)} 页" if len(pages) > _PAGE_SAMPLE else ""
@@ -250,10 +250,11 @@ def reduce_completeness_noise(
     aggregated: dict[str, dict] = {}
     for kind in sorted(groups):
         items = groups[kind]
-        pages = sorted({f.get("page") for f in items if f.get("page") is not None})
+        pages = sorted({p for f in items if (p := f.get("page")) is not None})
         pervasive = len(items) >= min_group and len(pages) >= max(1, denom * min_page_ratio)
         if pervasive:
-            summary = _summary_for(kind, len(items), pages)
+            summary = _summary_for(kind, len(items), pages,
+                                   evidence_strength=_shared_evidence_strength(items))
             kept.append(summary)  # 摘要必须进入结果集（否则信息丢失）
             aggregated[kind] = {
                 "count": len(items),
@@ -288,7 +289,27 @@ _KIND_LABEL = {
 _STRUCTURAL_KINDS = frozenset({"time", "operator", "reviewer", "qa"})
 
 
-def _summary_for(kind: str, count: int, pages: list[int]) -> dict:
+def _shared_evidence_strength(items: list[dict]) -> str | None:
+    """成员**一致**的证据强度（B12-2）；不一致/缺失 ⇒ None（按主清单处理）。
+
+    ⚠️ 聚合摘要必须继承成员的分流字段，否则「未识别到 QA 签名」这类逐条
+    明细虽然进了核对集，聚合后的摘要却因**无字段**回到主清单（B12-2 的
+    "假修复"）。只在**全体成员取值相同**时传播：混合组里可能既有真空白
+    （absent）又有 OCR 漏识别（unreadable），把整组藏进核对集会掩盖真缺失，
+    故保守地留在主清单。
+    """
+    vals = {
+        str(f.get("evidence_strength") or "").strip().lower()
+        for f in items if isinstance(f, dict)
+    }
+    if len(vals) == 1:
+        only = vals.pop()
+        return only or None
+    return None
+
+
+def _summary_for(kind: str, count: int, pages: list[int],
+                 evidence_strength: str | None = None) -> dict:
     """构造文档级摘要 finding（page 取最小页，便于在复核页可见）。"""
     label = _KIND_LABEL.get(kind, kind)
     ftype = "completeness" if kind in _STRUCTURAL_KINDS else kind
@@ -307,6 +328,8 @@ def _summary_for(kind: str, count: int, pages: list[int]) -> dict:
         "ocr_text": f"aggregated kind={kind} count={count} pages={pages}",
         "operator": "",
         "source": "rule",
+        # B12-2：摘要继承成员一致的证据强度（None ⇒ 留在主清单）
+        "evidence_strength": evidence_strength,
         "aggregated": True,
         "page_list": pages,
     }
@@ -368,7 +391,7 @@ def document_fact_kind(finding: dict) -> str | None:
 
 
 def _doc_fact_summary(kind: str, items: list[dict], *, current_year: int) -> dict:
-    pages = sorted({f.get("page") for f in items if f.get("page") is not None})
+    pages = sorted({p for f in items if (p := f.get("page")) is not None})
     sample = "、".join(str(p) for p in pages[:_PAGE_SAMPLE])
     more = f" 等 {len(pages)} 页" if len(pages) > _PAGE_SAMPLE else ""
     if kind == "missing_production_date":
@@ -436,7 +459,7 @@ def reduce_document_level_facts(
             kept.extend(items)
             continue
         kept.append(_doc_fact_summary(kind, items, current_year=cy))
-        pages = sorted({f.get("page") for f in items if f.get("page") is not None})
+        pages = sorted({p for f in items if (p := f.get("page")) is not None})
         aggregated[kind] = {"count": len(items), "pages": pages}
         total += len(items) - 1
     return kept, {"aggregated": aggregated, "aggregated_total": total}
@@ -496,7 +519,7 @@ def plan_document_level_collapse(
         groups.setdefault(kind, []).append(r)
 
     for kind, items in sorted(groups.items()):
-        pages = sorted({f.get("page") for f in items if f.get("page") is not None})
+        pages = sorted({p for f in items if (p := f.get("page")) is not None})
         if len(items) < _DOC_FACT_MIN.get(kind, 2) or len(pages) < 2:
             continue
         summary = _doc_fact_summary(kind, items, current_year=cy)

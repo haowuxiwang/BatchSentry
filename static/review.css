@@ -26,23 +26,30 @@ html, body {
 /* finding 定位高亮 — 点击 finding 卡片后在 OCR 面板标记对应片段。
    琥珀色底 + 描边，在灰色 OCR 文本中醒目且不刺眼。 */
 mark.finding-locate-mark {
-    background: hsl(45 100% 82% / 0.9);
+    background: hsl(var(--highlight) / 0.9);
     color: inherit;
     border-radius: 2px;
     padding: 0 1px;
-    box-shadow: 0 0 0 1px hsl(38 92% 50% / 0.45);
+    box-shadow: 0 0 0 1px hsl(var(--highlight-edge) / 0.45);
     animation: locate-flash 1.2s ease-out;
 }
 @keyframes locate-flash {
-    0% { background: hsl(38 95% 55%); }
-    100% { background: hsl(45 100% 82% / 0.9); }
+    0% { background: hsl(var(--highlight-flash)); }
+    100% { background: hsl(var(--highlight) / 0.9); }
 }
 
-/* WCAG 2.5.8: 复核操作按钮最小触控区域 24px */
+/* WCAG 2.5.8: 复核操作按钮最小触控区域 24px（AA）；
+   触屏设备按 2.5.5 AAA 提升到 44px，桌面端保持紧凑密度。 */
 .review-actions button,
 .finding-card button {
     min-height: 24px;
     font-size: 12px;
+}
+@media (pointer: coarse) {
+    .review-actions button,
+    .finding-card button {
+        min-height: 44px;
+    }
 }
 
 /* ── 三色复核分级（M6/T6.4）─────────────────────────────────────────────
@@ -86,8 +93,26 @@ mark.finding-locate-mark {
     font-weight: 600;
     color: hsl(var(--foreground));
 }
-.finding-card.tier-rule { border-left: 2px solid var(--tier-rule); padding-left: 6px; }
-.finding-card.tier-llm  { border-left: 2px solid var(--tier-llm);  padding-left: 6px; }
+/* 分级色条：1px hairline（与 border-first 设计语言一致）。
+   刻意不用 >1px 的彩色 border-left —— 那是纯装饰性色边，会与真正的
+   边框语义（分隔/状态）混淆；分级本身已由 tier-bar 的色点表达。 */
+.finding-card.tier-rule { border-left: 1px solid var(--tier-rule); padding-left: 6px; }
+.finding-card.tier-llm  { border-left: 1px solid var(--tier-llm);  padding-left: 6px; }
+
+/* ── 标注模式（人工标注提效）────────────────────────────────────────────
+   选中态用背景 + 1px 描边（box-shadow 不占布局，不会让列表跳动）；
+   描边用前景色而非高亮黄 —— 高亮黄已专用于"OCR 文本定位"标记，
+   两处同色会让复核员分不清"当前选中"与"这行是对应原文"。 */
+.finding-card.is-selected {
+    background: hsl(var(--foreground) / 0.045);
+    border-radius: 4px;
+    box-shadow: 0 0 0 1px hsl(var(--foreground) / 0.35);
+}
+#annotation-toggle.is-on {
+    color: hsl(var(--foreground));
+    border-color: hsl(var(--foreground) / 0.45);
+    background: hsl(var(--foreground) / 0.05);
+}
 .rule-coverage { margin: 0 4px 6px; }
 .rule-coverage > summary { list-style: none; }
 .rule-coverage > summary::-webkit-details-marker { display: none; }

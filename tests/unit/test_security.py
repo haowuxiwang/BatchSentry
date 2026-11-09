@@ -7,8 +7,11 @@ Covers:
 """
 from unittest.mock import MagicMock
 
+import pytest
+
 from core.security import (
     _is_blocked_host,
+    allowed_private_hosts,
     validate_external_url,
     is_local_request,
     redact_urls,
@@ -209,6 +212,103 @@ class TestEnterprisePrivateEndpointOptIn:
         monkeypatch.setenv("PBC_ALLOW_PRIVATE_ENDPOINTS", "1")
         ok, _ = validate_external_url("https://api.deepseek.com/v1", kind="base_url")
         assert ok is True
+
+
+class TestPrivateHostAllowlist:
+    """PBC_ALLOWED_PRIVATE_HOSTS — 精确主机白名单（最小权限，默认空）。
+
+    与 `PBC_ALLOW_PRIVATE_ENDPOINTS=1` 的分工：那个是**全量**放行所有私网/
+    环回；本白名单只放行**登记过的那一台**，其余私网仍按默认 SSRF 策略拒绝。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        monkeypatch.delenv("PBC_ALLOWED_PRIVATE_HOSTS", raising=False)
+
+    def test_default_is_empty(self):
+        assert allowed_private_hosts() == set()
+
+    def test_default_rejects_private(self):
+        ok, reason = validate_external_url("http://10.0.0.8:8000/v1", kind="base_url")
+        assert ok is False and "内部地址" in reason
+
+    def test_exact_host_and_port_allowed(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "10.0.0.8:8000")
+        ok, err = validate_external_url("http://10.0.0.8:8000/v1", kind="base_url")
+        assert ok is True and err == ""
+
+    def test_port_mismatch_rejected(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "10.0.0.8:8000")
+        ok, _ = validate_external_url("http://10.0.0.8:9000/v1", kind="base_url")
+        assert ok is False
+
+    def test_default_port_does_not_match_explicit_port(self, monkeypatch):
+        """`http://10.0.0.8/v1`（端口缺省 80）不得命中 `10.0.0.8:8000`。"""
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "10.0.0.8:8000")
+        ok, _ = validate_external_url("http://10.0.0.8/v1", kind="base_url")
+        assert ok is False
+
+    def test_bare_host_allows_any_port(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "10.0.0.8")
+        ok, _ = validate_external_url("http://10.0.0.8:9000/v1", kind="base_url")
+        assert ok is True
+
+    def test_other_private_hosts_still_rejected(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "10.0.0.8:8000")
+        for url in (
+            "http://10.0.0.9:8000/v1",
+            "http://192.168.1.20/v1",
+            "http://172.16.5.5:8000/v1",
+        ):
+            ok, reason = validate_external_url(url, kind="base_url")
+            assert ok is False, url
+            assert "内部地址" in reason
+
+    def test_loopback_allowed_only_when_registered(self, monkeypatch):
+        assert validate_external_url(
+            "http://127.0.0.1:11434/v1", kind="base_url"
+        )[0] is False
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "127.0.0.1:11434")
+        assert validate_external_url(
+            "http://127.0.0.1:11434/v1", kind="base_url"
+        )[0] is True
+
+    def test_localhost_alias_allowed_when_registered(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "localhost:11434")
+        assert validate_external_url(
+            "http://localhost:11434/v1", kind="base_url"
+        )[0] is True
+
+    def test_link_local_never_allowed(self, monkeypatch):
+        """云元数据端点即便被误登记，也必须拒（任何模式）。"""
+        monkeypatch.setenv(
+            "PBC_ALLOWED_PRIVATE_HOSTS", "169.254.169.254,10.0.0.8,fe80::1"
+        )
+        for url in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]:8080/v1",
+        ):
+            ok, reason = validate_external_url(url, kind="base_url")
+            assert ok is False, url
+            assert "内部地址" in reason
+
+    def test_entry_whitespace_and_trailing_dot(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", " 10.0.0.8.:8000 , ")
+        assert validate_external_url(
+            "http://10.0.0.8:8000/v1", kind="base_url"
+        )[0] is True
+
+    def test_ipv6_entry_with_bracket_port(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "[fd00::1]:8000")
+        assert validate_external_url(
+            "http://[fd00::1]:8000/v1", kind="base_url"
+        )[0] is True
+
+    def test_public_host_unaffected(self, monkeypatch):
+        monkeypatch.setenv("PBC_ALLOWED_PRIVATE_HOSTS", "10.0.0.8:8000")
+        assert validate_external_url(
+            "https://api.deepseek.com/v1", kind="base_url"
+        )[0] is True
 
 
 class TestIsLocalRequest:

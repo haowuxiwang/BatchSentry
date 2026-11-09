@@ -152,6 +152,83 @@ def _f(desc: str = CLAIM, **kw) -> dict:
     return base
 
 
+class TestSelfRefutingWording:
+    """B12-3：LLM 自己说"不是缺失"，就不能再当缺陷输出。"""
+
+    #: P6 原话（真实 51 页 e2e）。
+    P6 = (
+        "第6页 签名栏「李伟胜」旁无日期，但表头仅为「签名」，未要求日期，"
+        "此条不视为缺失。步骤 1、2、4、5 签名栏均无日期，但表头仅为「签名」，"
+        "未要求日期，此条不视为缺失。"
+    )
+
+    #: ≥6 种真实可出现的否定措辞（表驱动）。
+    VARIANTS = [
+        "签名栏无日期，但表头仅为「签名」，未要求日期，不视为缺失。",
+        "签名栏无日期，但该栏不需要填写日期，不构成缺陷。",
+        "签名栏无日期，但此栏无需日期，不是缺失。",
+        "签名栏无日期，表格未设日期栏，不属于缺陷。",
+        "签名栏无日期，表头只有「签名」一列，不算缺失。",
+        "签名栏无日期，表头只写「签名」，无日期格可填。",
+        "签名栏无日期，该表单没有日期栏，不视为缺陷。",
+    ]
+
+    def test_p6_self_refuting_claim_is_pure(self):
+        assert claims_missing_signature_date(self.P6) is True
+        assert is_pure_date_claim(self.P6) is True
+
+    def test_p6_is_suppressed_on_signature_only_header(self):
+        assert unfounded_reason(self.P6, SIG_ONLY) is not None
+
+    def test_negation_variants_are_all_pure(self):
+        for text in self.VARIANTS:
+            assert is_pure_date_claim(text) is True, text
+
+    def test_negation_variants_are_all_suppressed(self):
+        for text in self.VARIANTS:
+            assert unfounded_reason(text, SIG_ONLY) is not None, text
+
+    def test_self_refute_with_another_defect_is_kept(self):
+        """自我否证只排除它自己那一句；同条里的真缺陷不得连坐。"""
+        text = "签名栏无日期，但表头仅为「签名」，不视为缺失；复核人姓名识别不清。"
+        assert is_pure_date_claim(text) is False
+        assert unfounded_reason(text, SIG_ONLY) is None
+
+    def test_self_refute_still_kept_when_header_requires_date(self):
+        text = "签名栏无日期，但表头仅为「签名」，不视为缺失。"
+        assert unfounded_reason(text, SIG_DATE) is None
+
+    #: 5#1 原话（真实 51 页 `e2e_slm_r8.json`）：否定短语被副词「明确」断开。
+    P5 = (
+        "签名栏缺少日期。根据表格结构，'交料者'与'接料者'列未明确要求日期，"
+        "但页面底部有'时间'字段，签名与时间关联性不明确，建议人工复核签名与时间的对应关系。"
+    )
+
+    def test_negation_with_adverb_is_pure(self):
+        """「未**明确**要求日期」同样是自我否证，不得因中间多一个副词而漏判。"""
+        assert is_pure_date_claim(self.P5) is True
+
+    def test_p5_is_suppressed_on_signature_only_header(self):
+        assert unfounded_reason(self.P5, SIG_ONLY) is not None
+
+    #: 6#1 原话（真实 51 页）：前两句自证，第三句是独立的「数字粘连」断言。
+    P6_WITH_OCR_CLAIM = (
+        "步骤3中，签名栏‘李伟胜’旁无日期，但表头仅为‘签名’，未要求日期，此条不视为缺失。"
+        "步骤1、2、4、5签名栏均无日期，但表头仅为‘签名’，未要求日期，此条不视为缺失。"
+        "步骤5中，签名栏‘王伟’旁出现数字‘1’，疑似粘连或误识，签名信息不完整。"
+    )
+
+    def test_composite_claim_with_ocr_assertion_is_kept(self):
+        """日期部分被自证、但同条另有独立缺陷断言 ⇒ 整条保留（fail-open）。"""
+        assert is_pure_date_claim(self.P6_WITH_OCR_CLAIM) is False
+        assert unfounded_reason(self.P6_WITH_OCR_CLAIM, SIG_ONLY) is None
+
+    def test_negation_does_not_match_bare_fuhe(self):
+        """「不符合」不是自我否证 —— 别把否定词表写成前缀匹配（反向控制）。"""
+        text = "签名栏无日期，但该栏不符合要求。"
+        assert is_pure_date_claim(text) is False
+
+
 class TestGuardWiring:
     def test_suppressed_with_audit_trail(self):
         out, sup = apply_review([_f()], structured_by_page={2: {}}, raw_by_page={2: SIG_ONLY})

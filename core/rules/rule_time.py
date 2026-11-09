@@ -15,6 +15,7 @@ from core.rules.parsing import (
     page_anchor_date,
 )
 from core.rules.year_vote import YearVote, build_year_vote
+from core.rules.base import group_by_record_type
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +187,18 @@ def _clock_needs_anchor(raw: str, parsed, anchor=None) -> bool:
 
 
 def _check_time_reversal_cross_page(pages: list[dict]) -> list[dict]:
+    """P1：跨页时序**只在同类文书内**比较。
+
+    清洗段是一份独立表单（跨天 01.18–01.25、工序号另行起编），与生产段的
+    时刻链不可比；拼成一条链会产生假倒序。分组见 `base.group_by_record_type`。
+    """
+    findings: list[dict] = []
+    for group in group_by_record_type(pages):
+        findings.extend(_check_time_reversal_cross_page_in_group(group))
+    return findings
+
+
+def _check_time_reversal_cross_page_in_group(pages: list[dict]) -> list[dict]:
     """R1-b: cross-step time_reversal across pages.
 
     Robustness improvements (avoid false positives):
@@ -378,6 +391,11 @@ def _check_time_reversal_cross_page(pages: list[dict]) -> list[dict]:
             "ocr_text": raw,
             "operator": "",
             "source": "rule",
+            # B12-5：`needs_anchor` 分支是**检查没做成**（缺可用于定位日期的
+            # 锚点，不是"发现了缺陷"）。实测 `0c5cfb00` p8 的方向/版面问题
+            # 使页眉生产日期没被识别 —— 用户裁定该条为误报。按"不可读 ⇒
+            # 核对集"分流，不进主清单（主清单只放可复核的确定性结论）。
+            "evidence_strength": "unreadable" if needs_anchor else None,
         })
     if year_resolutions:
         logger.info(
@@ -784,7 +802,8 @@ def _check_review_check_same_day(pages: list[dict]) -> list[dict]:
         fb_date = page["page_info"].get("production_date")
         for step in page["steps"]:
             sigs = step.get("signatures", []) or []
-            checkers, reviewers = [], []
+            checkers: list[tuple] = []
+            reviewers: list[tuple] = []
             for s in sigs:
                 if not isinstance(s, dict):
                     continue
@@ -844,6 +863,18 @@ _STEP_NO_RE = re.compile(r"(\d+)")
 
 
 def _check_step_number_gaps(pages: list[dict]) -> list[dict]:
+    """P1：工序编号**按文书类型分别**检查连续性。
+
+    清洗表单各自从 1 起编（R27–R34 是 8 张独立表），与生产工序合并后会出现
+    大面积"缺号"假阳性。分组见 `base.group_by_record_type`。
+    """
+    findings: list[dict] = []
+    for group in group_by_record_type(pages):
+        findings.extend(_check_step_number_gaps_in_group(group))
+    return findings
+
+
+def _check_step_number_gaps_in_group(pages: list[dict]) -> list[dict]:
     """Report gaps in the numeric step_no sequence across all pages."""
     step_pages: dict[int, int] = {}  # step_no(int) -> first page seen
     for page in pages:

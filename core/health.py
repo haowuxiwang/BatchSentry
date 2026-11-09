@@ -12,7 +12,7 @@ import asyncio
 import logging
 import time
 
-import requests
+import requests  # type: ignore[import-untyped]
 
 from config import config
 from llm.client import _mask_secrets, get_llm_client

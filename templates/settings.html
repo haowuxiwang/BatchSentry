@@ -21,7 +21,7 @@
         <div>
           <div class="flex items-center gap-2 mb-1">
             <span
-              class="text-[11px] font-medium text-muted-foreground tracking-wide uppercase"
+              class="text-meta font-medium text-muted-foreground tracking-wide uppercase"
               >BatchSentry</span
             >
             <span class="text-muted-foreground/40">/</span>
@@ -117,7 +117,7 @@
           <button
             type="button"
             id="test-conn-btn-mobile"
-            class="btn-press focus-ring w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] font-medium text-foreground border border-border rounded-md hover:bg-muted/40 transition-colors"
+            class="btn-press focus-ring w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-body font-medium text-foreground border border-border rounded-md hover:bg-muted/40 transition-colors"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
             测试连接
@@ -139,10 +139,26 @@
                     用于批记录结构化分析与问题发现
                   </p>
                 </div>
-                <span id="llm-provider-badge" class="text-[11px] text-muted-foreground"></span>
+                <span id="llm-provider-badge" class="text-meta text-muted-foreground"></span>
               </div>
               <div class="p-5 flex flex-col gap-3">
                 <div id="llm-providers-list" class="flex flex-col gap-2"></div>
+                <div class="pt-3 border-t border-border">
+                  <label class="field-label" for="llm_enable_thinking">思考模式</label>
+                  <select
+                    id="llm_enable_thinking"
+                    name="llm_enable_thinking"
+                    class="input"
+                    style="width: auto; padding: 6px 10px; font-size: 12px"
+                  >
+                    <option value="auto">auto · 不下发参数（走网关默认）</option>
+                    <option value="true">true · 强制开启（更慢、更多 token）</option>
+                    <option value="false">false · 强制关闭（更快、更省 token）</option>
+                  </select>
+                  <div class="text-meta text-muted-foreground mt-1">
+                    仅对私有部署（vLLM 类）网关生效；关闭思考更快、更省 token，但复杂页面的判定质量可能下降。
+                  </div>
+                </div>
                 <div id="llm-add-section" class="pt-3 border-t border-border">
                   <button
                     type="button"
@@ -203,7 +219,7 @@
                     将 PDF 批记录转换为结构化文本
                   </p>
                 </div>
-                <span id="ocr-backend-badge" class="text-[11px] text-muted-foreground"></span>
+                <span id="ocr-backend-badge" class="text-meta text-muted-foreground"></span>
               </div>
               <div class="p-5 flex flex-col gap-4">
                 <div>
@@ -353,9 +369,9 @@
                 <h2 class="text-[14px] font-medium">合规规则</h2>
                 <p class="text-[12px] text-muted-foreground mt-0.5">
                   用户自定义规则注入跨页 LLM 分析
-                  <span class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-[11px] font-normal" id="rules-count">0 条</span>
-                  <span class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-[11px] font-normal" id="rules-total-chars">0 / 8000 字</span>
-                  <span id="rule-last-saved" class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-[11px] font-normal"></span>
+                  <span class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-meta font-normal" id="rules-count">0 条</span>
+                  <span class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-meta font-normal" id="rules-total-chars">0 / 8000 字</span>
+                  <span id="rule-last-saved" class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-meta font-normal"></span>
                 </p>
               </div>
               <div class="p-5 flex flex-col gap-3">
@@ -409,15 +425,15 @@
                 </p>
               </div>
               <div class="p-5 flex flex-col gap-3">
-                <label class="flex items-center gap-2 text-[13px]">
+                <label class="flex items-center gap-2 text-body">
                   <input type="checkbox" id="feishu-enabled" class="w-4 h-4 accent-foreground cursor-pointer" />
                   启用飞书通知
                 </label>
-                <div class="flex items-center gap-2 text-[13px]">
+                <div class="flex items-center gap-2 text-body">
                   <label class="text-muted-foreground">通道</label>
                   <select
                     id="feishu-mode"
-                    class="rounded-md border border-border bg-background px-2 py-1.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                    class="rounded-md border border-border bg-background px-2 py-1.5 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                   >
                     <option value="webhook" selected>群机器人 Webhook</option>
                     <option value="app_bot">自建应用私聊（推荐）</option>
@@ -430,7 +446,7 @@
                       type="text"
                       id="feishu-app-id"
                       placeholder="cli_xxxxxxxx（开发者后台「凭证与基础信息」）"
-                      class="rounded-md border border-border bg-background px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                      class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                     />
                   </div>
                   <div class="flex flex-col gap-1">
@@ -439,7 +455,7 @@
                       type="password"
                       id="feishu-app-secret"
                       placeholder="开发者后台「凭证与基础信息」"
-                      class="rounded-md border border-border bg-background px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                      class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                     />
                   </div>
                   <div class="flex flex-col gap-1">
@@ -448,7 +464,7 @@
                       type="text"
                       id="feishu-open-id"
                       placeholder="ou_xxxxxxxx（API 调试台或事件订阅获取，详见下方说明）"
-                      class="rounded-md border border-border bg-background px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                      class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                     />
                   </div>
                   <div class="flex flex-col gap-1">
@@ -457,7 +473,7 @@
                       type="text"
                       id="feishu-mobile"
                       placeholder="13800000000"
-                      class="rounded-md border border-border bg-background px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                      class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                     />
                   </div>
                   <details class="text-[12px] text-muted-foreground leading-relaxed">
@@ -479,7 +495,7 @@
                       type="text"
                       id="feishu-url"
                       placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…"
-                      class="rounded-md border border-border bg-background px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                      class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                     />
                   </div>
                   <div class="flex flex-col gap-1">
@@ -488,7 +504,7 @@
                       type="password"
                       id="feishu-secret"
                       placeholder="群机器人安全设置中的加签密钥"
-                      class="rounded-md border border-border bg-background px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                      class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                     />
                   </div>
                   <p class="text-[12px] text-muted-foreground leading-relaxed">
@@ -537,7 +553,7 @@
                   内置多源法规条文，跨页分析自动为问题引用依据。可停用不需要的来源（如现场只认中国法规，可关闭 FDA/ALCOA）。
                 </p>
               </div>
-              <span id="kb-meta" class="text-[11px] text-muted-foreground tabular-nums shrink-0 ml-4"></span>
+              <span id="kb-meta" class="text-meta text-muted-foreground tabular-nums shrink-0 ml-4"></span>
             </div>
 
             <!-- 条文注入开关（C4/#169：此前只有 config.py 支持，API 白名单缺失 ⇒ 装饰） -->
@@ -546,7 +562,7 @@
                 <input type="checkbox" id="kb_prompt_inject" class="w-4 h-4 accent-foreground cursor-pointer" />
                 跨页分析注入条文参考
               </label>
-              <span id="kb-inject-msg" class="text-[11px] text-muted-foreground" role="status" aria-live="polite"></span>
+              <span id="kb-inject-msg" class="text-meta text-muted-foreground" role="status" aria-live="polite"></span>
             </div>
             <p class="text-[12px] text-muted-foreground mb-3">
               关闭后仅在问题清单里保留引用（findings.kb_refs 不受影响），不再把条文正文拼进分析提示词。
@@ -556,7 +572,7 @@
             <div class="border border-border rounded-md mb-3">
               <div class="px-3 py-2 border-b border-border flex items-center justify-between gap-3">
                 <span class="text-[12px] font-medium text-foreground">来源</span>
-                <span id="kb-source-msg" class="text-[11px] text-muted-foreground" role="status" aria-live="polite"></span>
+                <span id="kb-source-msg" class="text-meta text-muted-foreground" role="status" aria-live="polite"></span>
               </div>
               <div id="kb-sources" class="p-2 flex flex-col gap-1">
                 <p class="text-[12px] text-muted-foreground px-1 py-1">加载中…</p>
@@ -569,7 +585,7 @@
                 type="text"
                 id="kb-search"
                 placeholder="搜索条款内容 / 条款号 / 章名…"
-                class="w-full max-w-md px-3 py-1.5 text-[13px] bg-card border border-border rounded-md focus:outline-none focus:ring-1 focus:ring-ring"
+                class="w-full max-w-md px-3 py-1.5 text-body bg-card border border-border rounded-md focus:outline-none focus:ring-1 focus:ring-ring"
               />
               <select
                 id="kb-source-filter"
@@ -578,7 +594,7 @@
               >
                 <option value="">全部来源</option>
               </select>
-              <span id="kb-count" class="text-[11px] text-muted-foreground tabular-nums shrink-0"></span>
+              <span id="kb-count" class="text-meta text-muted-foreground tabular-nums shrink-0"></span>
             </div>
             <div
               id="kb-list"
@@ -591,7 +607,7 @@
           <div class="flex items-center gap-3">
             <button
               type="submit"
-              class="inline-flex items-center gap-1.5 rounded-full border border-border px-4 py-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent focus-ring"
+              class="inline-flex items-center gap-1.5 rounded-full border border-border px-4 py-1.5 text-body font-medium text-foreground transition-colors hover:bg-accent focus-ring"
             >
               保存全部设置
             </button>

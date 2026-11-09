@@ -43,6 +43,17 @@ class _FakeAdapter:
         return {"ok": True}
 
 
+@pytest.fixture
+def _no_real_network(monkeypatch):
+    """test_provider 会先打 `GET /v1/models` —— 单测不得发真实网络请求。"""
+    import api.settings.probe as probe
+
+    async def _inconclusive(cfg):
+        return None, ""
+
+    monkeypatch.setattr(probe, "_probe_models_endpoint", _inconclusive)
+
+
 async def _set_real_key(client) -> None:
     """写入一个'真实'格式的 deepseek key，使 test_provider 越过未配置分支。"""
     await client.post("/api/settings", json={
@@ -80,6 +91,7 @@ class TestAuditLlmTest:
 # ─── test_provider ─────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("_no_real_network")
 class TestProviderProbeBranches:
     @pytest.mark.asyncio
     async def test_non_local_request_rejected(self, test_db, tmp_path):
@@ -150,6 +162,124 @@ class TestProviderProbeBranches:
         data = r.json()
         assert data["ok"] is False
         assert kw in data["reason"]
+
+
+# ─── _probe_models_endpoint（只读 /v1/models 探测） ──────────────
+
+
+class _FakeModelsResp:
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+
+
+class _FakeHttpClient:
+    def __init__(self, resp=None, exc: Exception | None = None):
+        self.resp = resp
+        self.exc = exc
+        self.calls: list[tuple[str, dict]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def get(self, url, headers=None):
+        self.calls.append((url, headers or {}))
+        if self.exc is not None:
+            raise self.exc
+        return self.resp
+
+
+def _cfg(**kw):
+    from config import ProviderConfig
+    base = dict(
+        name="internal", protocol="openai", api_key="k-test",
+        base_url="http://gw.internal:8080/v1", model="m-test",
+    )
+    base.update(kw)
+    return ProviderConfig(**base)
+
+
+class TestModelsProbe:
+    """只读探测：200 连通 / 401|403 确定性失败 / 其余回落 chat ping。"""
+
+    @pytest.mark.asyncio
+    async def test_200_is_connected(self, monkeypatch):
+        import api.settings.probe as probe
+        fake = _FakeHttpClient(resp=_FakeModelsResp(200))
+        monkeypatch.setattr(probe.httpx, "AsyncClient", lambda **kw: fake)
+        ok, reason = await probe._probe_models_endpoint(_cfg())
+        assert ok is True and reason == ""
+        assert fake.calls[0][0] == "http://gw.internal:8080/v1/models"
+        assert fake.calls[0][1]["Authorization"] == "Bearer k-test"
+
+    @pytest.mark.asyncio
+    async def test_401_is_definitive_failure(self, monkeypatch):
+        import api.settings.probe as probe
+        monkeypatch.setattr(
+            probe.httpx, "AsyncClient",
+            lambda **kw: _FakeHttpClient(resp=_FakeModelsResp(401)),
+        )
+        ok, reason = await probe._probe_models_endpoint(_cfg())
+        assert ok is False and "API Key 无效" in reason
+        assert "k-test" not in reason  # 密钥不得随错误文案外泄
+
+    @pytest.mark.asyncio
+    async def test_403_is_definitive_failure(self, monkeypatch):
+        import api.settings.probe as probe
+        monkeypatch.setattr(
+            probe.httpx, "AsyncClient",
+            lambda **kw: _FakeHttpClient(resp=_FakeModelsResp(403)),
+        )
+        ok, reason = await probe._probe_models_endpoint(_cfg())
+        assert ok is False and "访问被拒绝" in reason
+
+    @pytest.mark.parametrize("status", [404, 405, 500, 502])
+    @pytest.mark.asyncio
+    async def test_other_status_falls_back(self, monkeypatch, status):
+        """网关未实现 /models 或 5xx → 不足以判定，回落 chat ping。"""
+        import api.settings.probe as probe
+        monkeypatch.setattr(
+            probe.httpx, "AsyncClient",
+            lambda **kw: _FakeHttpClient(resp=_FakeModelsResp(status)),
+        )
+        assert await probe._probe_models_endpoint(_cfg()) == (None, "")
+
+    @pytest.mark.asyncio
+    async def test_timeout_is_definitive(self, monkeypatch):
+        import api.settings.probe as probe
+        monkeypatch.setattr(
+            probe.httpx, "AsyncClient",
+            lambda **kw: _FakeHttpClient(exc=probe.httpx.TimeoutException("t")),
+        )
+        ok, reason = await probe._probe_models_endpoint(_cfg())
+        assert ok is False and "超时" in reason
+
+    @pytest.mark.asyncio
+    async def test_connection_error_is_definitive(self, monkeypatch):
+        import api.settings.probe as probe
+        monkeypatch.setattr(
+            probe.httpx, "AsyncClient",
+            lambda **kw: _FakeHttpClient(exc=probe.httpx.ConnectError("boom")),
+        )
+        ok, reason = await probe._probe_models_endpoint(_cfg())
+        assert ok is False and "无法连接" in reason
+
+    @pytest.mark.asyncio
+    async def test_empty_base_url_skips_probe(self):
+        import api.settings.probe as probe
+        assert await probe._probe_models_endpoint(_cfg(base_url="")) == (None, "")
+
+    @pytest.mark.asyncio
+    async def test_non_openai_protocol_skips_probe(self):
+        import api.settings.probe as probe
+        cfg = _cfg(protocol="anthropic")
+        assert await probe._probe_models_endpoint(cfg) == (None, "")
+
+    def test_models_url_strips_trailing_slash(self):
+        from api.settings.probe import _models_probe_url
+        assert _models_probe_url("http://gw/x/v1/") == "http://gw/x/v1/models"
 
 
 # ─── test_feishu ───────────────────────────────────────────────

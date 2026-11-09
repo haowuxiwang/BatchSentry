@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from config import USER_RULES_MAX, USER_RULES_TEXT_MAX, load_user_rules
 from core.security import is_local_request
 from db.client import get_db
+from db.audit import insert_audit
 from api.settings import router
 from api.settings.read import _settings_config_path
 
@@ -96,8 +97,8 @@ async def get_user_rules(request: Request):
             "WHERE action = 'user_rules_update' "
             "ORDER BY id DESC LIMIT 1"
         )
-        row = await cursor.fetchone()
-        last_saved_at = row["created_at"] if row else None
+        last_row = await cursor.fetchone()
+        last_saved_at = last_row["created_at"] if last_row else None
     except Exception as e:
         logger.warning(f"Failed to gather user-rule hit stats: {e}")
         hits = {}
@@ -145,9 +146,9 @@ async def update_user_rules(req: UserRulesUpdate, request: Request):
         # 更新，8-13 后无一条 user_rules_update 记录即为实证）。
         try:
             db = await get_db()
-            await db.execute(
-                "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, ?, ?, datetime(\'now\',\'localtime\'))",
-                ("system", "user_rules_update_failed", "; ".join(errors)[:500]),
+            await insert_audit(
+                db, "system", "user_rules_update_failed",
+                detail="; ".join(errors)[:500],
             )
             await db.commit()
         except Exception as e:
@@ -160,10 +161,9 @@ async def update_user_rules(req: UserRulesUpdate, request: Request):
 
     try:
         db = await get_db()
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, ?, ?, datetime(\'now\',\'localtime\'))",
-            ("system", "user_rules_update",
-             f"{len(cleaned)} rules (active={sum(1 for r in cleaned if r['active'])})"),
+        await insert_audit(
+            db, "system", "user_rules_update",
+            detail=f"{len(cleaned)} rules (active={sum(1 for r in cleaned if r['active'])})",
         )
         await db.commit()
     except Exception as e:

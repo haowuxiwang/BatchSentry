@@ -37,6 +37,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import BinaryIO
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ class InstanceLock:
 
     def __init__(self, path: Path | str):
         self.path = Path(path)
-        self._fh = None
+        self._fh: BinaryIO | None = None
 
     @property
     def held(self) -> bool:
@@ -78,7 +79,9 @@ class InstanceLock:
             else:
                 import fcntl
 
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(  # type: ignore[attr-defined]  # fcntl 仅 POSIX；Windows 走上面的 msvcrt 分支
+                    fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB  # type: ignore[attr-defined]
+                )
         except OSError:
             # 别人持锁（或文件系统不支持加锁）⇒ 我们不是唯一持有者
             fh.close()
@@ -112,7 +115,7 @@ class InstanceLock:
             else:
                 import fcntl
 
-                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]  # 同上，POSIX-only
         except OSError:  # pragma: no cover
             logger.debug("instance lock: 解锁失败（关闭句柄同样会释放）", exc_info=True)
         finally:

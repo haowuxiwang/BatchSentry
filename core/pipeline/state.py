@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime
 
 from db.client import get_db
+from db.audit import insert_audit
 from core.zh_map import zh_job_status
 
 logger = logging.getLogger(__name__)
@@ -68,11 +69,9 @@ async def _audit_log(db, job_id: str, action: str, detail: str = ""):
     from core.pipeline import db_lock
     try:
         async with db_lock:
-            await db.execute(
-                "INSERT INTO audit_log (job_id, action, detail, created_at) "
-                "VALUES (?, ?, ?, datetime('now','localtime'))",
-                (job_id, action, detail),
-            )
+            # 0-88：链式审计（读末链 → 算哈希 → INSERT 不 commit），
+            # 本函数保留自己的 commit（调用方依赖"审计即时落盘"）。
+            await insert_audit(db, job_id, action, detail=detail)
             await db.commit()
     except Exception as e:
         record_audit_failure(job_id, action, e)
@@ -127,10 +126,9 @@ async def _transition_status_unlocked(db, job_id: str, new_status: str, detail: 
         # 被拒绝的状态变更"（如对终态 job 重复 cancel/retry），仅日志
         # 不足以防异常路径静态可追踪。
         try:
-            await db.execute(
-                "INSERT INTO audit_log (job_id, action, detail) "
-                "VALUES (?, 'status_transition_blocked', ?)",
-                (job_id, f"{current} → {new_status} (allowed: {allowed|set()})"),
+            await insert_audit(
+                db, job_id, "status_transition_blocked",
+                detail=f"{current} → {new_status} (allowed: {allowed|set()})",
             )
             await db.commit()
         except Exception as audit_err:
@@ -149,10 +147,9 @@ async def _transition_status_unlocked(db, job_id: str, new_status: str, detail: 
         "WHERE id = ?",
         (new_status, job_id),
     )
-    await db.execute(
-        "INSERT INTO audit_log (job_id, action, detail, created_at) "
-                "VALUES (?, ?, ?, datetime('now','localtime'))",
-        (job_id, "status_transition", f"{current} → {new_status}: {detail}" if detail else f"{current} → {new_status}"),
+    await insert_audit(
+        db, job_id, "status_transition",
+        detail=f"{current} → {new_status}: {detail}" if detail else f"{current} → {new_status}",
     )
     await db.commit()
     logger.info(f"[{job_id}] Status: {current} → {new_status}" + (f" ({detail})" if detail else ""))
@@ -289,7 +286,7 @@ async def recover_stuck_jobs(process_started_at: str | None = None) -> int:
         f"SELECT id, status, filename, created_at FROM jobs WHERE {where_status}",
         params,
     )
-    stuck = await cursor.fetchall()
+    stuck = list(await cursor.fetchall())
     if not stuck:
         logger.info("[Startup] No stuck jobs found (all jobs in terminal state)")
         return 0

@@ -254,7 +254,7 @@ def stall_limit_seconds(
     return limit * _scale()
 
 
-def elapsed_seconds(last_activity_at: str, now: datetime | None = None) -> float | None:
+def elapsed_seconds(last_activity_at: str | None, now: datetime | None = None) -> float | None:
     """`last_activity_at`（localtime 字符串）距今秒数；无法解析返回 None。
 
     全部走 Python 侧解析而非 SQL `julianday`：口径与写入端

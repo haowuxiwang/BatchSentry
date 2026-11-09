@@ -22,6 +22,19 @@ _MEASURE_COLS_COMPRESSED = 2
 _FINDINGS_FULL = 5
 _FINDINGS_COMPRESSED = 2
 
+#: 跨页语义检查的单次调用超时（秒）。
+#:
+#: 旧值 180s 是适配器签名默认值，但跨页调用是**整份记录只发一次**：
+#: 它一旦超时，`llm_cross` 整层归零（实测 51 页 r9 跑：llm_cross 30→0，
+#: 并连带丢掉人工标注为「正确」的 p9/p11 批号衔接条目）。同一轮里页级
+#: 调用实测最长 292.7s ⇒ 180s 明显低于上游实际延迟，属阈值偏紧而非模型问题。
+#:
+#: 对齐 `core.page_analyzer._PAGE_TIMEOUT`（480s，为大矩阵页定的值），
+#: 用**单一量级**覆盖同一 provider 的同类调用；`tests/unit/test_cross_page_llm.py`
+#: 有一条用例钉住二者不得倒挂（此处不直接 import，避免 page_analyzer ↔
+#: rules 的循环导入）。
+_CROSS_PAGE_TIMEOUT = 480.0
+
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +436,27 @@ def _exemplars_section(exemplars: list[dict]) -> str:
     )
 
 
+def _llm_failure_reason(e: BaseException) -> str:
+    """把 LLM 异常归类成复核员看得懂的原因（**不拼接异常正文**）。
+
+    `llm.client` 会把超时统一包成 ``RuntimeError("LLM call timed out...")``。
+    旧实现只取 ``type(e).__name__``，于是复核页显示「LLM 调用失败: RuntimeError」
+    —— 超时和配置错误在文案上完全一样，实测让 r9 的跨页层失效原因被误读。
+    这里沿异常链看**类型名**与 client 自己的超时前缀，避免把可能回显密钥的
+    原始报错正文写进用户可见的 finding。
+    """
+    cur: BaseException | None = e
+    for _ in range(3):
+        if cur is None:
+            break
+        if isinstance(cur, TimeoutError) or "timeout" in type(cur).__name__.lower():
+            return "LLM 调用超时"
+        if str(cur).startswith("LLM call timed out"):
+            return "LLM 调用超时"
+        cur = cur.__cause__ or cur.__context__
+    return f"LLM 调用失败: {type(e).__name__}"
+
+
 async def _llm_based_check(summary: str, *, job_id: str = "",
                            user_rules: list[dict] | None = None) -> list[dict]:
     if not summary.strip():
@@ -452,7 +486,7 @@ async def _llm_based_check(summary: str, *, job_id: str = "",
     try:
         result = await client.chat_json(
             _system_prompt(bool(user_rules)), prompt, max_tokens=4000,
-            temperature=DETERMINISTIC_TEMPERATURE, timeout=180.0,
+            temperature=DETERMINISTIC_TEMPERATURE, timeout=_CROSS_PAGE_TIMEOUT,
             audit_ctx={"job_id": job_id, "page": None, "stage": "cross_page_llm",
                        "prompt_version": prompt_version},
         )
@@ -463,7 +497,7 @@ async def _llm_based_check(summary: str, *, job_id: str = "",
             "type": "completeness",
             "severity": "info",
             "description": (
-                f"跨页 LLM 语义检查不可用（LLM 调用失败: {type(e).__name__}），"
+                f"跨页 LLM 语义检查不可用（{_llm_failure_reason(e)}），"
                 f"规则层未覆盖的跨页异常（如签名一致性、批次逻辑、参数漂移）需人工复核"
             ),
             "ocr_text": "",

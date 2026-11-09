@@ -125,6 +125,68 @@ class TestGetPageEndpoint:
         r = await review_client.get("/api/jobs/cov-job/pages/999")
         assert r.status_code == 404
 
+    @pytest.mark.asyncio
+    async def test_get_page_malformed_ocr_diagnostics_degrades(
+        self, review_client, test_db
+    ):
+        """ocr_diagnostics 非 JSON（旧版本/手工编辑）→ None，而不是 500。
+
+        对抗审查 cr-6 的降级契约：坏数据只能让**该字段**缺失，
+        不能把整个复核页打成 500。
+        """
+        await test_db.execute(
+            "INSERT INTO page_cache (job_id, page, raw_html, ocr_diagnostics) "
+            "VALUES (?, ?, ?, ?)",
+            ("cov-job", 5, "<p>bad diag</p>", "{not json"),
+        )
+        await test_db.commit()
+        r = await review_client.get("/api/jobs/cov-job/pages/5")
+        assert r.status_code == 200
+        assert r.json()["ocr_diagnostics"] is None
+
+    @pytest.mark.asyncio
+    async def test_get_page_malformed_structured_degrades(
+        self, review_client, test_db
+    ):
+        """structured_json 非 JSON → structured=None，而不是 500。"""
+        await test_db.execute(
+            "INSERT INTO page_cache (job_id, page, raw_html, structured_json) "
+            "VALUES (?, ?, ?, ?)",
+            ("cov-job", 7, "<p>bad structured</p>", "{not json"),
+        )
+        await test_db.commit()
+        r = await review_client.get("/api/jobs/cov-job/pages/7")
+        assert r.status_code == 200
+        assert r.json()["structured"] is None
+
+    @pytest.mark.asyncio
+    async def test_get_page_blocks_non_local_host(self, test_db):
+        """P2-1：非本地 Host 读端点 → 403，且**先于** DB 查询（不泄露页存在性）。"""
+        from main import app
+        from httpx import AsyncClient, ASGITransport
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://evil.com:8000"
+        ) as c:
+            r = await c.get("/api/jobs/cov-job/pages/1")
+        assert r.status_code == 403
+        assert "non-local" in r.text
+
+    @pytest.mark.asyncio
+    async def test_get_page_endpoint_guard_is_defense_in_depth(self):
+        """端点内守卫不可经 HTTP 触发（非本地请求已被中间件拦截）。
+
+        故直接调用函数：一旦中间件被移除/调整，这行仍必须独立拦住。
+        """
+        from fastapi import HTTPException
+
+        from api.review_pages import get_page
+
+        req = type("Req", (), {"headers": {"host": "evil.com:8000"}})()
+        with pytest.raises(HTTPException) as ei:
+            await get_page("cov-job", 1, req)
+        assert ei.value.status_code == 403
+
 
 class TestMeasurementsEndpoint:
     """GET /api/jobs/{id}/pages/{page}/measurements — 测量矩阵端点。"""
@@ -178,6 +240,48 @@ class TestMeasurementsEndpoint:
         data = r.json()
         assert data["count"] == 0
 
+    @pytest.mark.asyncio
+    async def test_measurements_malformed_structured_degrades(
+        self, review_client, test_db
+    ):
+        """structured_json 非 JSON → 空矩阵，而不是 500（cr-6 同一降级口径）。"""
+        await test_db.execute(
+            "INSERT INTO page_cache (job_id, page, raw_html, structured_json) "
+            "VALUES (?, ?, ?, ?)",
+            ("cov-job", 6, "<p>bad json</p>", "{not json"),
+        )
+        await test_db.commit()
+        r = await review_client.get("/api/jobs/cov-job/pages/6/measurements")
+        assert r.status_code == 200
+        assert r.json() == {
+            "page": 6, "columns": [], "measurements": [], "count": 0,
+        }
+
+    @pytest.mark.asyncio
+    async def test_measurements_blocks_non_local_host(self, test_db):
+        """P2-1：非本地 Host → 403；守卫在 DB 查询之前。"""
+        from main import app
+        from httpx import AsyncClient, ASGITransport
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://evil.com:8000"
+        ) as c:
+            r = await c.get("/api/jobs/cov-job/pages/1/measurements")
+        assert r.status_code == 403
+        assert "non-local" in r.text
+
+    @pytest.mark.asyncio
+    async def test_measurements_endpoint_guard_is_defense_in_depth(self):
+        """同 get_page：中间件拦截之外，端点自身也必须独立拒绝非本地请求。"""
+        from fastapi import HTTPException
+
+        from api.review_pages import get_page_measurements
+
+        req = type("Req", (), {"headers": {"host": "evil.com:8000"}})()
+        with pytest.raises(HTTPException) as ei:
+            await get_page_measurements("cov-job", 1, req)
+        assert ei.value.status_code == 403
+
 
 class TestUpdateFindingEdgeCases:
     """POST /api/jobs/{id}/findings/{fid} — 边界路径。"""
@@ -230,3 +334,46 @@ class TestUpdateFindingEdgeCases:
         )
         rows = await cursor.fetchall()
         assert len(rows) >= 1
+
+
+class TestReviewAuditEndpointGuards:
+    """`api/review_audit.py` 三个只读端点的**端点内**本地守卫。
+
+    与 review_pages 同因：非本地请求先被 ASGI 中间件拦下（HTTP 层只能测到
+    中间件），端点自身那行守卫因此不可达。直接调用函数锁定纵深防御——
+    中间件一旦被调整，这层必须独立成立。
+    """
+
+    @staticmethod
+    def _req():
+        return type("Req", (), {"headers": {"host": "evil.com:8000"}})()
+
+    @pytest.mark.asyncio
+    async def test_verify_audit_endpoint_guard(self):
+        from fastapi import HTTPException
+
+        from api.review_audit import verify_audit
+
+        with pytest.raises(HTTPException) as ei:
+            await verify_audit(request=self._req())
+        assert ei.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_llm_audit_endpoint_guard(self):
+        from fastapi import HTTPException
+
+        from api.review_audit import get_llm_audit_log
+
+        with pytest.raises(HTTPException) as ei:
+            await get_llm_audit_log("cov-job", request=self._req())
+        assert ei.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_archived_findings_endpoint_guard(self):
+        from fastapi import HTTPException
+
+        from api.review_audit import get_archived_findings
+
+        with pytest.raises(HTTPException) as ei:
+            await get_archived_findings("cov-job", request=self._req())
+        assert ei.value.status_code == 403

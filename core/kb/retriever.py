@@ -69,6 +69,8 @@ TYPE_QUERIES: dict[str, list[str]] = {
     # R98/CR-4：签名辨认不可靠 —— 检索锚在"字迹清晰/签名可辨认"一侧
     "signature_unreadable": ["签名", "字迹", "清晰", "记录", "填写"],
     "equipment_state": ["设备", "清洁", "状态标志", "校验"],
+    "cleaning_state": ["清洁", "清洗", "状态标志", "有效期"],
+    "cleaning_record_gap": ["清洁", "清洗", "记录", "完整", "指令"],
     "env_monitor": ["厂房设施", "洁净", "环境", "监测"],
     "doc_version": ["文件管理", "版本", "文件", "作废"],
     "deviation_link": ["偏离", "偏差", "处理", "纠正", "预防"],

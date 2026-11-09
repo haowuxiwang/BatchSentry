@@ -115,7 +115,7 @@
         }
         if (c.info > 0 && c.critical === 0 && c.warning === 0) {
           const n = document.createElement("span");
-          n.className = "text-[11px] tabular-nums text-muted-foreground";
+          n.className = "text-meta tabular-nums text-muted-foreground";
           n.textContent = String(c.total);
           dotsEl.appendChild(n);
         }

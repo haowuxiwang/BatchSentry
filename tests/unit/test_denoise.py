@@ -3,7 +3,7 @@
 import sys
 
 sys.path.insert(0, ".")
-from core.page_analyzer import PROMPTS  # noqa: E402
+from core.page_prompts import PROMPTS  # noqa: E402
 
 
 def test_v4_contains_completeness_spec():

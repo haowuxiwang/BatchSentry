@@ -98,13 +98,12 @@ async def update_kb_sources(req: KbSourceUpdate, request: Request):
 
     try:
         from db.client import get_db
+        from db.audit import insert_audit
 
         db = await get_db()
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) "
-            "VALUES (?, ?, ?, datetime('now','localtime'))",
-            ("system", "kb_sources_update",
-             f"disabled={sorted(set(req.disabled))}"),
+        await insert_audit(
+            db, "system", "kb_sources_update",
+            detail=f"disabled={sorted(set(req.disabled))}",
         )
         await db.commit()
     except Exception as e:  # 审计写失败不阻断设置保存

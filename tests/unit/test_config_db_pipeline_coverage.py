@@ -252,6 +252,40 @@ class TestDbClientEdgeCases:
             assert (await cursor.fetchone())[0] == SCHEMA_VERSION
 
     @pytest.mark.asyncio
+    async def test_migrate_v16_adds_jobs_deleted_at(self, tmp_path):
+        """0-18：v15 旧库升级 → jobs.deleted_at 出现，版本推进且幂等。
+
+        软删除的全部读端点都按 `deleted_at IS NULL` 过滤；老库漏迁移会让
+        这些查询直接 SQL 报错（启动即坏），必须机检列存在性。
+        """
+        import aiosqlite
+        from db.client import migrate, SCHEMA_VERSION
+
+        db_path = str(tmp_path / "v15.db")
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            await db.execute(
+                "CREATE TABLE jobs ("
+                " id TEXT PRIMARY KEY, filename TEXT NOT NULL,"
+                " status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMP)"
+            )
+            await db.execute("PRAGMA user_version = 15")
+            await db.commit()
+
+            await migrate(db)
+            cursor = await db.execute("PRAGMA table_info(jobs)")
+            cols = {row["name"] for row in await cursor.fetchall()}
+            assert "deleted_at" in cols, "v16 迁移必须补上 jobs.deleted_at"
+            cursor = await db.execute("PRAGMA user_version")
+            assert (await cursor.fetchone())[0] == SCHEMA_VERSION
+
+            # 幂等：再跑一次不应报错/重复加列
+            await migrate(db)
+            cursor = await db.execute("PRAGMA table_info(jobs)")
+            cols = [row["name"] for row in await cursor.fetchall()]
+            assert cols.count("deleted_at") == 1
+
+    @pytest.mark.asyncio
     async def test_init_schema_survives_legacy_duplicate_findings(self, tmp_path):
         """旧库（user_version=4）含重复 findings → init_schema+migrate 不应崩溃。
 

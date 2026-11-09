@@ -3,329 +3,25 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 
+from core.pipeline.stage3_dedup import (
+    _DEDUP_SOURCES,
+    _DATE_DEDUP_TYPES,
+    _TYPE_FAMILY,
+    _date_claim_literals,
+    _is_unfounded_self_review,
+    _overlap_covered_by,
+    _same_literal_covered_by,
+    _unreadable_signature_pages,
+)
+from core.pipeline.stage3_persisted import (
+    _collapse_persisted_document_facts,
+    _suppress_persisted_llm_noise,
+)
 from core.pipeline.state import _audit_log, transition_status
 
 logger = logging.getLogger(__name__)
-
-#: 同一族内的类型视为同一类缺陷（**只用于跨源去重**，不改变落库 type）：
-#: 实测（试用批记录 p3）同一处"签名姓名不一致"被页级 LLM 标成
-#: `signature_time_anomaly`、跨页 LLM 标成 `signature_mismatch` ⇒ 纯按 type
-#: 去重会漏掉这一对重复。
-_TYPE_FAMILY: dict[str, str] = {
-    "signature_mismatch": "signature",
-    "signature_time_anomaly": "signature",
-}
-
-#: 允许被跨源去重抑制的来源。`user_rule` **豁免**：用户显式规则与规则层撞
-#: (page, type) 是正常共存，不是重复。
-_DEDUP_SOURCES = ("llm_cross", "llm_fallback")
-
-
-#: R132 / TODO 0-75：**同一日期字面量**上的日期类主张（跨源/同源去重）。
-#:
-#: 实测（试用批记录 p8）：页级 LLM 报 `signature_time_anomaly`（"复核人签名
-#: 日期 2015.6.03 早于生产日期 2026.06.30"），跨页 LLM 又把同一个 2015.6.03
-#: 说成 `suspicious_date`（"年份早于 2000……篡改嫌疑"）。两条的**证据字面量
-#: 完全相同**（那个 2015 是 OCR 把 2025 读错），只是标签不同 ⇒ 复核页看到
-#: 两张卡片指向同一处、其中一张还升级成指控。
-#:
-#: 判据刻意只认**字面量集合相交**，不认"日期类"泛化。而且**只限两类**：
-#: ``suspicious_date`` 与 ``signature_time_anomaly`` —— 它们是"同一处签名日期
-#: 读数异常"的两种说法（实测 p8 正是如此）。**排除** ``year_contradiction`` /
-#: ``time_reversal``：它们断言的是**关系**（两个审批年份不一致 / 结束早于开始），
-#: 即使文案里出现了同一个字面量也是另一件事。反例实测（51 页 p2）：
-#: #5 suspicious_date 与 #7 year_contradiction 共享 2025.01.30 的 OCR 文本，
-#: 但 #7 讲的是 review 事件年份不一致 —— 按字面量合并会**漏报**。
-_DATE_DEDUP_TYPES = frozenset({"suspicious_date", "signature_time_anomaly"})
-_DATE_LITERAL_RE = re.compile(
-    r"(\d{4})\s*[.\-/年]\s*(\d{1,2})(?:\s*[.\-/月]\s*(\d{1,2})\s*日?)?"
-)
-#: 规则层聚合行 `ocr_text` 里的页清单（`aggregated kind=… pages=[2, 16]`）。
-_AGG_PAGES_RE = re.compile(r"pages=\[([0-9,\s]*)\]")
-
-
-def _date_claim_literals(f: dict) -> set[str]:
-    """finding 文案里出现的日期字面量（去空白归一，如 ``2015.6.03``）。"""
-    text = f"{f.get('description') or ''} {f.get('ocr_text') or ''}"
-    return {re.sub(r"\s+", "", m.group(0)) for m in _DATE_LITERAL_RE.finditer(text)}
-
-
-def _same_literal_covered_by(
-    f: dict,
-    ftype: str,
-    src: str,
-    covered: dict[tuple[int, str], str],
-) -> str | None:
-    """同页 + **同一日期字面量**已被其他 LLM 条目报告 ⇒ 返回覆盖者。
-
-    ``covered`` 由 ``(page, literal) -> "llm_page"/"llm_cross"`` 组成。
-    只对 :data:`_DEDUP_SOURCES` 与 :data:`_DATE_DEDUP_TYPES` 生效；
-    规则层的日期条目走 :func:`_overlap_covered_by` 的精确类型判据，不在此处。
-    """
-    # 规则层/用户规则的日期条目**豁免**：规则层用精确类型判据
-    # （`_overlap_covered_by`）。若在这里按字面量吞规则发现，等于让一条
-    # LLM 误读（2015 实为 2025）去删掉确定性判据 —— 方向反了。
-    if src not in _DEDUP_SOURCES or ftype not in _DATE_DEDUP_TYPES:
-        return None
-    for lit in _date_claim_literals(f):
-        owner = covered.get((f["page"], lit))
-        if owner:
-            return f"{owner}_same_literal"
-    return None
-
-
-def _overlap_covered_by(
-    page: int,
-    ftype: str,
-    src: str,
-    rule_covered: set[tuple],
-    llm_page_covered: set[tuple],
-) -> str | None:
-    """跨源去重：返回覆盖者（``"rule"`` / ``"llm_page"``），不重复则 ``None``。
-
-    ⚠️ **两侧口径刻意不对称**（R95/A9，护栏
-    `tests/unit/test_r95_manual_labels.py::TestCrossSourceDedup`）：
-
-    - `rule_covered` 用**精确类型**。规则层是权威版本，一旦允许"同族"覆盖，
-      一条「签名日期倒置」的规则发现就会**静默吞掉** LLM 独立观察到的
-      「签名人姓名不符」—— 那是两个不同缺陷，属于**漏报**，比噪声严重。
-    - `llm_page_covered` 套族。两者是同一个生成器对同一页证据的两次表述，
-      只是类型标签不同（实测 p3），合并才对。
-    """
-    if src not in _DEDUP_SOURCES:
-        return None
-    if (page, ftype) in rule_covered:
-        return "rule"
-    if (page, _TYPE_FAMILY.get(ftype, ftype)) in llm_page_covered:
-        return "llm_page"
-    return None
-
-
-def _unreadable_signature_pages(findings: list[dict]) -> set[int]:
-    """规则层判定「整页签名辨认不可靠」的页码集合（R104 / P1-4）。
-
-    ⚠️ **刻意不调用 `normalize_finding_type`**：`test_type_sync.py` 的
-    「归一某集合 ⇒ 该集合必须先富集」护栏会把**任何**对 `findings` 的归一
-    当成"改写了集合"，而本函数只读不写。更本质的理由是：这个类型是
-    **规则层自己写死的规范值**（`rule_gmp._check_self_review` 里就是字面量），
-    不存在需要归一的自由枚举 ⇒ 一次大小写无关的比较足够，不需要归一。
-    """
-    return {
-        f["page"] for f in findings
-        if isinstance(f, dict)
-        and f.get("source") == "rule"
-        and str(f.get("type") or "").strip().lower() == "signature_unreadable"
-    }
-
-
-def _is_unfounded_self_review(
-    page: int, ftype: str, src: str, unreadable_pages: set[int],
-) -> bool:
-    """LLM 的"同一人复核"断言是否**建立在规则层已判为不可靠的读数上**。
-
-    只拦 `self_review`：别的类型不依赖"两个名字读得准"这个前提。
-    来源限制与跨源去重同一份（`_DEDUP_SOURCES`）—— 规则层与 `user_rule`
-    的产出是判据来源，不复核。
-    """
-    return (
-        src in _DEDUP_SOURCES
-        and ftype == "self_review"
-        and page in unreadable_pages
-    )
-
-
-async def _suppress_persisted_llm_noise(db, job_id: str) -> dict:
-    """清理**已落库**的 llm 行里两类同源噪声（R133）。
-
-    为什么必须在库上做：`llm_page` 在 Stage 2 每页完成时就已入库，Stage 3 的
-    `_is_unfounded_self_review` / `_same_literal_covered_by` 只看**内存列表**，
-    对已落库的行无效 —— 与 0-64 同一病根（"护栏写好了，但没作用到这类行"）。
-
-    两类（都只动 `llm_page` / `llm_cross`）：
-
-    1. **前提不可判的 self_review**：同页规则层已判 `signature_unreadable`
-       （无法区分"真同一人"与"OCR 把两人读成一人"）⇒ LLM 的同一人断言无依据，
-       删除；规则层那条 info 已保留原始识别串，复核员看原页即可。
-       实证：10 页记录 p4，页图核对为两人，LLM 仍报「均签署为'王小雨'」。
-    2. **同一处日期读数被两种类型重复报**：同页 + 同一日期字面量，只留严重度
-       最高的一条（同 0-75 口径；`year_contradiction`/`time_reversal` 断言的是
-       关系，不在此列）。
-    """
-    from core.pipeline import db_lock
-
-    cur = await db.execute(
-        "SELECT page FROM findings WHERE job_id = ? AND source = 'rule' "
-        "AND type = 'signature_unreadable'", (job_id,),
-    )
-    unreadable = {r[0] for r in await cur.fetchall()}
-
-    # R133 续：规则层已用**同类型**判据覆盖的页 ⇒ LLM 同名类型行是重复卡片。
-    # 与内存路径 `_overlap_covered_by` 的「规则层用精确类型」口径一致（不套
-    # 类型族，避免一条「签名日期倒置」吞掉独立的「签名人不符」）。
-    # 实测 sy_r5：p7 rule/llm 各一条 `signature_time_anomaly`、p8 rule/llm 各
-    # 一条 `suspicious_date`，同一处证据两张卡。
-    cur = await db.execute(
-        "SELECT page, type, ocr_text FROM findings WHERE job_id = ? AND source = 'rule' "
-        "AND type IN ('suspicious_date', 'signature_time_anomaly')", (job_id,),
-    )
-    rule_dates = set()
-    #: 规则层「文档级聚合 + 明确声明日期类不可信」覆盖的页（R133 续）。
-    #: 这类行的 `type` 固定是 `suspicious_date`，而 LLM 同一处 OCR 年份误读可能
-    #: 被标成 `signature_time_anomaly` ⇒ 按「同页同类型」的旧判据压不住，复核页
-    #: 仍会出现两张卡（实测 sy_r7 p8：rule/suspicious_date + llm_page/signature_time_anomaly）。
-    #: 聚合行的 `page_list` 落在 `ocr_text`（`pages=[…]`），故按其中列出的页收敛。
-    rule_date_pages: set[int] = set()
-    for page, ftype, ocr in await cur.fetchall():
-        rule_dates.add((page, str(ftype or "").lower()))
-        txt = str(ocr or "")
-        if not txt.startswith("aggregated kind="):
-            continue
-        rule_date_pages.add(page)
-        m = _AGG_PAGES_RE.search(txt)
-        if m:
-            for tok in m.group(1).split(","):
-                tok = tok.strip()
-                if tok.isdigit():
-                    rule_date_pages.add(int(tok))
-
-    # 规则层已按「领用/使用/损耗」表判定算术不成立（ocr_text 带 balance_row 标记）
-    # ⇒ 同页 LLM 对同一张表的平衡描述是重复卡片。实测 sy_r5 漏报由规则补上、
-    # sy_r6 由 LLM 报出：两者都在时保留规则（确定性），否则报告里会有两张卡。
-    cur = await db.execute(
-        "SELECT page FROM findings WHERE job_id = ? AND source = 'rule' "
-        "AND type = 'mass_balance' AND ocr_text LIKE 'balance_row=%'", (job_id,),
-    )
-    rule_balance_pages = {r[0] for r in await cur.fetchall()}
-
-    cur = await db.execute(
-        "SELECT id, page, type, severity, description, ocr_text FROM findings "
-        "WHERE job_id = ? AND source IN ('llm_page', 'llm_cross') "
-        "AND type IN ('self_review', 'suspicious_date', 'signature_time_anomaly', "
-        "'mass_balance')",
-        (job_id,),
-    )
-    rows = [dict(r) for r in await cur.fetchall()]
-
-    drop: dict[int, str] = {}
-    for r in rows:
-        if r["type"] == "self_review" and r["page"] in unreadable:
-            drop[r["id"]] = "unfounded_self_review（同页签名被规则层判为辨认不可靠）"
-
-    keep: dict[tuple, dict] = {}
-    for r in rows:
-        if (r["type"] == "mass_balance" and r["page"] in rule_balance_pages
-                and any(k in (r["description"] or "")
-                        for k in ("平衡", "领用", "使用", "损耗"))):
-            drop.setdefault(
-                r["id"], "rule_balance_row（规则层已按领用/使用/损耗表判定，LLM 同表描述为重复）"
-            )
-            continue
-        if r["type"] not in _DATE_DEDUP_TYPES:
-            continue
-        if r["page"] in rule_date_pages:
-            drop.setdefault(
-                r["id"],
-                "rule_aggregated_date（同页规则层已聚合日期类判定并声明不可信，LLM 日期行为同源重复）",
-            )
-            continue
-        if (r["page"], str(r["type"]).lower()) in rule_dates:
-            drop.setdefault(
-                r["id"], "rule_same_type（同页同类型规则判据已覆盖，规则层为权威）"
-            )
-            continue
-        lits = _date_claim_literals(r)
-        if not lits:
-            continue
-        for lit in lits:
-            key = (r["page"], lit)
-            prev = keep.get(key)
-            if prev is None:
-                keep[key] = r
-                continue
-            rank = {"info": 0, "warning": 1, "critical": 2}
-            #: 保留更重的一条：prev 更重就丢 r，否则丢 prev（别把方向写反 ——
-            #: 单测 `test_same_literal_keeps_heaviest` 就是这条的判别力来源）。
-            loser = r if rank.get(prev["severity"], 0) >= rank.get(r["severity"], 0) else prev
-            drop.setdefault(
-                loser["id"], f"same_literal({lit}) 同页同字面量重复，已保留更重的一条"
-            )
-
-    if not drop:
-        return {"deleted": 0}
-    async with db_lock:
-        for fid in drop:
-            await db.execute(
-                "DELETE FROM findings WHERE id = ? AND job_id = ?", (fid, job_id),
-            )
-        await db.commit()
-    detail = [{"id": k, "reason": v} for k, v in drop.items()]
-    await _audit_log(
-        db, job_id, "persisted_llm_noise_removed",
-        f"count={len(drop)} — 已落库 llm 行的同源噪声清理（详见 detail）; "
-        f"detail={json.dumps(detail[:40], ensure_ascii=False)}",
-    )
-    logger.info(f"[{job_id}] DB: 清理 %d 条已落库 llm 噪声", len(drop))
-    return {"deleted": len(drop)}
-
-
-async def _collapse_persisted_document_facts(db, job_id: str) -> dict:
-    """把**已落库**的页级 LLM「文档级事实」收敛为一条（TODO 0-64）。
-
-    为什么必须单独一层：`reduce_document_level_facts` 只跑在 Stage 3 的**内存**
-    findings 上，而 `llm_page` 在 Stage 2 每页完成时就已落库、**不在那个列表里**
-    ⇒ 页级 LLM 在 p5 与 p10 各报一条「批生产记录缺少生产日期信息」，两条谁也
-    收不到（实测 `4cffb358`，10 页，复核页上就是两张一模一样的卡片）。
-
-    判据在 `core.finding_noise.plan_document_level_collapse`（纯函数，复用 CR-10
-    的 `document_fact_kind` 分类器 —— 不新造词表，两套词表必然漂移）。这里只
-    执行计划：改保留行 → 删多余行 → 落审计。
-    """
-    from core.finding_noise import plan_document_level_collapse
-    from core.pipeline import db_lock
-
-    cursor = await db.execute(
-        "SELECT id, page, type, severity, description, source, status, "
-        "guard_reason FROM findings WHERE job_id = ? "
-        "AND source IN ('llm_page', 'llm_cross') "
-        "AND type IN ('completeness', 'suspicious_date')",
-        (job_id,),
-    )
-    plan = plan_document_level_collapse([dict(r) for r in await cursor.fetchall()])
-    if not plan["update"]:
-        return plan
-    async with db_lock:
-        for fid, cols in plan["update"].items():
-            await db.execute(
-                "UPDATE findings SET description = ?, severity = ?, ocr_text = ?, "
-                "guard_reason = ? WHERE id = ? AND job_id = ?",
-                (cols["description"], cols["severity"], cols["ocr_text"],
-                 cols["guard_reason"], fid, job_id),
-            )
-        if plan["delete_ids"]:
-            marks = ",".join("?" * len(plan["delete_ids"]))
-            # 计划与执行之间可能插入复核动作（人工刚好确认了那条）⇒ SQL 再挡一次：
-            # 只删 pending。判据在计划里，这是**兜底围栏**，不是第二套判据。
-            await db.execute(
-                f"DELETE FROM findings WHERE job_id = ? AND status = 'pending' "
-                f"AND id IN ({marks})",
-                (job_id, *plan["delete_ids"]),
-            )
-        await db.commit()
-    await _audit_log(
-        db, job_id, "findings_doc_level_collapsed",
-        f"merged={len(plan['delete_ids'])} "
-        f"groups={json.dumps(plan['groups'], ensure_ascii=False)} — 文档级事实"
-        f"（模板级）原逐页重复，已收敛为 1 条并标注页清单",
-    )
-    logger.info(
-        f"[{job_id}] doc-level facts collapsed: "
-        f"{sum(g['count'] for g in plan['groups'].values())} rows → "
-        f"{len(plan['groups'])} row(s)"
-    )
-    return plan
 
 
 async def _run_stage3_cross_analysis(
@@ -713,6 +409,7 @@ async def _run_stage3_cross_analysis(
             f.get("gmp_basis"), _refs_json(f),
             confidence_for(f, f["page"] in flagged_pages),
             ftype_raw, f.get("guard_reason"),
+            f.get("evidence_strength"),
         ))
         inserted += 1
     if batch_rows:
@@ -722,8 +419,8 @@ async def _run_stage3_cross_analysis(
         async with db_lock:
             await db.executemany(
                 "INSERT OR IGNORE INTO findings "
-                "(job_id, page, type, severity, description, ocr_text, operator, source, user_rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))",
+                "(job_id, page, type, severity, description, ocr_text, operator, source, user_rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason, evidence_strength, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))",
                 batch_rows,
             )
             await db.commit()

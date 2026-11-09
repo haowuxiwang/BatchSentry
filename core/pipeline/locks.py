@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal, TypedDict
+
+
+class _LockEntry(TypedDict):
+    """per-job 锁登记项：lock + refs（refs 计数进入 run_pipeline 的协程数）。"""
+    lock: asyncio.Lock
+    refs: int
+
 
 # Phase 7: per-job async lock — prevents cancel+retry race where two
 # pipeline coroutines could run simultaneously on the same job_id.
 # Keyed by job_id; entries are removed when pipeline exits.
-_pipeline_locks: dict[str, asyncio.Lock] = {}
+_pipeline_locks: dict[str, _LockEntry] = {}
 
 # 活跃 pipeline task 注册表 — 用于优雅关闭时取消所有运行中的任务。
 #
@@ -111,7 +119,7 @@ class ChildTasks:
     def __enter__(self) -> "ChildTasks":
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> bool:
+    def __exit__(self, exc_type, exc, tb) -> Literal[False]:
         # 不管正常退出还是异常/取消，都不允许子任务游离在作用域之外。
         # 同步上下文中不能 await，故只发取消信号；真正的收尾由
         # `drain(cancel=True)` 或父 task 的 finally 完成。

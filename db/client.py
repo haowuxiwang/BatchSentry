@@ -4,6 +4,7 @@ import asyncio
 import logging
 from pathlib import Path
 from config import config
+from db.audit import audit_row_hash
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ def _get_init_lock() -> asyncio.Lock:
     return _db_init_lock
 
 # Current schema migration level, persisted via PRAGMA user_version.
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 18
 
 
 async def get_db() -> aiosqlite.Connection:
@@ -130,6 +131,15 @@ async def migrate(db: aiosqlite.Connection):
 
     if current_version < 15:
         await _migrate_v15(db)
+
+    if current_version < 16:
+        await _migrate_v16(db)
+
+    if current_version < 17:
+        await _migrate_v17(db)
+
+    if current_version < 18:
+        await _migrate_v18(db)
 
     # PRAGMA user_version cannot be parameterized; SCHEMA_VERSION is an int
     # constant defined in this module, so f-string is safe.
@@ -491,6 +501,125 @@ async def _migrate_v15(db: aiosqlite.Connection):
         except Exception as e:
             logger.warning(f"Migration skip {table}.guard_reason: {e}")
     await db.commit()
+
+async def _migrate_v16(db: aiosqlite.Connection):
+    """v16: ``jobs.deleted_at`` —— 删除改为**软删除**（0-18，GMP 审计留存）。
+
+    为什么需要：旧实现删 job 时把 ``audit_log`` / ``llm_call_audit`` 一并
+    ``DELETE``（被删记录**自己的**轨迹也被销毁），违反 21 CFR Part 11
+    11.10(e)「不得掩盖此前记录的信息 + 审计追踪至少与被审计记录同寿命」。
+    改为：``jobs`` 行保留并打 ``deleted_at``，审计两表永不随删除销毁；
+    ``page_cache`` / ``findings`` 仍物理删除（分析产物不再需要，数据最小化）。
+
+    旧库升级：列不存在才 ``ALTER``；构造性/极旧库可能连 ``jobs`` 表都没有
+    （单测只建 findings 表），先探表再动，避免把"表不存在"混成迁移失败。
+    """
+    try:
+        cur = await db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'")
+        if await cur.fetchone() is None:
+            return
+        cur = await db.execute("PRAGMA table_info(jobs)")
+        cols = {row["name"] for row in await cur.fetchall()}
+        if "deleted_at" not in cols:
+            await db.execute("ALTER TABLE jobs ADD COLUMN deleted_at TIMESTAMP")
+            logger.info("Migration: added jobs.deleted_at")
+    except Exception as e:
+        logger.warning(f"Migration skip jobs.deleted_at: {e}")
+    await db.commit()
+
+async def _migrate_v17(db: aiosqlite.Connection):
+    """v17: ``audit_log`` 防篡改哈希链（0-88）。
+
+    为什么需要：审计行此前**没有任何完整性校验** —— 直接 `UPDATE audit_log
+    SET detail = ...` 或删掉一行，端点与报告都不会察觉。21 CFR Part 11
+    11.10(e) 要求审计追踪「不得掩盖此前记录的信息」，而"能改而不被发现"
+    与"可掩盖"等价。这里给每行加 ``prev_hash`` / ``row_hash``，把整张表变成
+    一条链；``GET /api/audit/verify`` 按 id ASC 复算，任何改写/插入/断链都
+    定位到第一处异常行。
+
+    实现取舍：
+    - 只用 ``ALTER TABLE ADD COLUMN``（SQLite 不支持带默认值的 ALTER 约束），
+      列声明同时写进 ``schema.sql``（新库直接带列，迁移只服务旧库）。
+    - 历史行**只补缺失的 row_hash**（按 id ASC 串起来），**不**重算已有哈希：
+      重算会覆盖篡改证据，是"自动修复"的反面教材。
+    - 幂等：列已存在且全部行已回填时，本函数只做两次 SELECT。
+    - 缺表/构造性库安全跳过（单测会只建 findings 表）。
+    """
+    try:
+        cur = await db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='audit_log'")
+        if await cur.fetchone() is None:
+            return
+        cur = await db.execute("PRAGMA table_info(audit_log)")
+        cols = {row["name"] for row in await cur.fetchall()}
+        for col in ("prev_hash", "row_hash"):
+            if col not in cols:
+                await db.execute(f"ALTER TABLE audit_log ADD COLUMN {col} TEXT")
+                logger.info(f"Migration: added audit_log.{col}")
+
+        cur = await db.execute(
+            "SELECT id, job_id, finding_id, action, detail, created_at, "
+            "prev_hash, row_hash FROM audit_log ORDER BY id ASC")
+        rows = [dict(r) for r in await cur.fetchall()]
+        prev = ""
+        backfilled = 0
+        for r in rows:
+            if r.get("row_hash"):
+                prev = r["row_hash"]
+                continue
+            old_prev = prev
+            row_hash = audit_row_hash(
+                prev_hash=old_prev,
+                job_id=r.get("job_id"),
+                finding_id=r.get("finding_id"),
+                action=r.get("action"),
+                detail=r.get("detail"),
+                created_at=r.get("created_at"),
+            )
+            await db.execute(
+                "UPDATE audit_log SET prev_hash = ?, row_hash = ? WHERE id = ?",
+                (old_prev, row_hash, r.get("id")),
+            )
+            prev = row_hash
+            backfilled += 1
+        if backfilled:
+            logger.info(
+                f"Migration: backfilled audit chain for {backfilled} historical rows")
+    except Exception as e:
+        logger.warning(f"Migration skip audit_log hash chain: {e}")
+    await db.commit()
+
+
+async def _migrate_v18(db: aiosqlite.Connection):
+    """v18: ``findings.evidence_strength``（B12-2「未识别到 ≠ 缺失」）。
+
+    **为什么需要**：规则把"OCR 没读到签名/勾选"与"记录上确实空白"写成同一张
+    卡片，复核员无法区分"该去改记录"还是"该对照原页核对"。分流不能靠描述
+    关键词（同一句话改个标点就换通道），必须是结构化字段。
+
+    取值约定（写入端唯一来源 `core.rules.rule_doc`）：
+
+    - ``absent``    = 有同角色具名签署作证的**确认空白**（仍进主清单）；
+    - ``unreadable``= 证据不足/未识别到（OCR 漏识别、手绘勾选无法判读）
+      ⇒ 进「需人工核对」集合，**不删除**（D-B12-a）；
+    - ``NULL``      = 未打标（LLM 产出/历史行），按主清单处理（保守）。
+
+    SQLite 不支持带默认值的 ALTER 约束 → 只加 NULL 列；新库由 ``schema.sql``
+    直接带列。幂等：列已存在时只做一次 PRAGMA。
+    """
+    try:
+        cur = await db.execute("PRAGMA table_info(findings)")
+        cols = {row["name"] for row in await cur.fetchall()}
+        if not cols:
+            return  # 构造性库（未建 findings）安全跳过
+        if "evidence_strength" not in cols:
+            await db.execute("ALTER TABLE findings ADD COLUMN evidence_strength TEXT")
+            logger.info("Migration: added findings.evidence_strength")
+        await db.commit()
+    except Exception as e:
+        logger.warning(f"Migration skip findings.evidence_strength: {e}")
+
 
 async def close_db():
     global _db, _db_init_lock

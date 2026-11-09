@@ -299,3 +299,63 @@ console.log(JSON.stringify({ t: A.detailZh("some_future_action", "a=1 b=2"),
         """边界：<1s 说「<1 秒」、负数/null 说「—」，不能出现 `NaN` / `-1 秒`。"""
         assert self._run()["fmt"] == ["<1 秒", "57 秒", "12 分 55 秒", "1 小时 10 分",
                                       "—", "—"]
+
+
+# ===========================================================================
+# TODO 0-86①：Token 用量摘要（成本可见性）
+# ===========================================================================
+#
+# 摘要条的唯一职责是让复核员**先看到总量**。三条会"看着正常但读错"的形态：
+#   ① 只对当前页（entries）求和 ⇒ 低估成本；
+#   ② `null` 被 `Number(null)` 变成 0 ⇒ 把"没记录"说成"没花钱"；
+#   ③ 失败调用被排除 ⇒ 少算次数。
+class TestLlmUsageSummary:
+    @staticmethod
+    def _run() -> dict:
+        probe = """
+const A = globalThis.PbcAudit;
+const full = {
+  calls: 3, success: 2, failed: 1,
+  prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500,
+  by_model: [
+    { provider: "deepseek", model: "deepseek-chat", calls: 3, total_tokens: 1500 },
+    { provider: "siliconflow", model: "Qwen", calls: 2, total_tokens: 900 },
+  ],
+};
+console.log(JSON.stringify({
+  full: A.summaryLines(full),
+  nulls: A.summaryLines({ calls: 1, success: 0, failed: 1,
+                          prompt_tokens: null, completion_tokens: null,
+                          total_tokens: null, by_model: [] }),
+  none: A.summaryLines(null),
+  zero: A.summaryLines({ calls: 0, success: 0, failed: 0 }),
+  fmt: [A.fmtNum(0), A.fmtNum(1500), A.fmtNum(null), A.fmtNum(undefined),
+        A.fmtNum("12000"), A.fmtNum("abc")],
+}));
+"""
+        return run_js(["findings-map.js", "review-audit.js"], probe)
+
+    def test_summary_totals_and_by_model(self):
+        got = self._run()["full"]
+        assert got[0] == "共 3 次调用（成功 2 / 失败 1）", got
+        assert got[1] == "Token：输入 1,200 ／ 输出 300 ／ 合计 1,500", got
+        assert got[2] == "deepseek / deepseek-chat：3 次 · 1,500 tokens", got
+        assert got[3] == "siliconflow / Qwen：2 次 · 900 tokens", got
+
+    def test_null_tokens_render_dash_not_zero(self):
+        """没有用量记录时是「—」，不是「0」—— 后者会被读成"没花钱"。"""
+        got = self._run()["nulls"]
+        assert len(got) == 2
+        line = got[1]
+        assert line.count("—") == 3, line
+        assert "0" not in line, line
+
+    def test_no_summary_when_no_calls(self):
+        out = self._run()
+        assert out["none"] == [] and out["zero"] == [], (
+            "无调用时不显示摘要条：空表已有解释，再挂「共 0 次」只会重复"
+        )
+
+    def test_fmt_num_edges(self):
+        assert self._run()["fmt"] == ["0", "1,500", "—", "—", "12,000", "—"]
+

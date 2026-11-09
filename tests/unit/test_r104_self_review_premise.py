@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.pipeline.stage3 import (
+from core.pipeline.stage3_dedup import (
     _is_unfounded_self_review,
     _unreadable_signature_pages,
 )

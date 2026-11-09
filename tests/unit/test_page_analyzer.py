@@ -10,13 +10,10 @@ import re
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
 
-from core.page_analyzer import (
-    analyze_page,
-    CURRENT_PROMPT_VERSION,
-    PROMPTS,
-    _clean_html,
-    _grounding_check,
-)
+from core.page_analyzer import analyze_page
+from core.page_prompts import CURRENT_PROMPT_VERSION, PROMPTS
+from core.html_budget import _clean_html
+from core.grounding import _grounding_check
 from config import config as _app_config
 from llm.client import DETERMINISTIC_TEMPERATURE
 
@@ -373,7 +370,7 @@ class TestHtmlCleaning:
 
     def test_truncation_keeps_all_tables_trims_text(self):
         """P1-5 表格优先：两小表 + 巨大正文 → 表格全保留，正文按预算裁剪。"""
-        from core.page_analyzer import _clean_html, _MAX_HTML_CHARS
+        from core.html_budget import _clean_html, _MAX_HTML_CHARS
         table1 = "<table><tr><td>批号</td><td>112701</td></tr></table>"
         table2 = "<table><tr><td>含量</td><td>99.2%</td></tr></table>"
         huge_text = "<p>工序说明</p>" * 3000  # ~36K 字符，远超预算
@@ -386,7 +383,7 @@ class TestHtmlCleaning:
 
     def test_truncation_single_huge_table_falls_back_to_plain_alignment(self):
         """P1-5 单表超预算：回退 P2-5 表内安全截断（保留前半数据 + 不切标签）。"""
-        from core.page_analyzer import _clean_html, _MAX_HTML_CHARS
+        from core.html_budget import _clean_html, _MAX_HTML_CHARS
         huge_table = "<table><tr><td>" + "x" * (_MAX_HTML_CHARS + 500) + "</td></tr></table>"
         out, _ = _clean_html(huge_table)
         assert len(out) <= _MAX_HTML_CHARS + 80  # 标记少量溢出容忍
@@ -395,7 +392,7 @@ class TestHtmlCleaning:
 
     def test_truncation_skips_later_table_when_budget_exhausted(self):
         """P1-5 多表超预算：按序保留放得下的表，超预算的表整表跳过 + 标记。"""
-        from core.page_analyzer import _clean_html, _MAX_HTML_CHARS
+        from core.html_budget import _clean_html, _MAX_HTML_CHARS
         row = "<tr><td>行数据</td></tr>"
         t1 = "<table>" + row * 200 + "</table>"  # ~4K
         t2 = "<table>" + row * 200 + "</table>"  # ~4K（t1+t2 ≈ 8K < 预算）
@@ -410,7 +407,7 @@ class TestHtmlCleaning:
     def test_truncation_matches_table_with_attributes(self):
         r"""B3 修复（对抗性审查）：带属性表格（<table border=...>）不再落入
         非对齐截断 — 正则放宽为 <table[\s>]，带属性表也按表格优先策略处理。"""
-        from core.page_analyzer import _clean_html
+        from core.html_budget import _clean_html
         html = '<table border="1" cellspacing="0"><tr><td>关键数据</td></tr></table>'
         out, _ = _clean_html(html)
         assert "关键数据" in out  # 表格内容完整保留
@@ -419,7 +416,7 @@ class TestHtmlCleaning:
     def test_truncation_plain_closes_open_table(self):
         """B3 修复：单表超预算走表内对齐截断时，补齐 </table> 闭合标签 —
         LLM 收到结构合法 HTML（此前截断点是未闭合的 <table> 开头）。"""
-        from core.page_analyzer import _truncate_plain, _MAX_HTML_CHARS
+        from core.html_budget import _truncate_plain, _MAX_HTML_CHARS
         huge = "<table><tr><td>" + "x" * (_MAX_HTML_CHARS + 300) + "</td></tr></table>"
         out = _truncate_plain(huge, len(huge))
         assert "</table>\n[HTML 已截断" in out  # 闭合标签在截断标记前补齐
@@ -432,7 +429,7 @@ class TestHtmlCleaning:
         子串也算进去，导致完整闭合的表被误判为未闭合、多补闭合标签。
         断言闭合计数守恒。
         """
-        from core.page_analyzer import _truncate_plain
+        from core.html_budget import _truncate_plain
         t1 = "<table><tr><td>" + "a" * 2000 + "</td></tr></table>"
         t2 = "<table><tr><td>" + "b" * 2000 + "</td></tr></table>"
         body = "<p>正文</p>" * 5000  # 远超预算 → 表在截断点前均完整闭合
@@ -444,7 +441,7 @@ class TestHtmlCleaning:
     def test_truncation_returns_truncated_flag(self):
         """Todo 11: _clean_html 返回 (cleaned, truncated) — 超上限截断时
         truncated=True，正常时 False。"""
-        from core.page_analyzer import _clean_html, _MAX_HTML_CHARS
+        from core.html_budget import _clean_html, _MAX_HTML_CHARS
         small = "<table><tr><td>X</td></tr></table>"
         out, truncated = _clean_html(small)
         assert truncated is False
@@ -456,7 +453,7 @@ class TestHtmlCleaning:
     @pytest.mark.asyncio
     async def test_truncation_surfaces_ocr_truncated_marker(self):
         """Todo 11: analyze_page 截断时返回 _ocr_truncated 标记（review 横幅）。"""
-        from core.page_analyzer import _MAX_HTML_CHARS
+        from core.html_budget import _MAX_HTML_CHARS
         huge = "<table><tr><td>" + "x" * (_MAX_HTML_CHARS + 500) + "</td></tr></table>"
         mock_client = _make_mock_client(_ok_payload())
         with patch("core.page_analyzer.get_llm_client", return_value=mock_client):

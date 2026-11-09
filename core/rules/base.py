@@ -11,6 +11,7 @@ from core.hw_signal import (
     _UNRECOGNIZED_MARKER as _UNRECOGNIZED_MARKER,
     _has_unrecognized_marker as _has_unrecognized_marker,
 )
+from core.record_type import classify_record_type
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,11 @@ def _normalize_pages(page_structures: list[dict]) -> list[dict]:
             "page": ps.get("page"),
             "data": data,
             "page_info": data.get("page_info", {}) or {},
+            # P0：文书类型分流（生产/清洗指令/清洗记录/清场/放行/目录）。
+            # 依据只看页眉标题（印刷体），无法判定一律回落 production。
+            "record_type": classify_record_type(
+                data.get("page_info", {}) or {}, ps.get("raw_html") or ""
+            ),
             "steps": steps,
             "findings": _only_dicts(data.get("findings", []) or []),
             "event_year_groups": _sanitize_year_groups(data.get("event_year_groups")),
@@ -198,6 +204,21 @@ def _normalize_pages(page_structures: list[dict]) -> list[dict]:
             "raw_html": ps.get("raw_html") or "",
         })
     return out
+
+
+def group_by_record_type(pages: list[dict]) -> list[list[dict]]:
+    """按 ``record_type`` 分组（保持原页序）。
+
+    用于"只能在同类文书内比较"的规则：批号（R7）、跨页时序（R1b）、
+    工序编号（R10）。判定理由见 ``core.record_type`` 模块 docstring。
+    缺字段的旧数据回落 ``production`` ⇒ 单组、行为与改造前一致。
+    """
+    groups: dict[str, list[dict]] = {}
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        groups.setdefault(page.get("record_type") or "production", []).append(page)
+    return list(groups.values())
 
 
 def _collect_per_page_findings(pages: list[dict]) -> list[dict]:

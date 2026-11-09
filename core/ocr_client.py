@@ -10,7 +10,7 @@ import re
 import time
 from pathlib import Path
 
-import requests
+import requests  # type: ignore[import-untyped]
 
 from config import config
 from core.security import redact_urls

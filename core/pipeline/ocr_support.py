@@ -6,6 +6,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Callable
 
 from config import config
 from core.pipeline.state import _audit_log
@@ -258,7 +259,7 @@ def _get_ocr_backend():
     return paddle_run
 
 
-def _get_ocr_chain() -> list[tuple[callable, str]]:
+def _get_ocr_chain() -> list[tuple[Callable[..., Any], str]]:
     # Runtime resolution — tests patch core.pipeline._get_ocr_backend.
     from core.pipeline import _get_ocr_backend as _run_get_ocr_backend
 

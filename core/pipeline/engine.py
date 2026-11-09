@@ -281,12 +281,14 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
             if (done, total) == last_progress:
                 return
             last_progress = (done, total)
+            # 先建协程再调度：调度失败时协程对象已存在，必须 close()，
+            # 否则 GC 时报 "coroutine was never awaited"（对抗审查实测告警）。
+            coro = _run_update_ocr_progress(job_id, done, total)
             try:
-                fut = asyncio.run_coroutine_threadsafe(
-                    _run_update_ocr_progress(job_id, done, total), loop
-                )
+                fut = asyncio.run_coroutine_threadsafe(coro, loop)
                 progress_futures.append(fut)
             except Exception as e:
+                coro.close()
                 logger.warning(f"[{job_id}] OCR progress callback failed: {e}")
 
         # OCR 分片（MinerU, OCR_SLICES>1）：流式输出 — 一片 OCR 完成即

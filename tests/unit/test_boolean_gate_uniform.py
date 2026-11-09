@@ -34,10 +34,10 @@ from __future__ import annotations
 
 import pytest
 
-from core.rules.llm_finding_guard import (
+from core.rules.llm_finding_guard import review_llm_findings
+from core.rules.llm_guard_values import (
     _check_spec_value_shape,
     _declared_boolean_literal,
-    review_llm_findings,
 )
 
 # 三条**真实**文案（逐字取自 job 6f80145a-47f 的 findings 表）

@@ -340,9 +340,12 @@ def test_extra_resources_embed_pyinstaller_output():
 
 
 def test_electron_main_is_packaged():
-    assert _pkg()["build"]["files"] == ["electron/main.js"], (
-        "build.files 应只打包 electron/main.js（js 依赖被一并内联）；"
-        "多打或少打都会改变产物内容。"
+    assert _pkg()["build"]["files"] == [
+        "electron/main.js", "electron/splash.js", "electron/windows.js",
+    ], (
+        "build.files 必须恰好包含 electron/ 下三个被 require 的模块"
+        "（main 是入口，splash/windows 是视图层）；多打或少打都会改变产物内容，"
+        "少打会让打包后的 require(\"./splash\") 直接失败。"
     )
 
 
@@ -620,8 +623,12 @@ def _icon_wiring_problems(pkg: dict, repo: Path, *, is_ignored=None) -> list[str
     return problems
 
 
-def _main_js_icon_path(src: str, repo: Path):
-    """从 `electron/main.js` 解析运行时图标路径（`iconPath = path.join(__dirname, ...)`）。"""
+def _window_module_icon_path(src: str, repo: Path):
+    """从 `electron/windows.js` 解析运行时图标路径（`iconPath = path.join(__dirname, ...)`）。
+
+    拆分后 `createWindow` 搬进了 `windows.js`，图标接线也随之移动 —— 只读
+    `main.js` 会取不到路径而让护栏空转（见 TODO 0-86）。
+    """
     m = re.search(r"iconPath\s*=\s*path\.join\(\s*__dirname\s*,([^;]*)\)", src)
     if not m:
         return None
@@ -672,10 +679,10 @@ class TestPackagingIconIsWired:
         if path is None:
             pytest.skip("build.win.icon 未声明（见 docs/TODO.md 0-39）")
 
-        src = (_ROOT / "electron" / "main.js").read_text(encoding="utf-8")
-        runtime = _main_js_icon_path(src, _ROOT)
+        src = (_ROOT / "electron" / "windows.js").read_text(encoding="utf-8")
+        runtime = _window_module_icon_path(src, _ROOT)
         assert runtime is not None, (
-            "electron/main.js 里找不到 `iconPath = path.join(__dirname, ...)` —— "
+            "electron/windows.js 里找不到 `iconPath = path.join(__dirname, ...)` —— "
             "运行时图标接线被摘掉了？"
         )
         assert runtime == path, (
@@ -742,9 +749,9 @@ class TestPackagingIconIsWired:
         path, why = _packaging_icon(pkg, tmp_path)
         assert path == (tmp_path / "electron" / "build" / "icon.ico").resolve(), (path, why)
 
-    def test_main_js_icon_path_is_parsed_from_the_real_source(self):
-        """解析器对**真实** `main.js` 必须能取到路径（防解析式失效后静默变空）。"""
-        src = (_ROOT / "electron" / "main.js").read_text(encoding="utf-8")
-        got = _main_js_icon_path(src, _ROOT)
-        assert got is not None, "解析器在真实 main.js 上取不到 iconPath —— 解析式已过时"
+    def test_window_module_icon_path_is_parsed_from_the_real_source(self):
+        """解析器对**真实** `windows.js` 必须能取到路径（防解析式失效后静默变空）。"""
+        src = (_ROOT / "electron" / "windows.js").read_text(encoding="utf-8")
+        got = _window_module_icon_path(src, _ROOT)
+        assert got is not None, "解析器在真实 windows.js 上取不到 iconPath —— 解析式已过时"
         assert got.name == "icon.ico", got

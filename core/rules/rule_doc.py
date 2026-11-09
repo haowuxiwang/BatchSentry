@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import re
 
+from core.blank_value import is_struck
 from core.rules.parsing import (
     _interval_after,
     _normalize_batch_no,
@@ -13,6 +15,8 @@ from core.rules.parsing import (
     page_anchor_date,
 )
 from core.signature_pairing import pairing_findings as _pairing_findings
+from core.rules.base import group_by_record_type
+from core.table_headers import field_presence
 
 # 投票阈值：结构归一后的基准簇须覆盖的有批号页比例。低于此值视为"不决定性"
 # → 不做任何吸收（连 Tier 1 结构归一也不落地），按原样全报
@@ -26,6 +30,12 @@ logger = logging.getLogger(__name__)
 # compliance gap (signature missing). Cover/toc pages legitimately lack
 # signatures, so we only flag steps that have time data.
 # ---------------------------------------------------------------------------
+
+
+#: R-M2 跨页列一致性：一页至少要有这么多条测量行才参与列集合比对。
+#: 大表跨页时**续页**通常只有一两行数据且不重印表头 ⇒ 列集合天然不全，
+#: 参与比对必然产出假"缺列"（实测 `0c5cfb00` p9）。
+_MIN_MATRIX_ROWS = 3
 
 
 #: 签名角色 → 三个"签名槽"的角色名集合（R95 提取为模块级单一来源）。
@@ -78,9 +88,24 @@ def _has_signed(sigs: list, roles: tuple[str, ...]) -> bool:
         role = str(s.get("role") or "").strip().lower()
         if role not in roles:
             continue
+        if is_struck(s):
+            # B12-4：该槽位在原页被划线/N/A ⇒ 本栏不适用，"没签"不是缺陷。
+            return True
         if str(s.get("name") or "").strip():
             return True
     return False
+
+
+def _iter_checked_steps(page: dict):
+    """产出该页**需要检查**的步骤：原页划线作废的整步跳过（B12-4）。
+
+    `struck` 由抽取层（prompt v7）输出。缺失/非真 ⇒ 照常检查（fail-open：
+    判不了就查，宁可多报不可漏报）。
+    """
+    for step in page.get("steps") or []:
+        if is_struck(step):
+            continue
+        yield step
 
 
 def _blank_slots(sigs: list, roles: tuple[str, ...]) -> int:
@@ -95,8 +120,8 @@ def _blank_slots(sigs: list, roles: tuple[str, ...]) -> int:
     """
     n = 0
     for s in sigs or []:
-        if not isinstance(s, dict):
-            continue
+        if not isinstance(s, dict) or is_struck(s):
+            continue  # B12-4：划掉的槽位是作废项，不是"这里该签却没签"
         if str(s.get("role") or "").strip().lower() not in roles:
             continue
         if not str(s.get("name") or "").strip():
@@ -130,6 +155,9 @@ def _blank_slot_findings(pno, step_no, sigs, seen) -> list[dict]:
                 "ocr_text": f"step_no={step_no} reviewer_blank={n_blank}",
                 "operator": "",
                 "source": "rule",
+                # B12-2：同角色另有具名签署作证 ⇒ 这是**确认空白**，
+                # 不是 OCR 漏识别，仍留在主问题清单。
+                "evidence_strength": "absent",
             })
     if _has_signed(sigs, _OPERATOR_ROLES_DOC):
         n_blank = _blank_slots(sigs, _OPERATOR_ROLES_DOC)
@@ -147,6 +175,8 @@ def _blank_slot_findings(pno, step_no, sigs, seen) -> list[dict]:
                 "ocr_text": f"step_no={step_no} operator_blank={n_blank}",
                 "operator": "",
                 "source": "rule",
+                # B12-2：确认空白（同角色另有具名签署作证）⇒ 主清单
+                "evidence_strength": "absent",
             })
     return out
 
@@ -165,6 +195,12 @@ def _check_completeness(pages: list[dict]) -> list[dict]:
         # 只在调用方把 OCR 原文带下来时生效（`stage3` 已带，见 `_normalize_pages`）；
         # 不带 ⇒ 整段跳过，既有判据行为不变。
         raw = page.get("raw_html") or ""
+        # B12-1：字段存在性由表头/表单标签决定（三态，见 core/table_headers）。
+        # `False` = 页面上读得到表格、但根本没有这一栏 ⇒ 不报"未识别到"；
+        # `True` = 栏存在 ⇒ 照旧；`None` = 页面上没有可读表格 ⇒ 维持旧行为。
+        # **只门控"整类缺失"的三条；`_blank_slot_findings` 的空槽位不动**
+        #（后者有"同角色另有具名签署"作证，本来就只在栏存在时才出现）。
+        presence = field_presence(raw)
         if raw:
             for f in _pairing_findings(pno, raw):
                 key = (pno, "pairing", f["ocr_text"])
@@ -172,7 +208,7 @@ def _check_completeness(pages: list[dict]) -> list[dict]:
                     continue
                 seen.add(key)
                 findings.append(f)
-        for step in page["steps"]:
+        for step in _iter_checked_steps(page):
             has_time = bool(step.get("start_time") or step.get("end_time"))
             has_operation = bool(step.get("operation"))
             sigs = step.get("signatures", []) or []
@@ -184,7 +220,7 @@ def _check_completeness(pages: list[dict]) -> list[dict]:
                 # Steps with operation but no time — flag as GMP gap
                 # (missing date means execution time cannot be traced)
                 key = (pno, str(step_no), "no_time")
-                if key not in seen:
+                if presence["time"] is not False and key not in seen:
                     seen.add(key)
                     findings.append({
                         "page": pno,
@@ -218,7 +254,7 @@ def _check_completeness(pages: list[dict]) -> list[dict]:
             has_reviewer = (bool(str(step.get("reviewer") or "").strip())
                             or _has_signed(sigs, _REVIEWER_ROLES_DOC))
             has_qa = _has_signed(sigs, _QA_ROLES_DOC)
-            if not has_operator:
+            if not has_operator and presence["operator"] is not False:
                 key = (pno, str(step_no), "operator")
                 if key not in seen:
                     seen.add(key)
@@ -234,8 +270,11 @@ def _check_completeness(pages: list[dict]) -> list[dict]:
                         "ocr_text": f"step_no={step_no} operator=空",
                         "operator": "",
                         "source": "rule",
+                        # B12-2：这是"没识别到"，不是"记录没签" —— 分流到
+                        # 需人工核对集合（不删除），不进主问题清单。
+                        "evidence_strength": "unreadable",
                     })
-            if not has_reviewer:
+            if not has_reviewer and presence["reviewer"] is not False:
                 key = (pno, str(step_no), "reviewer")
                 if key not in seen:
                     seen.add(key)
@@ -251,8 +290,10 @@ def _check_completeness(pages: list[dict]) -> list[dict]:
                         "ocr_text": f"step_no={step_no} reviewer=空",
                         "operator": "",
                         "source": "rule",
+                        # B12-2：OCR 漏识别 ⇒ 需人工核对（不删除）
+                        "evidence_strength": "unreadable",
                     })
-            if not has_qa:
+            if not has_qa and presence["qa"] is not False:
                 # QA signature required for GMP compliance on executed steps
                 key = (pno, str(step_no), "qa")
                 if key not in seen:
@@ -269,6 +310,8 @@ def _check_completeness(pages: list[dict]) -> list[dict]:
                         "ocr_text": f"step_no={step_no} qa=空",
                         "operator": "",
                         "source": "rule",
+                        # B12-2：OCR 漏识别 ⇒ 需人工核对（不删除）
+                        "evidence_strength": "unreadable",
                     })
             # R95/A8：抽取器**显式产出**的空槽位（同一 step 里既有人签了
             # 又有空槽时，上面三个布尔量都看不见它）。实测 p8：第二张环境
@@ -288,7 +331,7 @@ def _check_handwritten_notes(pages: list[dict]) -> list[dict]:
     seen: set[tuple] = set()  # dedup by (page, step_no, first note)
     for page in pages:
         pno = page["page"]
-        for step in page["steps"]:
+        for step in _iter_checked_steps(page):
             notes = [str(n).strip() for n in (step.get("handwritten") or []) if str(n).strip()]
             if not notes:
                 continue
@@ -321,6 +364,18 @@ def _check_handwritten_notes(pages: list[dict]) -> list[dict]:
 
 
 def _check_batch_consistency(pages: list[dict]) -> list[dict]:
+    """P0：批号一致性**只在同类文书内**比较。
+
+    清洗段批号（实测 `112701`）与生产段（`1127011N250101`）合法地不同；
+    跨段比较会把真实记录稳定判成"混批"。分组见 `base.group_by_record_type`。
+    """
+    findings: list[dict] = []
+    for group in group_by_record_type(pages):
+        findings.extend(_check_batch_consistency_in_group(group))
+    return findings
+
+
+def _check_batch_consistency_in_group(pages: list[dict]) -> list[dict]:
     """Check that all pages with a batch_no use the same value.
     Pages without batch_no (cover, toc, appendix) are skipped.
 
@@ -343,7 +398,7 @@ def _check_batch_consistency(pages: list[dict]) -> list[dict]:
     `_BATCH_VOTE_MIN_SHARE` of the pages carrying a batch no, *nothing* is
     absorbed and every core is reported as-is (fail-open — 宁可多报，不可把
     真实混批吃掉). The absorbed aliases are disclosed in the description."""
-    findings = []
+    findings: list[dict] = []
     # normalized core (before "-suffix") -> {raw batch_no: [page numbers]}
     cores: dict[str, dict[str, list[int]]] = {}
     for page in pages:
@@ -497,7 +552,7 @@ def _check_check_consistency(pages: list[dict]) -> list[dict]:
     findings = []
     for page in pages:
         pno = page["page"]
-        for step in page["steps"]:
+        for step in _iter_checked_steps(page):
             for c in step.get("checks", []) or []:
                 selected = (c.get("selected") or "").strip()
                 item = (c.get("item") or "").strip()
@@ -547,6 +602,8 @@ def _check_check_consistency(pages: list[dict]) -> list[dict]:
                         "ocr_text": f"item={item[:40]} selected=无法识别",
                         "operator": "",
                         "source": "rule",
+                        # B12-2：勾选状态"无法识别"是证据不足 ⇒ 核对集
+                        "evidence_strength": "unreadable",
                     })
     return findings
 
@@ -620,7 +677,7 @@ def _check_measurement_time_sequence(pages: list[dict]) -> list[dict]:
         # CR-5：`production_date` 常为空（51 页实测 22 页空），纯时刻根本解析
         # 不了 ⇒ 该页整段序列静默失效。回落到该页签名日期众数。
         fb_date = page_anchor_date(page)
-        for step in page["steps"]:
+        for step in _iter_checked_steps(page):
             key = str(step.get("step_no", "?"))
             for m in step.get("measurements", []) or []:
                 if not isinstance(m, dict):
@@ -682,36 +739,52 @@ def _check_measurement_time_sequence(pages: list[dict]) -> list[dict]:
 
 
 def _check_measurement_column_consistency(pages: list[dict]) -> list[dict]:
-    """R-M2: 同一工序（step_no）跨页参数矩阵列集合应一致。
+    """R-M2: 同一**工序**（step_no + operation）跨页参数矩阵列集合应一致。
 
     大表跨页时每页表头重印；若某页测量行 values 键缺失（整列丢失），
     R3 的逐格判定无法发现"整列缺失"（它只看有值的格）。此规则只报
-    "缺列"（多出来的列可能是新增参数，不误报），且要求该 step 跨 ≥2 页
+    "缺列"（多出来的列可能是新增参数，不误报），且要求该组跨 ≥2 页
     且有 ≥2 行数据，避免小样本噪音。
+
+    B12-6 两处修正（两条实测误报 `0c5cfb00` p8 / p9）：
+      ① 分组键从 `step_no` 改为 `(step_no, operation)` —— p8 是
+         「预处理岗位操作」、其余页是「吸附」，同号不同工序，旧键把两张
+         不同的表并成一组，于是每页都"缺对方的列"（结构性误报）。
+      ② **续页跳过**：大表跨页时续页往往没有重印表头（只有数据行），
+         列集合天然不全。数据行 < `_MIN_MATRIX_ROWS` 的页不参与列集合
+         比对（也不被报"缺列"）—— p9 就是这种续页，用户裁定"表格被截断"。
     """
     findings: list[dict] = []
-    groups: dict[str, dict] = {}
+    groups: dict[tuple[str, str], dict] = {}
     for page in pages:
         pno = page["page"]
-        for step in page["steps"]:
-            key = str(step.get("step_no", "?"))
-            g = groups.setdefault(key, {"pages": set(), "rows": 0, "page_cols": {}})
+        for step in _iter_checked_steps(page):
+            key = (
+                str(step.get("step_no", "?")),
+                re.sub(r"\s+", "", str(step.get("operation") or "")),
+            )
+            g = groups.setdefault(
+                key, {"rows": 0, "page_cols": {}, "page_rows": {}})
             rows = step.get("measurements", []) or []
             g["rows"] += len(rows)
+            g["page_rows"][pno] = g["page_rows"].get(pno, 0) + len(rows)
             cols: set[str] = set()
             for m in rows:
                 if isinstance(m, dict) and isinstance(m.get("values"), dict):
                     cols.update(m["values"].keys())
             if cols:
-                g["pages"].add(pno)
-                g["page_cols"][pno] = cols
+                g["page_cols"][pno] = g["page_cols"].get(pno, set()) | cols
     for key, g in groups.items():
-        if len(g["pages"]) < 2 or g["rows"] < 2:
+        if len(g["page_cols"]) < 2 or g["rows"] < 2:
             continue
+        steady = [p for p in g["page_cols"]
+                  if g["page_rows"].get(p, 0) >= _MIN_MATRIX_ROWS]
+        if len(steady) < 2:
+            continue  # 全是续页/样本太少：列集合不可比，不报
         all_cols: set[str] = set()
-        for cols in g["page_cols"].values():
-            all_cols.update(cols)
-        for pno in sorted(g["page_cols"]):
+        for pno in steady:
+            all_cols.update(g["page_cols"][pno])
+        for pno in sorted(steady):
             missing = all_cols - g["page_cols"][pno]
             if not missing:
                 continue
@@ -721,8 +794,8 @@ def _check_measurement_column_consistency(pages: list[dict]) -> list[dict]:
                 "type": "completeness",
                 "severity": "info",
                 "description": (
-                    f"工序{key} 参数矩阵跨页列不一致：第{pno}页缺列 "
-                    f"{'、'.join(missing_sorted)}（其余页均有）— "
+                    f"工序{key[0]} {key[1][:24]} 参数矩阵跨页列不一致："
+                    f"第{pno}页缺列 {'、'.join(missing_sorted)}（其余页均有）— "
                     f"可能表格截断或提取丢失，请人工核对"
                 ),
                 "ocr_text": "missing: " + "、".join(missing_sorted),

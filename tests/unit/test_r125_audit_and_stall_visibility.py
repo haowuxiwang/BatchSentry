@@ -51,7 +51,9 @@ class _FailAuditInsert:
         self._inner = inner
 
     async def execute(self, sql, params=()):
-        if "INSERT INTO audit_log" in sql and "status_transition_blocked" in sql:
+        # 0-88：审计写入已收口到 db.audit.insert_audit —— action 是**绑定参数**
+        # 而不是 SQL 字面量，故改为按参数识别目标动作。
+        if "INSERT INTO audit_log" in sql and "status_transition_blocked" in str(params):
             raise sqlite3.OperationalError("audit_log is locked")
         return await self._inner.execute(sql, params)
 

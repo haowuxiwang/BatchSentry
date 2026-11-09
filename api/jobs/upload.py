@@ -14,6 +14,7 @@ from fastapi import UploadFile, File, HTTPException, Request
 
 from config import config, check_upload_page_limits, UPLOAD_LIMITS
 from db.client import get_db
+from db.audit import insert_audit
 from api.jobs import (
     _CHUNK_SIZE,
     _IMAGE_CONVERT_TIMEOUT_S,
@@ -264,8 +265,8 @@ async def create_job(
         pdf_path.unlink(missing_ok=True)
         raise HTTPException(400, "文件过小，不是有效文件")
     try:
-        with _open(pdf_path, "rb") as f:
-            header = f.read(12)
+        with _open(pdf_path, "rb") as rf:
+            header = rf.read(12)
         if is_image:
             ok = False
             if header.startswith(_WEBP_MAGIC[0]) and len(header) >= 12:
@@ -319,7 +320,11 @@ async def create_job(
         img_w = img_h = 0
         png_bytes = b""
         try:
-            with Image.open(src) as img:
+            with Image.open(src) as src_img:
+                # Image.open 返回 ImageFile（Image 子类）；后续会重赋为
+                # ImageOps.exif_transpose 的产物，显式标注避免 mypy 把变量
+                # 类型钉死在 ImageFile 上（运行时语义不变）。
+                img: Image.Image = src_img
                 # H4（对抗性审查）：像素上限在解码前用头部尺寸检查 — exif_transpose
                 # 会触发全量解码（1 亿像素图峰值 ~300MB），先检查可拒绝超大图，
                 # 避免 DoS 面；转置只交换宽高，像素总数不变，头部检查等价。
@@ -479,7 +484,7 @@ async def create_job(
         try:
             cursor = await db.execute(
                 "SELECT id, filename, status, created_at FROM jobs "
-                "WHERE md5 = ? AND status != 'archived' "
+                "WHERE md5 = ? AND status != 'archived' AND deleted_at IS NULL "
                 "ORDER BY created_at DESC LIMIT 1",
                 (content_md5,),
             )
@@ -509,9 +514,8 @@ async def create_job(
             # 大文件软告警留痕（GMP 追溯：影响复核员对耗时的预期，须可回溯）
             if page_warning:
                 audit_detail += f" [告警] {page_warning}"
-            await db.execute(
-                "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, 'pipeline_start', ?, datetime(\'now\',\'localtime\'))",
-                (job_id, audit_detail),
+            await insert_audit(
+                db, job_id, "pipeline_start", detail=audit_detail,
             )
             await db.commit()
         except HTTPException:

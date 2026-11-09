@@ -214,6 +214,22 @@ class TestLoadAllProviders:
         assert providers["deepseek"].name == "deepseek"
         assert providers["deepseek"].base_url
 
+    def test_internal_provider_is_blank_placeholder(self, monkeypatch):
+        """内置 internal 只注册名字与 openai 协议，端点/模型/密钥**留空**。
+
+        内网地址、模型名与密钥属内部信息，不得写进仓库（运行时经设置页或
+        INTERNAL_* 环境变量注入）。
+        """
+        for k in ("INTERNAL_BASE_URL", "INTERNAL_MODEL", "INTERNAL_API_KEY",
+                  "INTERNAL_PROTOCOL"):
+            monkeypatch.delenv(k, raising=False)
+        from config import _load_all_providers
+
+        p = _load_all_providers()["internal"]
+        assert p.name == "internal"
+        assert p.protocol == "openai"
+        assert p.base_url == "" and p.model == "" and p.api_key == ""
+
 
 # ─── _env_int ──────────────────────────────────────────────────
 
@@ -338,13 +354,21 @@ class TestLoadConfigProviderSelection:
         assert _c.AUTO_ACTIVATE_NOTICE is None, "没有发生任何需要提示的事"
         monkeypatch.delenv("SILICONFLOW_API_KEY", raising=False)
 
-    def test_no_key_anywhere_leaves_choice_alone(self, monkeypatch):
-        """**一个 Key 都没配** ⇒ 无处可回退，保持现状 + 不提示。"""
+    def test_no_key_anywhere_leaves_choice_alone(self, monkeypatch, tmp_path):
+        """**一个 Key 都没配** ⇒ 无处可回退，保持现状 + 不提示。
+
+        ⚠️ 隔离配置文件：本机 `config.json` 可能持久化了 provider/内部网关 Key，
+        否则这条"无 Key"断言会被本机运行时状态污染。
+        """
         import config as _c
         monkeypatch.delenv("LLM_PROVIDER", raising=False)
         monkeypatch.setenv("DEEPSEEK_API_KEY", "")
         monkeypatch.setenv("SILICONFLOW_API_KEY", "")
-        with patch("config._persist_env_to_config", side_effect=AssertionError("不应持久化")):
+        # 内部网关 Key 常驻 `.env`：不清掉就不是"一个 Key 都没配"
+        monkeypatch.setenv("INTERNAL_API_KEY", "")
+        empty_cfg = tmp_path / "config.json"
+        with patch("config._config_path", return_value=empty_cfg), \
+                patch("config._persist_env_to_config", side_effect=AssertionError("不应持久化")):
             cfg = _c.load_config()
         assert cfg["app"].llm_provider == "deepseek"
         assert _c.AUTO_ACTIVATE_NOTICE is None
@@ -455,6 +479,16 @@ class TestUpdateConfigRemainingBranches:
         from config import config, update_config
         update_config({"llm_providers_remove": "deepseek"})
         assert "deepseek" in config["providers"]
+
+    def test_remove_internal_provider_is_protected(self):
+        """内网占位 provider 同样是内建，不允许被移除。"""
+        from config import config, update_config
+        update_config({"llm_providers_remove": "internal"})
+        assert "internal" in config["providers"]
+
+    def test_display_name_for_internal(self):
+        from api.settings.provider import display_name_for
+        assert display_name_for("internal") == "内网 · 私有部署"
 
     def test_mineru_base_url_mirrors_to_environ(self, monkeypatch):
         from config import config, update_config

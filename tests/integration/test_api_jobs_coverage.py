@@ -523,7 +523,7 @@ class TestJobsModuleDirectFunctions:
         )
         await test_db.commit()
 
-        from api.review import get_page
+        from api.review_pages import get_page
         result = await get_page("direct-job", 1)
         assert result["page"] == 1
         assert result["raw_html"] == "<p>html</p>"
@@ -550,7 +550,7 @@ class TestJobsModuleDirectFunctions:
         )
         await test_db.commit()
 
-        from api.review import get_page
+        from api.review_pages import get_page
         result = await get_page("direct-job-2", 1)
         assert result["structured"]["_parse_error"] is True
         assert result["structured"]["overall_confidence"] == "low"
@@ -570,7 +570,7 @@ class TestJobsModuleDirectFunctions:
         )
         await test_db.commit()
 
-        from api.review import get_page
+        from api.review_pages import get_page
         result = await get_page("direct-job-3", 1)
         # 非法 JSON 应被 try/except 捕获，structured 为 None（前端回退空对象）
         assert result["structured"] is None
@@ -579,7 +579,7 @@ class TestJobsModuleDirectFunctions:
     async def test_get_page_nonexistent_returns_404(self, test_db):
         """page 不存在应抛 HTTPException 404。"""
         from fastapi import HTTPException
-        from api.review import get_page
+        from api.review_pages import get_page
 
         with pytest.raises(HTTPException) as exc_info:
             await get_page("no-such-job", 1)
@@ -600,7 +600,7 @@ class TestJobsModuleDirectFunctions:
         )
         await test_db.commit()
 
-        from api.review import get_page
+        from api.review_pages import get_page
         result = await get_page("direct-job-4", 1)
         assert result["structured"] is None
 

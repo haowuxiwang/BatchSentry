@@ -39,7 +39,8 @@ async def get_job_status(job_id: str, request: Request = None):
     if request is not None and not is_local_request(request):
         raise HTTPException(403, "Forbidden (non-local request)")
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     job = await cursor.fetchone()
     if not job:
         raise HTTPException(404, "Job not found")
@@ -47,19 +48,25 @@ async def get_job_status(job_id: str, request: Request = None):
     cursor = await db.execute(
         "SELECT COUNT(*) FROM page_cache WHERE job_id = ?", (job_id,)
     )
-    pages_ocr = (await cursor.fetchone())[0]
+    _pages_row = await cursor.fetchone()
+    assert _pages_row is not None, "COUNT(*) 必返回一行"
+    pages_ocr = _pages_row[0]
 
     pages_analyzed = await _count_analyzed_pages(db, job_id)
 
     cursor = await db.execute(
         "SELECT COUNT(*) FROM findings WHERE job_id = ?", (job_id,)
     )
-    total_findings = (await cursor.fetchone())[0]
+    _findings_row = await cursor.fetchone()
+    assert _findings_row is not None, "COUNT(*) 必返回一行"
+    total_findings = _findings_row[0]
 
     cursor = await db.execute(
         "SELECT COUNT(*) FROM findings WHERE job_id = ? AND status = 'pending'", (job_id,)
     )
-    review_findings = (await cursor.fetchone())[0]
+    _pending_row = await cursor.fetchone()
+    assert _pending_row is not None, "COUNT(*) 必返回一行"
+    review_findings = _pending_row[0]
 
     page_finding_counts = await _page_finding_counts(db, job_id)
 
@@ -129,7 +136,7 @@ def _stall_payload(job) -> dict | None:
         return None
 
 
-async def _get_job_progress(db, job_id: str) -> dict:
+async def _get_job_progress(db, job_id: str) -> dict | None:
     """获取 job 进度快照（SSE 推送用）。
 
     复用 get_job_status 的查询逻辑，但返回精简字段。
@@ -151,7 +158,8 @@ async def _get_job_progress(db, job_id: str) -> dict:
     cursor = await db.execute(
         "SELECT id, status, total_pages, error_message, failed_pages, "
         "finished_at, stage1_ms, stage2_ms, stage3_ms, ocr_progress, "
-        "ocr_backend_used, last_activity_at FROM jobs WHERE id = ?", (job_id,)
+        "ocr_backend_used, last_activity_at FROM jobs WHERE id = ? AND deleted_at IS NULL",
+        (job_id,)
     )
     job = await cursor.fetchone()
     if not job:
@@ -166,14 +174,18 @@ async def _get_job_progress(db, job_id: str) -> dict:
     cursor = await db.execute(
         "SELECT COUNT(*) FROM page_cache WHERE job_id = ?", (job_id,)
     )
-    pages_ocr = (await cursor.fetchone())[0]
+    _pages_row = await cursor.fetchone()
+    assert _pages_row is not None, "COUNT(*) 必返回一行"
+    pages_ocr = _pages_row[0]
 
     pages_analyzed = await _count_analyzed_pages(db, job_id)
 
     cursor = await db.execute(
         "SELECT COUNT(*) FROM findings WHERE job_id = ?", (job_id,)
     )
-    total_findings = (await cursor.fetchone())[0]
+    _findings_row = await cursor.fetchone()
+    assert _findings_row is not None, "COUNT(*) 必返回一行"
+    total_findings = _findings_row[0]
 
     page_finding_counts = await _page_finding_counts(db, job_id)
 

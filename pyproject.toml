@@ -8,3 +8,28 @@ target-version = "py311"
 # them; enforcing would flood the diff with formatting churn.
 select = ["F"]
 ignore = []
+
+[tool.mypy]
+python_version = "3.11"
+# 类型检查只覆盖上线代码（tests 大量动态 fixture / monkeypatch，不属产物）。
+files = ["api", "core", "llm", "db", "config.py", "main.py"]
+# 第三方库无 stubs 时不阻断（requests / fitz / paddleocr 等）；
+# import-untyped 与此无关，需单独关闭，否则每个无 py.typed 的库都报一条。
+ignore_missing_imports = true
+disable_error_code = ["import-untyped"]
+# FastAPI 路由签名惯用 `request: Request = None`（默认 None 仅为便于测试直接调用），
+# 与 PEP 484 的隐式 Optional 规则冲突：改成 `Request | None` 会被 FastAPI 当成
+# 响应/查询字段校验，**导入即崩**（实测 8 个测试收集期 ERROR）。框架惯用法优先，
+# 故关闭该检查；新代码请显式写 `X | None`。
+no_implicit_optional = false
+
+[[tool.mypy.overrides]]
+# `api/jobs/__init__.py` 是**有意的循环导入重导出点**：子模块顶层
+# `from api.jobs import router`，包再回取子模块属性 —— mypy 在环上无法解析
+# 属性类型（实测 has-type ×13）。改用直连 `from api.jobs.X import Y` 虽能让
+# mypy 通过，但会在顶层导入图里造环（test_import_graph_contract 实测变红），
+# 且 ruff F401 会误报。正确性由运行期结构性测试守护：
+# test_import_graph_contract.py::TestPipelineFanoutBudget
+# （导出名可解析 / 可导入 / 归属正确 / 包不顶层依赖 api）。
+module = "api.jobs"
+disable_error_code = ["has-type"]

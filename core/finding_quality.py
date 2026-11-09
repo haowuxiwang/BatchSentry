@@ -44,6 +44,12 @@ CANONICAL_TYPES: tuple[str, ...] = (
     # **不得**断言同一人（info，非缺陷结论）。
     "signature_unreadable",
     "equipment_state",  # R13 设备/清洁状态：确认项未通过或声明未填写
+    # P1：清洁/清洗状态**独立于设备状态**。真实批记录的清洗段（R27–R34）
+    # 是独立文书，把"清洁状态"并入 equipment_state 会让清洗段问题与
+    # 设备状态问题共用同一统计桶、失去按文书类型分解的能力。
+    "cleaning_state",
+    # P2：清洗指令声明的工序在清洗记录段找不到对应记录（R18）。
+    "cleaning_record_gap",
     "env_monitor",      # R14 环境监测：压差/洁净/温湿度项缺失或未通过
     "doc_version",      # R15 文件版本：同一文件编号出现多个版本
     "deviation_link",   # R16 超限偏差关联：有异常/超限但未记录偏差编号
@@ -84,8 +90,9 @@ TYPE_SYNONYMS: dict[str, str] = {
     "operator_reviewer_same": "self_review",
     "self_check": "self_review",
     "equipment_cleanliness": "equipment_state",
-    "cleaning_state": "equipment_state",
-    "cleanliness": "equipment_state",
+    # P1：清洁/清洗状态独立成类（不再并入设备状态）
+    "cleaning_state": "cleaning_state",
+    "cleanliness": "cleaning_state",
     "env_monitoring": "env_monitor",
     "environment": "env_monitor",
     "version_mismatch": "doc_version",
@@ -108,7 +115,8 @@ TYPE_SYNONYMS: dict[str, str] = {
     "物料平衡": "mass_balance",
     "自检自核": "self_review",
     "设备状态": "equipment_state",
-    "清洁状态": "equipment_state",
+    "清洁状态": "cleaning_state",
+    "清洗状态": "cleaning_state",
     "环境监测": "env_monitor",
     "文件版本": "doc_version",
     "偏差关联": "deviation_link",
@@ -129,6 +137,14 @@ _TYPE_KEYWORDS: tuple[tuple[str, str], ...] = (
     ("物料平衡", "mass_balance"),
     ("self_review", "self_review"),
     ("自检", "self_review"),
+    # P1/P2：更具体的清洗类型必须排在通用 "clean"/"清洁"/"清洗" 之前，否则
+    # cleaning_state / cleaning_record_gap 变体会被 equipment_state 截获。
+    # （本块原先误置于通用词之后 —— 关键词按序先到先得，"clean" 会先命中。）
+    ("cleaning_record", "cleaning_record_gap"),
+    ("清洗记录", "cleaning_record_gap"),
+    ("cleaning_state", "cleaning_state"),
+    ("清洁状态", "cleaning_state"),
+    ("清洗状态", "cleaning_state"),
     ("equipment", "equipment_state"),
     ("clean", "equipment_state"),
     ("设备", "equipment_state"),
@@ -441,6 +457,7 @@ def validity_overdue_clause(text: str | None) -> str | None:
             f"已超出 {v.days} 天；有效期区间起点未识别，请核对原页。）"
         )
     if v.status == "before_start":
+        assert v.start is not None
         return (
             f"（{v.field} {v.start.isoformat()} 至 {v.end.isoformat()}，"
             f"检查日期 {v.checked.isoformat()}，早于有效期起点 {v.days} 天。）"
@@ -886,6 +903,38 @@ def attach_review_tier(findings: list[dict]) -> list[dict]:
         if isinstance(f, dict):
             f["tier"] = review_tier(f.get("source"))
     return findings
+
+
+# ── B12-2「未识别到 ≠ 缺失」证据强度分流 ────────────────────────────────────
+#: 证据不足/未识别到（OCR 漏识别、手绘勾选无法判读）⇒ 只进「需人工核对」集合。
+EVIDENCE_STRENGTH_UNREADABLE = "unreadable"
+#: 确认空白（有同角色具名签署作证）⇒ 仍进主问题清单。
+EVIDENCE_STRENGTH_ABSENT = "absent"
+
+
+def needs_manual_check(finding: dict) -> bool:
+    """该条是否只应出现在「需人工核对」集合（B12-2）。
+
+    **结构化字段判定**：只看 `evidence_strength`，绝不匹配描述关键词 ——
+    同一句话改个标点就不该换通道。缺字段/未知值一律 False（保守留在主清单）。
+    """
+    if not isinstance(finding, dict):
+        return False
+    return str(finding.get("evidence_strength") or "").strip().lower() == \
+        EVIDENCE_STRENGTH_UNREADABLE
+
+
+def split_manual_check(findings: list[dict]) -> tuple[list[dict], list[dict]]:
+    """把 findings 分成（主问题清单, 需人工核对集合）—— 顺序稳定。
+
+    读侧唯一分流入口：报告、复核页 SSR、AJAX 列表都调这里，避免三处各写
+    一套判据（否则某个出口会把"证据不足"重新摆回主清单）。
+    """
+    main: list[dict] = []
+    manual: list[dict] = []
+    for f in findings:
+        (manual if needs_manual_check(f) else main).append(f)
+    return main, manual
 
 
 def tier_counts(findings: list[dict]) -> dict[str, int]:

@@ -6,6 +6,155 @@
 ---
 
 ## [Unreleased]
+### 上帝模块拆分收口 + Token 成本可见性（Round 138，2026-11-02）—— 0-86 完成
+
+**范围**：本轮只做两件事 —— ① 把 0-86 里 7 个 >800 行的上帝模块**全部**拆完；
+② 补「成本可见性」= **仅 Token 用量汇总**（不做单价/货币估算）。
+硬约束：每一步都走「先定位 → 再改 → 定向测试 → 全量回归」，**拆分不夹带行为变更**。
+
+**A. 成本可见性（Token 用量，不含价格）**
+- `GET /api/jobs/{job_id}/llm_audit`（[api/review_audit.py](file:///d:/learn/claudecode/pharma-batch-checker/api/review_audit.py)）新增
+  `summary`：**全量聚合**，不受 `limit` 影响（否则「翻了两百条以为只花了 5 万 token」）。
+  含 `calls / success / failed` + `prompt_tokens / completion_tokens / total_tokens` +
+  `by_model`（`ORDER BY total_tokens DESC, calls DESC, provider ASC, model ASC`）。
+- **NULL 语义**：`SUM()` 忽略 NULL，全组无用量时返回 **`null` 而非 `0`** ——
+  「没有记录」（失败调用 / 上游未回用量）必须与「花了 0」在页面上可区分。
+- 前端「模型调用」tab 顶部摘要条（[static/review-audit.js](file:///d:/learn/claudecode/pharma-batch-checker/static/review-audit.js)）：
+  `共 N 次调用（成功 a / 失败 b）` / `Token：输入 … ／ 输出 … ／ 合计 …` / 每模型一行；
+  无调用不渲染空条；NULL 显示 `—`（**不是** `0`）。
+- **边界**：不做单价 / 货币换算。价格随供应商与型号变动、且历史调用无单价快照 ⇒
+  任何货币数字都是不可复算的估计值，不如不给。
+
+**B. 0-86：7 个上帝模块拆分（行为等价，导出面钉死）**
+
+| 模块 | 前 → 后 | 拆出 |
+| --- | --- | --- |
+| `core/rules/llm_finding_guard.py` | 1518 → 645 | `llm_guard_values.py` 250 / `llm_guard_dates.py` 396 / `llm_guard_checks.py` 286 |
+| `core/page_analyzer.py` | 1168 → 686 | `page_prompts.py` 198 / `grounding.py` 160 / `html_budget.py` 148 |
+| `core/rules/parsing.py` | 1079 → 102 | `parsing_time.py` 383 / `parsing_spec.py` 541 / `parsing_batch.py` 169 |
+| `static/upload-jobs.js` | 1076 → 764 | `upload-jobs-render.js` 356（**纯渲染层**） |
+| `electron/main.js` | 944 → 726 | `splash.js` 163 / `windows.js` 107（**视图层**） |
+| `core/pipeline/stage3.py` | 892 → 588 | `stage3_dedup.py` 136 / `stage3_persisted.py` 210 |
+| `api/review.py` | 874 → 733 | `review_audit.py` 164 / `review_pages.py` 97 |
+
+**等价性怎么保证（不是"看起来一样"，是把入口钉住）**：
+- `parsing.py` 保留为**稳定门面**：`__all__` 显式再导出 60 个名字，调用方零改动；
+- `llm_finding_guard.py` 仍是唯一 `apply_review` 入口，30+ 个 `_check_*` 只换居住地；
+- `stage3.py` 的 `_run_stage3_cross_analysis` / `page_analyzer.py` 的 `analyze_page`、
+  `AnalysisCancelled` 导出面不变（`_EXPORT_SURFACE` 机检照旧）；
+- `api/review.py` 的路由仍挂同一个 `router`，拆出文件只提供实现，不新增挂载点；
+- 前端**只抽纯渲染层**：不持有可变状态、不发请求、不订阅 SSE，仅读 `window.PbcStatus`，
+  入口保留全部状态机（`upload-jobs.js` 的 1076 → 764 就是这条边界的产物）；
+- `electron/main.js` 只保留后端生命周期 / 健康检查 / 看门狗 / 优雅关闭，
+  `taskkill` 仍恰 1 处；splash 与主窗口的安全标志（`sandbox` / `contextIsolation` /
+  `nodeIntegration`）随视图层搬走。
+
+**C. 护栏同步（拆模块最容易让旧护栏"静默失效"）**
+- `test_electron_security_flags.py`：从「只读 `main.js`」改为**聚合扫描 `electron/*.js`**
+  （`webPreferences` 块数仍**恰 2**、聚合文本 >10k 字、三文件必须在内）；
+- `test_distribution_parity.py`：`build.files` 断言三个文件（少打会让 `require("./splash")`
+  运行时失败）；图标解析源改读 `windows.js`；
+- `scripts/bundle_manifest.py`：`electron/main.js` → `electron/*.js`；
+  `scripts/release_gate.py::PACKAGING_FILES` 补 `splash.js` / `windows.js`；
+  `scripts/pack_portable.py` docstring 同步；
+- `test_innerhtml_escaping.py`：修 `_code_mask` 不识别**正则字面量**的缺陷
+  （`esc()` 的 `.replace(/"/g…)` 引号配对错位会让整段代码被误判成模板字符串）。
+
+**D. 产物（离线条件下的等价重打包）**
+本机离线且 electron Cache 无 `43.7.4`（`npm run pack:dir` 会 `connect ETIMEDOUT`），
+故用 `@electron/asar` 对现有 `app.asar` 做**解包 → 替换三文件 → 重新 pack**：
+成员为 `main.js / splash.js / windows.js`，`main_same = True`，`package.json` 与
+每个成员均保留 `integrity`。**残余风险（必须写清）**：这**不是** electron-builder
+全链条产物（未重新签名、未重算 install 包），下一次发版须联网重建。
+
+**E. 测试**
+全量 **5064 passed / 3 skipped**、覆盖率 **95.29%**（`pytest tests/unit tests/integration`）；
+定向（electron 安全/熔断/优雅关闭/启动 UX/打包清单/日志隐私/发布门禁/分发一致性/
+主路由覆盖）**250 passed / 2 skipped**；前端 node harness 9 个定向文件 **189 passed**；
+Playwright 真浏览器回归全绿（`load` 而非 `networkidle` —— SSE 长连接永不 idle）；
+`node --check main.js splash.js windows.js` 通过；`ruff` 全绿。
+新增用例 **8 条**：`test_api_review.py` 5 条（`limit` 不影响 `summary` / NULL token 与
+失败计入 / 全空合计为 `null` / 空任务 / `by_model` 排序）+ `test_review_audit_js.py` 3 条
+（摘要文案与 `by_model` / NULL 渲染 `—` 且不含 `0` / 无调用不渲染空条）。
+
+**首轮全量的两条红项（先定位、再解决）**：
+① `test_bundle_manifest::test_real_asar_matches_source_for_electron_main` —— 离线重打包
+时 staging 里的 `main.js` 比源码**多一个空行**（28976 vs 28975 B），asar 与源码不一致。
+定位手段是逐字节比对 → 首个差异位置 → 上下文。修法：重解包 → 用**当前源码**覆盖三文件 →
+重打包。顺带把该用例从「只比对入口 `main.js`」改为**遍历 `package.json::build.files`**
+（拆分后只比对入口会让"改了 `splash.js` 却没重建"静默通过）。
+② `test_todo_freshness::test_todo_stamp_is_not_behind_changelog` —— 复核戳仍 137、
+`CHANGELOG` 已到 138；改戳后复跑绿。
+
+**门禁未跑（如实声明）**：`release_gate` 的 `worktree_clean` 与 `artifact_freshness`
+在"改动未提交 + 产物非当前 HEAD 源码"时**预期报红**（本轮不 commit，按用户要求）；
+拆除这两项的 11 项与本轮相关的检查已由上面的定向套件覆盖。
+
+### 审计追踪哈希链：写入收口 + 篡改检出端点（Round 137，2026-11-02）—— 0-88 修复
+
+**根因**：`audit_log` 只是"记录"，不是"可验证的记录"。任何一行可被直接
+`UPDATE` / `DELETE`，端点与导出报告都察觉不到；而 README / DEPLOYMENT 此前写
+"审计日志不可篡改"，属过度声明。21 CFR Part 11 11.10(e) 要求审计追踪"不得掩盖
+此前记录的信息"，"能改而不被发现"与"可掩盖"等价。
+
+**方案（工厂闭环，不新增阶段/框架）**：
+1. **唯一写入口** `db/audit.py::insert_audit`：读末行 `row_hash` →
+   `sha256("audit-chain-v1" + prev_hash + job_id + finding_id + action + detail +
+   created_at)` → 同一事务 `INSERT`，**不 commit**（保留各调用方原有事务边界）。
+2. **21 处审计写入全部收口**（`core/pipeline/state.py`、`stage2.py`、`api/jobs/*`、
+   `api/report.py`、`api/review.py`、`api/settings/*`、`core/notify.py`），不新增
+   提交点、不改失败语义（审计失败仍是 warning / 计数，不阻断业务）。
+3. **schema v17**：`audit_log` 加 `prev_hash` / `row_hash`；`_migrate_v17` 按
+   `id ASC` **只回填缺失哈希**、不重算已有哈希（重算会覆盖篡改证据），缺表跳过、幂等。
+4. **校验端点** `GET /api/audit/verify`（本机请求守卫）：按 `id ASC` 重算整条链，
+   返回 `ok / rows / first_bad_id / reason`；**只读、不修复**。
+5. **边界**：只链 `audit_log`（GMP 追踪），`llm_call_audit`（技术追踪）不链；不防
+   整库文件被整体替换；失败事务回滚可能造成断链 —— 不自动修复，需人工确认。
+
+**测试**：新增 `tests/unit/test_audit_chain.py` **9 条**（空链 / 正常链 / 改 detail
+检出 / 删中间行检出 / v16→v17 回填与幂等 / 缺表跳过 / 端点 200 / 端点检出篡改 /
+非本地 403）。定向回归 **86 passed**；全量 **5054 passed / 3 skipped**、覆盖率 **95.26%**
+（首轮 5053 passed / 1 failed 已定位为 `docs/TODO.md` 复核戳落后本轮，改戳后复跑全绿）。
+裸 DB 写基线 **122/106 → 116/102**（21 处写入收口抵消 `_migrate_v17` 新增的 5 处裸写）。
+
+### 审计追踪不再随删除销毁：软删除 + 审计行永不删（Round 136，2026-10-30）—— 0-18 修复
+
+**根因**：`DELETE /api/jobs/{id}` 级联删除 `page_cache` / `findings` / `audit_log` /
+`llm_call_audit` / `jobs`。其中后两表是 GMP 审计追踪 —— 删除动作**销毁了被删记录
+自己的轨迹**，只留一条 `_system job_deleted` 摘要行。21 CFR Part 11 11.10(e) 要求
+审计追踪「不得掩盖此前记录的信息」且「至少与被审计记录同寿命」，故不满足。
+
+**方案（用户拍板）**：① 软删除 + 审计行永不删。`jobs` 行保留并写 `deleted_at`；
+`audit_log` / `llm_call_audit` 永不随删除销毁；`page_cache` / `findings` 仍物理删除
+（分析产物不再需要，数据最小化）。删除审计行改用**真实 `job_id`**（`job_deleted`
+出现在该 job 自己的链条上，不再落在 `_system` 伪 id 上）。
+
+**实现**：
+- `db/schema.sql`：`jobs` 加 `deleted_at TIMESTAMP`（注释写明过滤口径与审计不销毁）。
+- `db/client.py`：`SCHEMA_VERSION 15→16` + `_migrate_v16`（探表 → 探列 → `ALTER`，
+  缺表时静默跳过、幂等）。`tests/unit/db_write_lock_baseline.json` 按既有惯例登记
+  该迁移的三个裸写键（迁移在启动期单连接执行；`db/client.py` 不得反向依赖
+  `api.jobs.db_lock`）。
+- `api/jobs/actions.py::delete_job`：只删 `page_cache` / `findings`，末步
+  `UPDATE jobs SET deleted_at = datetime('now','localtime')`；重复删除返回 404。
+- 用户可见读端点统一 `deleted_at IS NULL`（8 个文件 16 处）：列表/计数/SSE 活跃快照/
+  stats/归档区（`listings.py`）、retry/archive/unarchive/delete（`actions.py`）、
+  详情与 `_get_job_progress`（`status.py`）、md5 去重（`upload.py`，**删除后可重传**）、
+  页图（`page_image.py`）、复核统计与抑制台账（`review.py`）、报告两处（`report.py`）、
+  旧列表/复核页/报告页/PDF（`main.py`）。
+- 审计端点 `/api/jobs/{id}/audit`、`/llm_audit` **不 join jobs** ⇒ 删除后仍可取回。
+
+**测试**：新增 3 条 —— `test_api_jobs.py::test_delete_is_soft_and_keeps_audit`
+（jobs 行留存 + `deleted_at` 非空 + 两表审计留存 + 产物物理删除 + 列表/统计隐藏 +
+重复删除 404 + 审计端点可读）、
+`test_api_jobs_upload.py::test_deleted_job_does_not_block_reupload`、
+`test_config_db_pipeline_coverage.py::test_migrate_v16_adds_jobs_deleted_at`（v15 旧库
+升级 + 幂等）。全量 **5045 passed / 3 skipped**、覆盖率 **95.26%**。
+
+**未重建产物**：本轮改的是源码，1.2.3 分发包与新 HEAD 不再逐字节一致 ⇒
+`artifact_freshness` / `worktree_clean` 在发布门禁上会（正确地）报红；下一次发版需
+重建并按 README 手工上传。
+
 ### 关键参数标记丢失的确定性兜底 + 企业代理写接口白名单（Round 135，2026-10-30）—— 0-85 / 0-84 修复、发布披露
 
 **根因**：0-72 的护栏用「规格字面量锚点 + ▲/★ 前后窗口」判关键参数，而 `▲/★` 是否被

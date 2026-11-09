@@ -8,16 +8,18 @@
 活漏洞；但"默认开着"是**隐式**的 —— `nodeIntegration: true` 会**连带**关掉沙箱，
 而 `sandbox: false` 是完全静默的。本护栏把"沙箱开着"变成**机检锁定**的不变式。
 
-判据刻意覆盖**每一个** `webPreferences` 块（本文件有两处：splash 窗口与主窗口）——
-只查第一处会让第二处静默漂移（本项目"同一语义写两处必然漂移"）。
+判据刻意覆盖**每一个** `webPreferences` 块（当前是 splash 窗口与主窗口两处，
+分别位于 `electron/splash.js` / `electron/windows.js`）—— 只查第一处会让第二处
+静默漂移（本项目"同一语义写两处必然漂移"）。
 
-本文件只读 `electron/main.js`，**不**加载 Electron、**不**启动应用。
+本文件读取 `electron/*.js` **聚合文本**：拆分后单个文件不再包含全部窗口定义，
+只读 `main.js` 会让护栏空转。**不**加载 Electron、**不**启动应用。
 """
 import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-_MAIN_JS = REPO / "electron" / "main.js"
+_ELECTRON_DIR = REPO / "electron"
 
 #: 每个 `webPreferences: { ... }` 块（非贪婪到第一个 `}`）。
 _BLOCK_RE = re.compile(r"webPreferences\s*:\s*\{(.*?)\}", re.S)
@@ -34,21 +36,32 @@ _FORBIDDEN = ("webSecurity: false", "allowRunningInsecureContent: true",
               "experimentalFeatures: true", "enableBlinkFeatures")
 
 
+def _files() -> list[Path]:
+    files = sorted(_ELECTRON_DIR.glob("*.js"))
+    assert files, f"找不到任何 {_ELECTRON_DIR}/*.js"
+    return files
+
+
 def _src() -> str:
-    assert _MAIN_JS.is_file(), f"找不到 {_MAIN_JS}"
-    return _MAIN_JS.read_text(encoding="utf-8")
+    return "\n".join(p.read_text(encoding="utf-8") for p in _files())
 
 
 def _blocks() -> list[str]:
     blocks = _BLOCK_RE.findall(_src())
-    assert blocks, "electron/main.js 里找不到任何 webPreferences 块 —— 锚点失效"
+    assert blocks, "electron/*.js 里找不到任何 webPreferences 块 —— 锚点失效"
     return blocks
 
 
 def test_guard_reads_the_real_electron_main():
-    """反空转：锚点/正则失效会让下面所有断言**恒真**。"""
+    """反空转：锚点/正则失效会让下面所有断言**恒真**。
+
+    聚合口径必须真的覆盖到两个窗口所在的文件 —— 只读到 `main.js` 会让
+    `webPreferences` 块数变成 0（锚点失效），但也要防止"读了一堆无关文件"。
+    """
+    names = {p.name for p in _files()}
+    assert {"main.js", "splash.js", "windows.js"} <= names, names
     src = _src()
-    assert len(src) > 10_000, "读到的不像 electron/main.js"
+    assert len(src) > 10_000, "读到的 electron/*.js 聚合文本不像真实源码"
     assert "webPreferences" in src
 
 

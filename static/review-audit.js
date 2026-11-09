@@ -135,6 +135,47 @@
     return `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ""}`;
   }
 
+  // ── TODO 0-86①：Token 用量摘要（后端 `summary` 全量聚合） ─────────
+  //
+  // 三条口径（都对应一种会"看着正常但读错"的形态）：
+  //   ① 摘要覆盖**全部**调用，逐条列表才受 limit 截断 —— 只看列表会低估成本；
+  //   ② `null` token = 没有用量记录（失败调用 / 上游未返回），显示 `—`，
+  //      绝不能 `Number(null)` 的 0 被读成"没花钱"；
+  //   ③ 失败调用仍算一次调用（计入「共 N 次」），另在括号里单列。
+  function fmtNum(v) {
+    if (v === null || v === undefined || v === "") return "—";
+    const n = Number(v);
+    if (!isFinite(n)) return "—";
+    return n.toLocaleString("en-US");
+  }
+
+  /**
+   * `summary` → 摘要行（纯函数，node 侧可直接断言）。
+   *
+   * 无调用时返回 `[]`（不显示摘要条）：空表已经有一句解释为什么为空，
+   * 再挂一条「共 0 次调用」只会重复。
+   */
+  function summaryLines(s) {
+    if (!s || typeof s !== "object") return [];
+    const calls = Number(s.calls || 0);
+    if (!calls) return [];
+    const ok = Number(s.success || 0);
+    const failed = Number(s.failed || 0);
+    const lines = [
+      `共 ${fmtNum(calls)} 次调用（成功 ${fmtNum(ok)} / 失败 ${fmtNum(failed)}）`,
+      `Token：输入 ${fmtNum(s.prompt_tokens)} ／ 输出 ${fmtNum(s.completion_tokens)}`
+        + ` ／ 合计 ${fmtNum(s.total_tokens)}`,
+    ];
+    const byModel = Array.isArray(s.by_model) ? s.by_model : [];
+    byModel.forEach((m) => {
+      lines.push(
+        `${dash(m.provider)} / ${dash(m.model)}：`
+          + `${fmtNum(m.calls)} 次 · ${fmtNum(m.total_tokens)} tokens`,
+      );
+    });
+    return lines;
+  }
+
   /** 从 `k=v` 串里取值（`detail` 的通用形状）。 */
   function kv(detail, key) {
     const m = new RegExp(`(?:^|\\s)${key}=([^\\s]*)`).exec(detail || "");
@@ -345,7 +386,7 @@
     head.appendChild(
       el(
         "span",
-        "text-[11px] text-muted-foreground",
+        "text-meta text-muted-foreground",
         "GMP 追溯：变更 / 模型调用 / 重分析归档",
       ),
     );
@@ -411,7 +452,30 @@
     body.replaceChildren(el("p", "text-[12px] text-muted-foreground py-3", text));
   }
 
-  function renderTable(tab, entries) {
+  /** 「模型调用」tab 的摘要条：数据来自后端全量聚合，不是对 entries 求和。 */
+  function summaryEl(summary) {
+    const lines = summaryLines(summary);
+    if (!lines.length) return null;
+    const box = el(
+      "div",
+      "rounded border border-border bg-muted/40 px-3 py-2 my-1",
+    );
+    box.id = "audit-llm-summary";
+    lines.forEach((text, i) => {
+      box.appendChild(
+        el(
+          "p",
+          i === 0
+            ? "text-[12px] font-medium text-foreground"
+            : "text-meta text-muted-foreground",
+          text,
+        ),
+      );
+    });
+    return box;
+  }
+
+  function renderTable(tab, entries, summary) {
     const body = bodyEl();
     if (!body) return;
     const def = TABS.find((t) => t.key === tab);
@@ -424,13 +488,13 @@
     }
     const count = el(
       "p",
-      "text-[11px] text-muted-foreground py-1",
+      "text-meta text-muted-foreground py-1",
       `共 ${entries.length} 条（最多显示 ${LIMIT} 条）`,
     );
     // R116：先给一句"这张表是干什么的"，再上数据。
     const hintEl = el(
       "p",
-      "text-[11px] text-muted-foreground py-1 leading-relaxed",
+      "text-meta text-muted-foreground py-1 leading-relaxed",
       def.hint || "",
     );
     const table = el("table", "w-full text-[12px] border-collapse");
@@ -439,7 +503,7 @@
     def.columns.forEach((c) => {
       const th = el(
         "th",
-        "text-[11px] uppercase tracking-wider text-muted-foreground text-left py-1 px-1 border-b border-border",
+        "text-meta uppercase tracking-wider text-muted-foreground text-left py-1 px-1 border-b border-border",
         c,
       );
       htr.appendChild(th);
@@ -458,7 +522,7 @@
         const td = el(
           "td",
           `py-1 px-1 align-top border-b border-border break-words${
-            mono ? " font-mono text-[11px] text-muted-foreground" : ""
+            mono ? " font-mono text-meta text-muted-foreground" : ""
           }`,
           text,
         );
@@ -468,14 +532,18 @@
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
-    body.replaceChildren(hintEl, count, table);
+    const parts = [hintEl];
+    const sum = summaryEl(summary);
+    if (sum) parts.push(sum);
+    parts.push(count, table);
+    body.replaceChildren(...parts);
   }
 
   async function load(tab) {
     const def = TABS.find((t) => t.key === tab);
     if (!def) return;
     if (cache[tab]) {
-      renderTable(tab, cache[tab]);
+      renderTable(tab, cache[tab].entries, cache[tab].summary);
       return;
     }
     const id = jobId();
@@ -495,9 +563,9 @@
       }
       const data = await res.json();
       const entries = Array.isArray(data && data.entries) ? data.entries : [];
-      cache[tab] = entries;
+      cache[tab] = { entries: entries, summary: data && data.summary };
       // 异步返回时用户可能已经切走了 —— 只在仍是当前 tab 时落地
-      if (tab === activeTab) renderTable(tab, entries);
+      if (tab === activeTab) renderTable(tab, entries, data && data.summary);
     } catch (err) {
       showStatus(`读取失败：${(err && err.message) || err}`);
     }
@@ -554,6 +622,9 @@
     actionLabel: actionLabel,
     detailZh: detailZh,
     fmtMs: fmtMs,
+    // TODO 0-86①：Token 用量摘要（全量聚合）—— 纯函数暴露便于直接断言
+    fmtNum: fmtNum,
+    summaryLines: summaryLines,
   };
   // 模板内联 onclick 需要全局函数（defer 脚本先于用户点击执行）
   global.openAuditPanel = open;

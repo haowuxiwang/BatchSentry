@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from pathlib import Path
+from typing import cast
 
 from config import config
 from core.ocr_client import (
@@ -55,7 +56,7 @@ def _has_missing_markers(text: str) -> bool:
 # 恢复验收（自愈两分支 + 旋转恢复共用）：非空、>100 字符、无缺失标记。
 # 抽取为函数消重 — 三处手写同一条件曾在对抗审查中被各自漂移。
 def _accept_heal_text(md: str | None) -> bool:
-    return bool(md) and len(md.strip()) > 100 and not _has_missing_markers(md)
+    return md is not None and len(md.strip()) > 100 and not _has_missing_markers(md)
 
 
 # 旋转恢复候选角度（round-23 A）：页面内容横置（扫描时纸横放，非
@@ -186,9 +187,9 @@ def _projection_variances(pdf_path: str, page_no: int) -> tuple[float, float]:
     # 等价性为**实测**结论（非按 API 名推测）：mode "L" + `resize(BOX)` 下两者
     # 逐元素完全一致、`get_flattened_data` 零警告、投影方差完全相同。
     # 判据与登记表在 `tests/unit/test_pillow_api_compat.py`（变异 7/7 CAUGHT）。
-    row_means = [float(v) for v in
+    row_means = [float(cast(float, v)) for v in
                  img.resize((1, h), Image.Resampling.BOX).get_flattened_data()]
-    col_means = [float(v) for v in
+    col_means = [float(cast(float, v)) for v in
                  img.resize((w, 1), Image.Resampling.BOX).get_flattened_data()]
     return _variance(row_means), _variance(col_means)
 
@@ -385,11 +386,12 @@ async def _rotation_heal(
     db, job_id: str, pdf_path: str, targets: list[int], backend: str,
     pages_by_num: dict[int, dict], prior_diags: dict[int, dict],
     upgrade_pages: dict[int, int] | None = None,
-) -> dict[int, int]:
+) -> tuple[dict[int, int], dict[int, str]]:
     """旋转恢复通道：切片重试仍空的页，逐角度重渲染后重 OCR（round-23 A）。
 
-    返回 {page: 采纳角度}。每页最多 3 次单页 OCR 调用（仅 still-empty 页，
-    通常 0-6 页/文档）；任一角度通过恢复验收即采纳并停止后续角度。
+    返回 ({(页号): 采纳角度}, {(页号): 失败原因}) 二元组。
+    每页最多 3 次单页 OCR 调用（仅 still-empty 页，通常 0-6 页/文档）；
+    任一角度通过恢复验收即采纳并停止后续角度。
     采纳结果与切片自愈同款落库（清 structured_json 触发补跑分析、
     prior_diagnostics 保留、内存回写）；审计 stage1_rotation_recovered
     由调用方合并写（GMP 可追溯"此页为何多了旋转字段"）。

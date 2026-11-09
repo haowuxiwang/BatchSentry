@@ -7,6 +7,7 @@ import logging
 import time
 
 from config import config
+from db.audit import insert_audit
 from core.page_analyzer import AnalysisCancelled
 from core import activity_clock
 from core.pipeline.state import _audit_log, touch_activity, transition_status
@@ -112,6 +113,7 @@ async def _handle_page_failure(
             (json.dumps(error_data, ensure_ascii=False), job_id, page_num),
         )
         if escalate:
+            assert config_error is not None
             await db.execute(
                 "UPDATE jobs SET error_message = ? WHERE id = ?",
                 (config_error_job_message(config_error["reason"]), job_id),
@@ -512,16 +514,14 @@ async def _analyze_one(
                     await db.executemany(
                         SUPPRESSION_INSERT_SQL, _supp_rows
                     )
-                    await db.execute(
-                        "INSERT INTO audit_log (job_id, action, detail, created_at) "
-                        "VALUES (?, 'spec_guard_dropped', ?, datetime('now','localtime'))",
-                        (
-                            job_id,
+                    await insert_audit(
+                        db, job_id, "spec_guard_dropped",
+                        detail=(
                             f"page={page_num} suppressed={len(_supp_rows)}: "
                             + "; ".join(
                                 # 行序：job_id, page, type, severity, description, ...
                                 f"{r[2]}: {str(r[4])[:60]}" for r in _supp_rows[:5]
-                            ),
+                            )
                         ),
                     )
                 await db.commit()

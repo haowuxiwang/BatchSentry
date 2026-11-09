@@ -98,7 +98,7 @@
       el.textContent =
         ruleLastSaved === "刚刚" ? "刚刚已保存，将注入下次跨页分析" : "从未成功保存 — 规则不会生效";
       el.className =
-        "ml-1.5 px-1.5 py-0.5 rounded bg-destructive/10 text-[11px] font-normal" +
+        "ml-1.5 px-1.5 py-0.5 rounded bg-destructive/10 text-meta font-normal" +
         (ruleLastSaved === "刚刚" ? " text-foreground" : " text-destructive");
     } else {
       el.textContent = `上次保存 ${ruleLastSaved}  · 命中 ${rules.reduce(
@@ -106,7 +106,7 @@
         0
       )} 次`;
       el.className =
-        "ml-1.5 px-1.5 py-0.5 rounded bg-muted text-muted-foreground text-[11px] font-normal";
+        "ml-1.5 px-1.5 py-0.5 rounded bg-muted text-muted-foreground text-meta font-normal";
     }
     void el;
   }
@@ -132,7 +132,7 @@
       row.dataset.ruleIndex = String(idx);
 
       const num = document.createElement("span");
-      num.className = "mt-2.5 w-5 shrink-0 text-right text-[11px] text-muted-foreground";
+      num.className = "mt-2.5 w-5 shrink-0 text-right text-meta text-muted-foreground";
       num.textContent = `${idx + 1}`;
 
       const checkbox = document.createElement("input");
@@ -148,7 +148,7 @@
       const textarea = document.createElement("textarea");
       textarea.rows = 2;
       textarea.className =
-        "flex-1 resize-y rounded-md border border-border bg-background px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-foreground/40";
+        "flex-1 resize-y rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40";
       textarea.value = rule.text || "";
       textarea.maxLength = 1000;
       textarea.placeholder = "输入合规规则，例如：XX 产品中间体储存温度必须 15-25°C";
@@ -160,7 +160,7 @@
       const hit = ruleHits[rule.id] || 0;
       const badge = document.createElement("span");
       badge.className =
-        "mt-2 shrink-0 px-1.5 py-0.5 rounded text-[11px] " +
+        "mt-2 shrink-0 px-1.5 py-0.5 rounded text-meta " +
         (hit > 0 ? "bg-foreground text-background" : "bg-muted text-muted-foreground");
       badge.textContent = hit > 0 ? `命中 ${hit}` : "0 命中";
       badge.title = `历史命中 ${hit} 次（GMP 溯源：findings.user_rule_id）`;
@@ -168,7 +168,7 @@
       const del = document.createElement("button");
       del.type = "button";
       del.className =
-        "mt-1.5 shrink-0 px-2 py-0.5 text-[13px] text-muted-foreground hover:text-destructive transition-colors";
+        "mt-1.5 shrink-0 px-2 py-0.5 text-body text-muted-foreground hover:text-destructive transition-colors";
       del.textContent = "×";
       del.title = "删除此规则";
       del.addEventListener("click", async () => {
@@ -209,7 +209,7 @@
     const MAX = 8000;
     el.textContent = `${total} / ${MAX} 字`;
     el.className =
-      "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-normal " +
+      "ml-1.5 px-1.5 py-0.5 rounded text-meta font-normal " +
       (total > MAX
         ? "bg-destructive/10 text-destructive"
         : "bg-muted text-muted-foreground");
@@ -282,7 +282,7 @@
     RULE_TEMPLATE_LIBRARY.forEach((section) => {
       const group = document.createElement("div");
       group.className =
-        "px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground uppercase tracking-wide";
+        "px-2 pt-2 pb-1 text-meta font-medium text-muted-foreground uppercase tracking-wide";
       group.textContent = section.group;
       panel.appendChild(group);
       const grid = document.createElement("div");

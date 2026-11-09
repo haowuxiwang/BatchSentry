@@ -11,7 +11,7 @@
 
 实测证据（``devlogs/_verify/probe_llm_balance_vs_credential.py``）：
 ``GET /models`` → 200；``POST /chat/completions``（max_tokens=1）→ 402；
-换 3 个模型（DeepSeek-V3.2 / V4-Flash / Qwen3.8-27B）**全部 402**。
+换 3 个模型（DeepSeek-V3.2 / V4-Flash / 内部模型）**全部 402**。
 
 本文件把两条纪律钉死：
 

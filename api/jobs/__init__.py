@@ -35,7 +35,9 @@ from core.pipeline.state import (
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+# 显式注解：子模块在 `from api.jobs import router` 处形成循环导入，无注解时
+# mypy 只能报 "Cannot determine type of router"（13 处噪声，实测）。
+router: APIRouter = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 
 async def mark_launch_failed(job_id: str, exc: BaseException) -> bool:
@@ -154,6 +156,9 @@ _SSE_POLL_SECONDS = 2
 # FastAPI 按注册顺序匹配，否则 GET /api/jobs/live 命中 /{job_id} 404。
 # 因此 listings 必须先于 status 导入，且 listings.py 不得顶层 import status
 # （会破坏该顺序，见 listings.py 头注释；status 符号在调用期解析）。
+# 这里刻意用「包内模块引用 + 属性取值」而非 `from api.jobs.upload import X`：
+# 后者在顶层形成 `api.jobs -> 子模块` 的边，与子模块的 `from api.jobs import router`
+# 构成环（tests/unit/test_import_graph_contract.py 实测会红）。
 from api.jobs import upload, listings, page_image, status, actions  # noqa: E402
 
 create_job = upload.create_job

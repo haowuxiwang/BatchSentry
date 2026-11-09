@@ -16,21 +16,21 @@
     {% set job_status_zh = {'pending': '待处理', 'queued': '排队中', 'processing': '处理中', 'ocr_running': '识别中', 'ocr_done': '识别完成', 'analyzing': '分析中', 'review': '可复核', 'partial_review': '部分可复核', 'error': '出错', 'cancelled': '已取消', 'cancelling': '取消中', 'done': '已完成', 'archived': '已归档'} %}
     {% set confidence_zh = {'high': '高', 'medium': '中', 'low': '低'} %}
     {# finding type 映射（与 static/review.js typeZh 保持一致 — SSR/AJAX 必须同源，否则同一 finding 首屏英文、翻页后变中文） #}
-    {% set type_zh = {'time_reversal': '时间倒序', 'year_contradiction': '年份矛盾', 'suspicious_date': '日期可疑', 'signature_time_anomaly': '签名时间异常', 'completeness': '信息缺失', 'batch_inconsistency': '批号不一致', 'param_out_of_spec': '参数超标', 'low_confidence': '低置信度', 'handwritten': '手写内容需核对', 'signature_mismatch': '签名不符', 'user_rule': '用户规则', 'ocr_noise': 'OCR 噪音', 'time_anomaly': '时间异常', 'step_gap': '工序缺号', 'spec_unverifiable': '规格无法核定', 'uncategorized': '未分类', 'mass_balance': '物料平衡/收率', 'self_review': '自检自核', 'signature_unreadable': '签名无法辨认', 'equipment_state': '设备/清洁状态', 'env_monitor': '环境监测', 'doc_version': '文件版本', 'deviation_link': '偏差关联', 'alteration': '涂改规范'} %}
+    {% set type_zh = {'time_reversal': '时间倒序', 'year_contradiction': '年份矛盾', 'suspicious_date': '日期可疑', 'signature_time_anomaly': '签名时间异常', 'completeness': '信息缺失', 'batch_inconsistency': '批号不一致', 'param_out_of_spec': '参数超标', 'low_confidence': '低置信度', 'handwritten': '手写内容需核对', 'signature_mismatch': '签名不符', 'user_rule': '用户规则', 'ocr_noise': 'OCR 噪音', 'time_anomaly': '时间异常', 'step_gap': '工序缺号', 'spec_unverifiable': '规格无法核定', 'uncategorized': '未分类', 'mass_balance': '物料平衡/收率', 'self_review': '自检自核', 'signature_unreadable': '签名无法辨认', 'equipment_state': '设备/清洁状态', 'cleaning_state': '清洁/清洗状态', 'cleaning_record_gap': '清洗记录缺失', 'env_monitor': '环境监测', 'doc_version': '文件版本', 'deviation_link': '偏差关联', 'alteration': '涂改规范'} %}
 </head>
 <body class="h-full flex flex-col">
     <a href="#main-content" class="skip-link">跳到主要内容</a>
     <!-- ============= Top App Bar — 48px, 无 logo, 纯文字 ============= -->
     <header class="border-b border-border bg-background/80 backdrop-blur-sm sticky top-0 z-40">
         <div class="max-w-[1700px] mx-auto px-6 h-12 flex items-center gap-3">
-            <span class="text-[11px] font-medium text-muted-foreground tracking-wide uppercase">BatchSentry</span>
+            <span class="text-meta font-medium text-muted-foreground tracking-wide uppercase">BatchSentry</span>
             <span class="text-muted-foreground/40">/</span>
-            <a href="/" class="btn-press text-[13px] font-medium hover:text-muted-foreground transition-colors">
+            <a href="/" class="btn-press text-body font-medium hover:text-muted-foreground transition-colors">
                 批记录辅助审查
             </a>
             <span class="text-muted-foreground/40">/</span>
-            <span class="text-[13px] font-medium truncate max-w-[280px]">{{ filename }}</span>
-            <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span class="text-body font-medium truncate max-w-[280px]">{{ filename }}</span>
+            <span class="inline-flex items-center gap-1 text-meta text-muted-foreground">
                 {# #133(P0)：状态点颜色必须随 status 变化。旧实现把 bg-success 写死在这里，
                    而 review.js 的 SSE 只改文案不改 class ⇒ error/partial_review 显示"绿点+出错"。
                    单一真值在 static/status.js 的 statusDotClass；SSR 侧用后端同源实现
@@ -38,16 +38,16 @@
                 <span id="status-dot" class="w-1.5 h-1.5 rounded-full {{ status_dot_class }}"></span>
                 <span id="status-badge">{{ job_status_zh.get(status, status) }}</span>
             </span>
-            <span class="text-[11px] text-muted-foreground font-mono">{{ job_id }}</span>
+            <span class="text-meta text-muted-foreground font-mono">{{ job_id }}</span>
             {# cr-19: 实际 OCR 后端徽章 — failover/自愈后用户可见（GMP 追溯），
                SSR 一次性渲染，SSE 期间由 review.js 实时更新 #}
             {% if ocr_backend_display %}
-            <span id="ocr-backend-badge" class="text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{{ ocr_backend_display }}</span>
+            <span id="ocr-backend-badge" class="text-meta px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{{ ocr_backend_display }}</span>
             {% else %}
-            <span id="ocr-backend-badge" class="hidden text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground"></span>
+            <span id="ocr-backend-badge" class="hidden text-meta px-1.5 py-0.5 rounded bg-muted text-muted-foreground"></span>
             {% endif %}
             {# SSE 实时进度条：仅在非终态显示 #}
-            <span id="progress-bar-container" class="hidden items-center gap-2 text-[11px] text-muted-foreground">
+            <span id="progress-bar-container" class="hidden items-center gap-2 text-meta text-muted-foreground">
                 <!-- aria-live：SSE 进度文本动态更新，读屏用户需感知 -->
                 <span id="progress-text" role="status" aria-live="polite">—</span>
                 <span class="w-24 h-1 bg-muted rounded overflow-hidden">
@@ -108,15 +108,15 @@
         <!-- LEFT: Page navigation sidebar — 扁平列表，无卡片包裹 -->
         <aside class="flex flex-col min-w-0">
             <div class="flex items-center justify-between px-1 py-1.5">
-                <h3 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">页码</h3>
-                <span id="page-nav-total" class="text-[11px] text-muted-foreground tabular-nums">{{ total_pages }}</span>
+                <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">页码</h3>
+                <span id="page-nav-total" class="text-meta text-muted-foreground tabular-nums">{{ total_pages }}</span>
             </div>
             <div class="flex-1 overflow-y-auto border-t border-border" id="page-nav">
                 {# OCR/分析进行中时 total_pages=0，显示占位提示避免整列空白 #}
                 {% if total_pages == 0 %}
                 <div class="flex flex-col items-center justify-center gap-2 px-3 py-8 text-center">
                     <div class="w-3 h-3 rounded-full bg-muted-foreground/30 animate-pulse"></div>
-                    <p class="text-[11px] text-muted-foreground">
+                    <p class="text-meta text-muted-foreground">
                         {% if status == 'pending' %}排队中，等待 OCR…
                         {% elif status == 'ocr_running' %}OCR 识别中，页码待生成…
                         {% elif status == 'analyzing' %}LLM 分析中，页码待生成…
@@ -148,7 +148,7 @@
                         <span data-dot="warning" class="w-1 h-1 rounded-full bg-warning" title="{{ pfc.warning }} 警告"></span>
                         {% endif %}
                         {% if pfc.info > 0 and pfc.critical == 0 and pfc.warning == 0 %}
-                        <span class="text-[11px] tabular-nums text-muted-foreground">{{ pfc.total }}</span>
+                        <span class="text-meta tabular-nums text-muted-foreground">{{ pfc.total }}</span>
                         {% endif %}
                     </span>
                     {% endif %}
@@ -167,24 +167,24 @@
                     {# UX P1-4: PDF 预览缩放控制 — 原图 w-full 固定 100%，复核
                        手写签名/小字数值时无法放大细节。zoom 步进 0.25，
                        范围 50%-200%，DOM 更新不走 reload。 #}
-                    <button id="btn-zoom-out" onclick="zoomPdf(-0.25)" title="缩小"
+                    <button id="btn-zoom-out" onclick="zoomPdf(-0.25)" title="缩小" aria-label="缩小 PDF"
                             class="btn-press focus-ring inline-flex items-center justify-center h-8 w-8 rounded-md border border-border bg-card hover:bg-accent">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-4 h-4"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14"/></svg>
                     </button>
-                    <button id="btn-zoom-reset" onclick="resetZoom()" title="重置缩放 100%"
+                    <button id="btn-zoom-reset" onclick="resetZoom()" title="重置缩放 100%" aria-label="重置 PDF 缩放为 100%"
                             class="btn-press focus-ring inline-flex items-center justify-center h-8 px-2 rounded-md border border-border bg-card hover:bg-accent">
-                        <span id="pdf-zoom-label" class="text-[11px] text-muted-foreground font-mono tabular-nums">100%</span>
+                        <span id="pdf-zoom-label" class="text-meta text-muted-foreground font-mono tabular-nums">100%</span>
                     </button>
-                    <button id="btn-zoom-in" onclick="zoomPdf(0.25)" title="放大"
+                    <button id="btn-zoom-in" onclick="zoomPdf(0.25)" title="放大" aria-label="放大 PDF"
                             class="btn-press focus-ring inline-flex items-center justify-center h-8 w-8 rounded-md border border-border bg-card hover:bg-accent">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-4 h-4"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/></svg>
                     </button>
-                    <button id="btn-prev-page" onclick="navPage(-1)" {% if page <= 1 %}disabled{% endif %}
+                    <button id="btn-prev-page" onclick="navPage(-1)" aria-label="上一页" {% if page <= 1 %}disabled{% endif %}
                             class="btn-press focus-ring inline-flex items-center justify-center h-8 w-8 rounded-md border border-border bg-card hover:bg-accent disabled:opacity-40 disabled:pointer-events-none">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-4 h-4"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
                     </button>
                     <span id="page-counter" class="text-sm text-muted-foreground font-mono tabular-nums w-16 text-center">{{ page }} / {{ total_pages if total_pages else '?' }}</span>
-                    <button id="btn-next-page" onclick="navPage(1)" {% if page >= total_pages %}disabled{% endif %}
+                    <button id="btn-next-page" onclick="navPage(1)" aria-label="下一页" {% if page >= total_pages %}disabled{% endif %}
                             class="btn-press focus-ring inline-flex items-center justify-center h-8 w-8 rounded-md border border-border bg-card hover:bg-accent disabled:opacity-40 disabled:pointer-events-none">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-4 h-4"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
                     </button>
@@ -235,7 +235,7 @@
                        JOB_ERROR_HINT 里维护一份（SSR 与 SSE 两条路径共用），
                        这里只留空占位。原先把句子抄在这里，两处漂移后
                        SSR 说"重新提交任务"、SSE 说同一句，而实际是续跑。 #}
-                    <p id="job-error-hint" class="text-[11px] text-muted-foreground mt-1.5"></p>
+                    <p id="job-error-hint" class="text-meta text-muted-foreground mt-1.5"></p>
                 </div>
             </div>
             {% endif %}
@@ -252,7 +252,7 @@
                         以下页面未能完成分析（OCR 缺页或 LLM/JSON 解析失败），成果可能不完整，请以 PDF 原图为准：
                         <span class="font-mono">{{ failed_pages | join('、') }} 页</span>
                     </p>
-                    <p class="text-[11px] text-muted-foreground mt-1.5">可为整体任务点击右下角"重试"补分析失败页面（已分析的页面不会重复消耗）。</p>
+                    <p class="text-meta text-muted-foreground mt-1.5">可为整体任务点击右下角"重试"补分析失败页面（已分析的页面不会重复消耗）。</p>
                 </div>
             </div>
             {% endif %}
@@ -261,24 +261,24 @@
             <div class="severity-summary flex items-center gap-4 px-1">
                 <div class="flex items-center gap-1.5">
                     <span class="w-1.5 h-1.5 rounded-full {% if severity_counts.critical > 0 %}bg-destructive{% else %}bg-muted-foreground/30{% endif %}"></span>
-                    <span class="text-[11px] text-muted-foreground">严重</span>
+                    <span class="text-meta text-muted-foreground">严重</span>
                     <span class="text-sm font-semibold tabular-nums">{{ severity_counts.critical }}</span>
                 </div>
                 <div class="flex items-center gap-1.5">
                     <span class="w-1.5 h-1.5 rounded-full {% if severity_counts.warning > 0 %}bg-warning{% else %}bg-muted-foreground/30{% endif %}"></span>
-                    <span class="text-[11px] text-muted-foreground">警告</span>
+                    <span class="text-meta text-muted-foreground">警告</span>
                     <span class="text-sm font-semibold tabular-nums">{{ severity_counts.warning }}</span>
                 </div>
                 <div class="flex items-center gap-1.5">
                     <span class="w-1.5 h-1.5 rounded-full {% if severity_counts.info > 0 %}bg-info{% else %}bg-muted-foreground/30{% endif %}"></span>
-                    <span class="text-[11px] text-muted-foreground">信息</span>
+                    <span class="text-meta text-muted-foreground">信息</span>
                     <span class="text-sm font-semibold tabular-nums">{{ severity_counts.info }}</span>
                 </div>
                 <div class="flex-1"></div>
                 {% if page_confidence and not page_parse_error %}
-                <span id="page-confidence-badge" class="text-[11px] text-muted-foreground">置信度 {{ confidence_zh.get(page_confidence, page_confidence) }}</span>
+                <span id="page-confidence-badge" class="text-meta text-muted-foreground">置信度 {{ confidence_zh.get(page_confidence, page_confidence) }}</span>
                 {% else %}
-                <span id="page-confidence-badge" class="text-[11px] text-muted-foreground hidden"></span>
+                <span id="page-confidence-badge" class="text-meta text-muted-foreground hidden"></span>
                 {% endif %}
             </div>
 
@@ -286,10 +286,10 @@
                  高频驳回类型、按来源驳回率（规则阈值调优信号）。裁决操作后
                  页面自动 reload，面板随之刷新。 -->
             <details id="review-stats-panel" class="review-stats px-1 mt-1">
-              <summary class="text-[11px] text-muted-foreground cursor-pointer select-none hover:text-foreground">
+              <summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">
                 复核反馈统计<span id="review-stats-brief" class="ml-1.5 tabular-nums"></span>
               </summary>
-              <div id="review-stats-body" class="text-[11px] text-muted-foreground mt-1.5 leading-relaxed"></div>
+              <div id="review-stats-body" class="text-meta text-muted-foreground mt-1.5 leading-relaxed"></div>
             </details>
 
             <!-- Critical banner — 仅 critical>0 时显示，红色左边框，不铺底。
@@ -453,17 +453,29 @@
             <div class="flex flex-col">
                 <!-- 列表 header — 仅标题 + 计数，无卡片背景 -->
                 <div class="flex items-center justify-between px-1 py-1.5">
-                    <h3 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">问题清单</h3>
+                    <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">问题清单</h3>
                     <div class="flex items-center gap-2">
+                        {# 标注模式（人工标注提效）：只显示待复核条目 + ↑↓/Enter/R/C/S
+                           键盘逐条裁决，裁决后不再整页刷新（见 static/review-findings.js
+                           的 annotations 段）。计数由 JS 按本页卡片填充，SSR 只给空容器。 #}
+                        <button id="annotation-toggle" type="button"
+                                class="btn-press text-meta px-1.5 py-0.5 rounded border border-border text-muted-foreground hover:text-foreground"
+                                aria-pressed="false" aria-controls="findings-list"
+                                title="只显示待复核条目：↑↓ 选择 · Enter 确认 · R 拒绝 · C 修正 · S 跳过 · Esc 退出">标注模式<span id="annotation-pending-count" class="tabular-nums"></span></button>
                         {# 跨页总览入口（对抗审查 P1）：后端 /findings 早已支持**不带 page**
                            的全量聚合 + 置信度排序 + offset 分页，而前端两处 fetch 恒带
                            page= ⇒ 复核者只能逐页翻（300 页批次找 1 条 critical 要翻 300 次）。
                            本按钮切到 #all-findings-panel（懒加载）。 #}
                         <button id="all-findings-toggle" type="button"
-                                class="text-[11px] text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2"
+                                class="text-meta text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2"
                                 aria-expanded="false" aria-controls="all-findings-panel">全部页</button>
-                        <span class="text-[11px] text-muted-foreground tabular-nums">{{ findings|length }}</span>
+                        <span class="text-meta text-muted-foreground tabular-nums">{{ findings|length }}</span>
                     </div>
+                </div>
+                {# 标注模式的键位提示 + 剩余计数（仅开启时显示，由 JS 控制 hidden） #}
+                <div id="annotation-hint" class="hidden px-1 pb-1 text-meta text-muted-foreground">
+                    <span>↑↓ 选择 · Enter 确认 · R 拒绝 · C 修正 · S 跳过 · Esc 退出</span>
+                    <span id="annotation-status" class="ml-2 tabular-nums text-foreground"></span>
                 </div>
                 {# 跨页问题总览（对抗审查 P1）—— **独立容器，不共用 #findings-list**：
                    页内清单是 loadPageData / SSE refreshCurrentPageFindings 的重渲染目标，
@@ -472,9 +484,9 @@
                    offset 分页是**彻底**解法：只把 limit 提到 200 只是抬高天花板。 #}
                 <section id="all-findings-panel" class="hidden" aria-label="跨页问题总览">
                     <div class="flex items-center justify-between gap-2 px-1 py-1.5">
-                        <span id="all-findings-summary" class="text-[11px] text-muted-foreground">按置信度升序（最需要人工关注的排在最前）</span>
+                        <span id="all-findings-summary" class="text-meta text-muted-foreground">按置信度升序（最需要人工关注的排在最前）</span>
                         <button id="all-findings-more" type="button"
-                                class="hidden text-[11px] text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2">加载更多</button>
+                                class="hidden text-meta text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2">加载更多</button>
                     </div>
                     <div id="all-findings-list" class="border-t border-border"></div>
                 </section>
@@ -499,19 +511,19 @@
                 </div>
                 {% if rule_coverage %}
                 <details id="rule-coverage-panel" class="rule-coverage">
-                    <summary class="text-[11px] text-muted-foreground cursor-pointer select-none hover:text-foreground">
+                    <summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">
                         本批次已通过的系统校验项（{{ rule_coverage.passed_count }} 类 / 共 {{ rule_coverage.rule_total }} 条规则）
                     </summary>
                     <ul class="rule-coverage-list space-y-1">
                         {% for e in rule_coverage.passed %}
-                        <li class="text-[11px] text-muted-foreground leading-relaxed">
+                        <li class="text-meta text-muted-foreground leading-relaxed">
                             <span class="font-medium text-foreground">{{ type_zh.get(e.type, e.type) }}</span>
                             · {{ e.description }}
                             <span class="opacity-70">({{ e.rule_ids|join('、') }})</span>
                         </li>
                         {% endfor %}
                         {% if not rule_coverage.passed %}
-                        <li class="text-[11px] text-muted-foreground">无 — 本批次所有启用规则均有命中</li>
+                        <li class="text-meta text-muted-foreground">无 — 本批次所有启用规则均有命中</li>
                         {% endif %}
                     </ul>
                 </details>
@@ -523,6 +535,7 @@
                         <div id="finding-{{ f.id }}"
                              class="finding-card tier-{{ f.tier or 'rule' }} stagger-in hover-lift border-b border-border last:border-b-0 {% if f.status == 'confirmed' %}opacity-50{% elif f.status == 'rejected' %}opacity-40{% endif %} py-2.5 px-1"
                              data-tier="{{ f.tier or 'rule' }}"
+                             data-status="{{ f.status or 'pending' }}"
                              data-ocr="{{ f.ocr_text | e }}"
                              style="--i: {{ loop.index0 }}">
                             <div class="flex items-start gap-2">
@@ -530,38 +543,38 @@
                                 <div class="flex-1 min-w-0">
                                     <!-- 第一行: type + 状态点（类似 Linear issue row）-->
                                     <div class="flex items-center gap-2 mb-0.5">
-                                        <span class="text-[13px] font-medium text-foreground">{{ type_zh.get(f.type, f.type) }}</span>
+                                        <span class="text-body font-medium text-foreground">{{ type_zh.get(f.type, f.type) }}</span>
                                         {% if f.status != 'pending' %}
-                                        <span class="text-[11px] text-muted-foreground">· {{ status_zh.get(f.status, f.status) }}</span>
+                                        <span class="text-meta text-muted-foreground">· {{ status_zh.get(f.status, f.status) }}</span>
                                         {% endif %}
                                         {% if f.source %}
-                                        <span class="source-badge text-[11px] text-muted-foreground">· {{ source_zh.get(f.source, f.source) }}</span>
+                                        <span class="source-badge text-meta text-muted-foreground">· {{ source_zh.get(f.source, f.source) }}</span>
                                         {% endif %}
-                                        <span class="text-[11px] text-muted-foreground uppercase tracking-wider ml-auto">{{ severity_zh.get(f.severity, f.severity) }}</span>
+                                        <span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">{{ severity_zh.get(f.severity, f.severity) }}</span>
                                     </div>
                                     <!-- 第二行: 描述 -->
-                                    <p class="text-[13px] text-muted-foreground leading-relaxed">{{ f.description | render_page_links(job_id) }}</p>
+                                    <p class="text-body text-muted-foreground leading-relaxed">{{ f.description | render_page_links(job_id) }}</p>
                                     {% if f.ocr_text %}
-                                    <p class="text-[11px] text-muted-foreground font-mono mt-1 truncate">OCR：{{ f.ocr_text[:100] }}</p>
+                                    <p class="text-meta text-muted-foreground font-mono mt-1 truncate">OCR：{{ f.ocr_text[:100] }}</p>
                                     {% endif %}
                                     {% if f.gmp_basis %}
-                                    <p class="text-[11px] text-muted-foreground mt-1 border-l-2 border-border pl-1.5">依据：{{ f.gmp_basis }}</p>
+                                    <p class="text-meta text-muted-foreground mt-1 border-l-2 border-border pl-1.5">依据：{{ f.gmp_basis }}</p>
                                     {% endif %}
                                     {% if f.kb_refs_list %}
                                     <details class="mt-1 group">
-                                        <summary class="text-[11px] text-muted-foreground cursor-pointer select-none hover:text-foreground">依据条文（{{ f.kb_refs_list|length }}）</summary>
+                                        <summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">依据条文（{{ f.kb_refs_list|length }}）</summary>
                                         <div class="mt-1 space-y-1 border-l-2 border-border pl-1.5">
                                             {% for r in f.kb_refs_list %}
-                                            <p class="text-[11px] text-muted-foreground leading-relaxed"><span class="font-medium text-foreground">{{ r.label }}</span>：{{ r.excerpt }}</p>
+                                            <p class="text-meta text-muted-foreground leading-relaxed"><span class="font-medium text-foreground">{{ r.label }}</span>：{{ r.excerpt }}</p>
                                             {% endfor %}
                                         </div>
                                     </details>
                                     {% endif %}
                                     {% if f.corrected_text %}
-                                    <p class="text-[11px] text-foreground mt-1">修正：{{ f.corrected_text }}</p>
+                                    <p class="text-meta text-foreground mt-1">修正：{{ f.corrected_text }}</p>
                                     {% endif %}
                                     {% if f.reviewer_note %}
-                                    <p class="text-[11px] text-muted-foreground mt-1">备注：{{ f.reviewer_note }}</p>
+                                    <p class="text-meta text-muted-foreground mt-1">备注：{{ f.reviewer_note }}</p>
                                     {% endif %}
                                     {# CR-1 ④（R120）：**系统判定说明**。与 review-findings.js
                                        的 `guardInfo` **同款同位置** —— SSR 是 JS 接管前的首屏，
@@ -571,8 +584,8 @@
                                        `| e` 显式转义（理由含 LLM/规则拼的自由文本）。 #}
                                     {% if f.guard_reason %}
                                     <details class="mt-1 group">
-                                        <summary class="text-[11px] text-muted-foreground cursor-pointer select-none hover:text-foreground">系统判定说明</summary>
-                                        <p class="mt-1 text-[11px] text-muted-foreground leading-relaxed border-l-2 border-border pl-1.5">{{ f.guard_reason | e }}</p>
+                                        <summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">系统判定说明</summary>
+                                        <p class="mt-1 text-meta text-muted-foreground leading-relaxed border-l-2 border-border pl-1.5">{{ f.guard_reason | e }}</p>
                                     </details>
                                     {% endif %}
                                     {# P0-3 区域级证据锚：把该问题高亮到左侧页面的版面区域。
@@ -583,7 +596,7 @@
                                         {# R63：区域锚版改名 locateRegion（消除与 card 版
                                            locateFinding 的同名遮蔽，见 review-locate.js 头注） #}
                                         <button onclick="locateRegion(event, {{ f.id }})"
-                                                class="btn-press focus-ring text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                                                class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground"
                                                 title="在左侧页面上高亮该问题所在的 OCR 版面区域（区域级定位，非单元格级）">
                                             定位原图
                                         </button>
@@ -592,17 +605,17 @@
                                     {% if f.status == 'pending' %}
                                     <div class="action-btns mt-1.5 flex items-center gap-2">
                                         <button onclick="updateFinding(event, {{ f.id }}, 'confirmed')"
-                                                class="btn-press focus-ring text-[11px] font-medium text-foreground hover:text-muted-foreground">
+                                                class="btn-press focus-ring text-meta font-medium text-foreground hover:text-muted-foreground">
                                             确认
                                         </button>
                                         <span class="text-muted-foreground/30">·</span>
                                         <button onclick="updateFinding(event, {{ f.id }}, 'rejected')"
-                                                class="btn-press focus-ring text-[11px] font-medium text-muted-foreground hover:text-foreground">
+                                                class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground">
                                             拒绝
                                         </button>
                                         <span class="text-muted-foreground/30">·</span>
                                         <button onclick="correctFinding(event, {{ f.id }})"
-                                                class="btn-press focus-ring text-[11px] font-medium text-muted-foreground hover:text-foreground">
+                                                class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground">
                                             修正
                                         </button>
                                     </div>
@@ -611,20 +624,71 @@
                             </div>
                         </div>
                         {% endfor %}
-                    {% elif page_parse_error %}
+                    {% endif %}
+                    {# B12-2「未识别到 ≠ 缺失」：证据不足的条目与主清单分流。
+                       **不删除**（防假删）—— 折叠在独立区，独立计数；判据来自
+                       后端 `core.finding_quality` 的结构化字段，模板不做关键词猜测。
+                       卡片保留 id/data 属性，标注模式与裁决按钮照常可用。 #}
+                    {% if manual_findings %}
+                    <details id="manual-check-list" class="border-b border-border py-2 px-1">
+                        <summary class="cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">
+                            需人工核对（{{ manual_check_count }} 条，证据不足 / 未识别到）
+                        </summary>
+                        <p class="mt-1 text-meta text-muted-foreground leading-relaxed">
+                            以下条目系统<strong class="text-foreground">未能确认</strong>签名/勾选的真实状态（手写漏识别、手绘勾选无法判读等），
+                            不代表记录存在缺陷。请对照 PDF 原页逐条核对后再判定。
+                        </p>
+                        {% for f in manual_findings %}
+                        {% set sev_dot = 'bg-destructive' if f.severity == 'critical' else ('bg-warning' if f.severity == 'warning' else 'bg-info') %}
+                        <div id="finding-{{ f.id }}"
+                             class="finding-card tier-{{ f.tier or 'rule' }} hover-lift border-b border-border last:border-b-0 {% if f.status == 'confirmed' %}opacity-50{% elif f.status == 'rejected' %}opacity-40{% endif %} py-2.5 px-1"
+                             data-tier="{{ f.tier or 'rule' }}"
+                             data-status="{{ f.status or 'pending' }}"
+                             data-ocr="{{ f.ocr_text | e }}"
+                             data-manual-check="1">
+                            <div class="flex items-start gap-2">
+                                <span class="w-1.5 h-1.5 rounded-full {{ sev_dot }} mt-[7px] shrink-0"></span>
+                                <div class="flex-1 min-w-0">
+                                    <div class="flex items-center gap-2 mb-0.5">
+                                        <span class="text-body font-medium text-foreground">{{ type_zh.get(f.type, f.type) }}</span>
+                                        <span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="证据不足：OCR 未能确认该栏的真实状态">待核对</span>
+                                        <span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">{{ severity_zh.get(f.severity, f.severity) }}</span>
+                                    </div>
+                                    <p class="text-body text-muted-foreground leading-relaxed">{{ f.description | render_page_links(job_id) }}</p>
+                                    {% if f.ocr_text %}
+                                    <p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="{{ f.ocr_text | e }}">证据：{{ f.ocr_text }}</p>
+                                    {% endif %}
+                                    {% if f.status == 'pending' %}
+                                    <div class="action-btns mt-1.5 flex items-center gap-2">
+                                        <button onclick="updateFinding(event, {{ f.id }}, 'confirmed')"
+                                                class="btn-press focus-ring text-meta font-medium text-foreground hover:text-muted-foreground">确认</button>
+                                        <span class="text-muted-foreground/30">·</span>
+                                        <button onclick="updateFinding(event, {{ f.id }}, 'rejected')"
+                                                class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground">拒绝</button>
+                                    </div>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </details>
+                    {% endif %}
+                    {% if not findings and not manual_findings %}
+                    {% if page_parse_error %}
                         {# #136：解析失败的页**不得**显示"本页无问题" —— 那会让
                            "分析失败"与"确实合规"在视觉上完全相同（GMP 假阴性）。
                            失败页没有产出 finding 的原因是**没分析出来**，
                            不是"检查过、无异常"。 #}
-                        <div class="py-8 text-center text-[13px] text-muted-foreground" id="findings-empty-note">
+                        <div class="py-8 text-center text-body text-muted-foreground" id="findings-empty-note">
                             本页未能分析（LLM 解析失败），<span class="text-foreground">问题清单为空不代表本页无问题</span>，请以 PDF 原图人工核对
                         </div>
                     {% elif page_ocr_empty %}
-                        <div class="py-8 text-center text-[13px] text-muted-foreground" id="findings-empty-note">
+                        <div class="py-8 text-center text-body text-muted-foreground" id="findings-empty-note">
                             本页无 OCR 内容（空白页或扫描质量过低），未执行分析
                         </div>
                     {% else %}
-                        <div class="py-8 text-center text-[13px] text-muted-foreground" id="findings-empty-note">本页无问题</div>
+                        <div class="py-8 text-center text-body text-muted-foreground" id="findings-empty-note">本页无问题</div>
+                    {% endif %}
                     {% endif %}
                 </div>
             </div>
@@ -635,10 +699,10 @@
                并提供"回退为正式问题"。内容由 review.js 渲染（与 AJAX 翻页
                共用同一渲染函数，避免 SSR/AJAX 两套标记漂移）。 #}
             <details id="suppression-panel" class="suppression-panel px-1 hidden">
-                <summary class="text-[11px] text-muted-foreground cursor-pointer select-none hover:text-foreground">
+                <summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">
                     已抑制条目<span id="suppression-brief" class="ml-1.5 tabular-nums"></span>
                 </summary>
-                <p class="text-[11px] text-muted-foreground mt-1 leading-relaxed">
+                <p class="text-meta text-muted-foreground mt-1 leading-relaxed">
                     这些条目由降噪规则判定为不成立并已从问题清单中移除，原文与理由完整保留以备追溯与抽检；
                     如认为判定有误，可回退为正式问题交人工裁决。
                 </p>
@@ -648,8 +712,8 @@
             <!-- OCR text — 对抗审查: 默认全部展开(移除折叠按钮, GMP复核需要对照原文) -->
             <div class="flex flex-col">
                 <div class="flex items-center justify-between px-1 py-1.5">
-                    <h3 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">OCR 文本</h3>
-                    <span class="text-[11px] text-muted-foreground">第 {{ page }} 页</span>
+                    <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">OCR 文本</h3>
+                    <span class="text-meta text-muted-foreground">第 {{ page }} 页</span>
                 </div>
                 <div class="border-t border-border">
                     <div id="ocr-text" class="px-3 py-3 text-[12px] leading-[1.6] text-muted-foreground whitespace-pre-wrap font-mono" data-raw="{{ (ocr_raw_html or '') | e }}">{{ (ocr_text or '无 OCR 数据') | e }}</div>
@@ -660,8 +724,8 @@
             {% if measurements %}
             <div id="measurements-section" class="flex flex-col">
                 <div class="flex items-center justify-between px-1 py-1.5">
-                    <h3 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">参数矩阵</h3>
-                    <span id="measurements-shape" class="text-[11px] text-muted-foreground tabular-nums">{{ measurements|length }} × {{ matrix_columns|length }}</span>
+                    <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">参数矩阵</h3>
+                    <span id="measurements-shape" class="text-meta text-muted-foreground tabular-nums">{{ measurements|length }} × {{ matrix_columns|length }}</span>
                 </div>
                 <div class="matrix-container overflow-x-auto border-t border-border">
                     <table class="measurement-matrix w-full text-[12px] border-collapse">

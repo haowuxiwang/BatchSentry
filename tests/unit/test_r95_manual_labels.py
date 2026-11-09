@@ -31,7 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from core.finding_quality import normalize_finding, type_from_description
-from core.pipeline.stage3 import _overlap_covered_by
+from core.pipeline.stage3_dedup import _overlap_covered_by
 from core.rules.llm_checks import _llm_based_check, _system_prompt
 from core.rules.llm_finding_guard import review_llm_findings
 from core.rules.rule_doc import _check_completeness
@@ -733,7 +733,7 @@ class TestSameDateLiteralDedup:
         return {"page": 8, "description": desc, "ocr_text": ocr}
 
     def test_same_literal_on_same_page_is_deduped(self):
-        from core.pipeline.stage3 import _same_literal_covered_by
+        from core.pipeline.stage3_dedup import _same_literal_covered_by
 
         covered = {(8, "2015.6.03"): "llm_page"}
         f = self._cross(
@@ -745,7 +745,7 @@ class TestSameDateLiteralDedup:
         ) == "llm_page_same_literal"
 
     def test_different_literal_survives(self):
-        from core.pipeline.stage3 import _same_literal_covered_by
+        from core.pipeline.stage3_dedup import _same_literal_covered_by
 
         covered = {(8, "2015.6.03"): "llm_page"}
         f = self._cross("复核人签名日期 2016.7.04 早于生产日期")
@@ -755,7 +755,7 @@ class TestSameDateLiteralDedup:
 
     def test_non_date_claim_survives(self):
         """同字面量但类型不属日期主张 ⇒ 不套用（避免吞掉独立缺陷）。"""
-        from core.pipeline.stage3 import _same_literal_covered_by
+        from core.pipeline.stage3_dedup import _same_literal_covered_by
 
         covered = {(8, "2015.6.03"): "llm_page"}
         f = self._cross("签名栏日期 2015.6.03 旁的无姓名栏位")
@@ -763,7 +763,7 @@ class TestSameDateLiteralDedup:
 
     def test_rule_source_exempt(self):
         """规则层的日期条目不得被 LLM 同字面量条目吞掉（方向反了）。"""
-        from core.pipeline.stage3 import _same_literal_covered_by
+        from core.pipeline.stage3_dedup import _same_literal_covered_by
 
         covered = {(8, "2015.6.03"): "llm_page"}
         f = self._cross("2015.6.03 日期异常")
@@ -775,7 +775,7 @@ class TestSameDateLiteralDedup:
         #5 suspicious_date 与 #7 year_contradiction 的 OCR 文本都含
         2025.01.30，但 #7 讲的是 review 事件年份不一致 —— 是另一件事。
         """
-        from core.pipeline.stage3 import _same_literal_covered_by
+        from core.pipeline.stage3_dedup import _same_literal_covered_by
 
         covered = {(2, "2025.01.30"): "llm_page"}
         f = self._cross(

@@ -48,6 +48,7 @@ spike 实测（``docs/NOISE_REDUCTION_SPIKE.md``）：Paddle 与 MinerU **都不
 from __future__ import annotations
 
 import re
+from typing import Any, cast
 
 # ── 标签归一 ───────────────────────────────────────────────────────────────
 # 两后端的原始标签词汇表（实测枚举，见模块 docstring）：
@@ -256,7 +257,7 @@ def _rotation_of(pruned) -> int | None:
     if not isinstance(dpr, dict):
         return None
     try:
-        angle = int(dpr.get("angle"))
+        angle = int(cast("Any", dpr.get("angle")))
     except (TypeError, ValueError):
         return None
     return angle if angle in _ROTATIONS else None
@@ -394,6 +395,7 @@ def region_anchor(text: str, payload: dict) -> dict | None:
             best, best_key = r, key
     if best is None:
         return None
+    assert best_key is not None
     rotation = payload.get("space_rotation")
     rotation = rotation if rotation in _ROTATIONS else None
     ocr_bbox = best.get("bbox")

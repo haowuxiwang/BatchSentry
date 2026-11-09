@@ -401,7 +401,7 @@ console.log(JSON.stringify({
                 "n": 1,
                 "titles": [""],
                 "texts": ["3"],
-                "classes": ["text-[11px] tabular-nums text-muted-foreground"],
+                "classes": ["text-meta tabular-nums text-muted-foreground"],
             },
             "empty": {"n": 0, "titles": [], "texts": [], "classes": []},
         }

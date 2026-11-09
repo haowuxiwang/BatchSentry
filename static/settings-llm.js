@@ -98,6 +98,9 @@
       <div class="mt-3">
         <label class="field-label">接口地址（Base URL）</label>
         <input class="input" name="${esc(prov.name)}_base_url" value="${esc(prov.base_url)}" />
+        ${prov.name === "internal"
+          ? `<div class="muted" style="margin-top:4px">内网/私有部署网关：私网地址默认被安全策略拒绝，须先在环境变量 <code>PBC_ALLOWED_PRIVATE_HOSTS</code> 中精确登记 主机[:端口]。</div>`
+          : ""}
       </div>
       <div class="mt-3">
         <label class="field-label">API 密钥 <span class="muted">— 粘贴 ${esc(display(prov.name))} 的密钥</span></label>
@@ -456,5 +459,18 @@
     }
   }
 
-  Object.assign(S, { renderProviders });
+  // ============================================================
+  // B14-10: 思考模式控件回填
+  // 后端 GET 的 `llm.enable_thinking` 是 bool|None —— None = auto（不下发参数）。
+  // 控件三态与后端白名单（api/settings/write.py::_THINKING_MODES）一一对应；
+  // 提交由底部"保存全部设置"按 name="llm_enable_thinking" 自动收集。
+  // ============================================================
+  function syncEnableThinking() {
+    const el = document.getElementById("llm_enable_thinking");
+    if (!el) return;
+    const v = S.state.current?.llm?.enable_thinking;
+    el.value = v === true ? "true" : v === false ? "false" : "auto";
+  }
+
+  Object.assign(S, { renderProviders, syncEnableThinking });
 })();

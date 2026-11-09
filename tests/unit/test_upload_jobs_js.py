@@ -24,7 +24,9 @@ from __future__ import annotations
 
 from tests.js_harness import run_js_async
 
-FILES = ["status.js", "upload-jobs.js"]
+# TODO 0-86：纯渲染层已拆到 upload-jobs-render.js（window.PbcJobRows）。
+# 加载序必须与 templates/upload.html 一致：status.js → render → 入口。
+FILES = ["status.js", "upload-jobs-render.js", "upload-jobs.js"]
 
 # ⚠️ 加载序：DOM_STUB → 本桩 → status.js → upload-jobs.js。
 # 本模块在**模块作用域**就 `getElementById` 并调用 `loadHistory(1)`，

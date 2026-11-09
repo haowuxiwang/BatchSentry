@@ -294,6 +294,44 @@ class TestUploadDedup:
         )
         assert (await cursor.fetchone())[0] == 2
 
+    @pytest.mark.asyncio
+    async def test_deleted_job_does_not_block_reupload(self, client, tmp_path, test_db):
+        """0-18：已删除（软删除）的任务不应拦截相同 md5 重传。
+
+        删除后 jobs 行仍在（审计留存），去重查询必须按 `deleted_at IS NULL`
+        过滤，否则用户删了旧任务却仍被 409「已上传过」挡住。
+        """
+        pdf_path = self._make_pdf(tmp_path, "del.pdf", "deleted content")
+
+        with patch("api.jobs.launch_pipeline"):
+            with open(pdf_path, "rb") as f:
+                r1 = await client.post(
+                    "/api/jobs", files={"file": ("del.pdf", f, "application/pdf")}
+                )
+            job_id = r1.json()["job_id"]
+
+            # 置终态后删除（delete 拒绝活跃任务）
+            await test_db.execute(
+                "UPDATE jobs SET status = 'review' WHERE id = ?", (job_id,)
+            )
+            await test_db.commit()
+            dr = await client.delete(f"/api/jobs/{job_id}?keep_pdf=true")
+            assert dr.status_code == 200
+
+            with open(pdf_path, "rb") as f:
+                r2 = await client.post(
+                    "/api/jobs", files={"file": ("del.pdf", f, "application/pdf")}
+                )
+
+        assert r2.status_code == 200, "删除后同内容必须允许重传"
+        assert r2.json()["job_id"] != job_id
+        # 软删除行确实还在（审计可回溯），只是不参与去重
+        cursor = await test_db.execute(
+            "SELECT COUNT(*) FROM jobs WHERE id = ? AND deleted_at IS NOT NULL",
+            (job_id,),
+        )
+        assert (await cursor.fetchone())[0] == 1
+
 
 class TestStatsOverview:
     """GET /api/jobs/stats/overview。"""

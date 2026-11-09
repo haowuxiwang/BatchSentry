@@ -124,7 +124,7 @@
 
         const info = document.createElement("span");
         info.className =
-          "ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums";
+          "ml-auto shrink-0 text-meta text-muted-foreground tabular-nums";
         info.textContent = `${s.entries} 条 · v${s.version}`;
 
         row.appendChild(cb);
@@ -452,6 +452,7 @@
     // 现改为：只呈现后端回传的事实（`current.llm.auto_activated`）。
     const providers = S.state.current.llm.providers || [];
     S.renderProviders(providers, S.state.activeProvider);
+    S.syncEnableThinking();
     fillOcrForm();
     syncKbInjectToggle();
     S.fillFeishuForm();

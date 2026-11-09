@@ -683,9 +683,9 @@ try:
     #
     #     ⚠️ 判据必须**与文件位置无关**（2026-09-30 修）。原实现只在
     #     `upload.js` / `review.js` 里找标记，但 #127 的消费逻辑随后被拆进
-    #     `upload-jobs.js`（`job.failed_pages` 在 518 行、`["error",
-    #     "partial_review"].includes(st)` 在 583 行）与
-    #     `review-pageinfo.js`（`structured._error` 在 88 行）⇒ 断言**假红**。
+    #     `upload-jobs.js` 的 `buildMetaLine` / `renderJobRow`（TODO 0-86 再拆到
+    #     `upload-jobs-render.js`）与 `review-pageinfo.js` 的 `updatePageLevelUI`
+    #     ⇒ 断言**假红**。
     #     要证明的是上面那条**分发事实**，不是"修复住在哪个文件里"；
     #     把位置写进判据，等于让一次纯模块化重构把发版门禁变成噪声（"狼来了"）。
     #     护栏：tests/unit/test_e2e_status_js.py::TestE2e127VisibilityJudgeIsLocationIndependent
@@ -702,7 +702,7 @@ try:
 
     section("Frontend #127 Visibility (shipped bundle)")
     try:
-        up = _served_js(["/static/upload.js", "/static/upload-jobs.js"])
+        up = _served_js(["/static/upload.js", "/static/upload-jobs-render.js", "/static/upload-jobs.js"])
         # upload 页必须真的消费失败页与失败原因（文本级，成立即说明控制流消费了它们）
         checks = {
             "failed_pages_rendered": "job.failed_pages" in up,

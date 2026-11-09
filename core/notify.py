@@ -44,10 +44,12 @@ import hmac
 import json
 import logging
 import time
+from typing import Any
 
-import requests
+import requests  # type: ignore[import-untyped]
 
 from core.zh_map import zh_severity
+from db.audit import insert_audit
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +168,7 @@ def build_text_message(
     else:
         lines.append(f"错误：{error_message[:500] or '(无详细信息)'}")
     text = "\n".join(lines)
-    payload = {"msg_type": "text", "content": {"text": text}}
+    payload: dict[str, Any] = {"msg_type": "text", "content": {"text": text}}
     # 20KB 是"请求体"硬限制（含 JSON 结构开销），截断余量留 256B
     if len(text.encode("utf-8")) > _MAX_PAYLOAD_BYTES - 256:
         text = text.encode("utf-8")[:_MAX_PAYLOAD_BYTES - 512].decode(
@@ -502,9 +504,9 @@ async def _notify_job_locked(job_id: str, status: str, cfg: dict) -> None:
             )
         from db.client import get_db as _db
         audit_db = await _db()
-        await audit_db.execute(
-            "INSERT INTO audit_log (job_id, action, detail) VALUES (?, ?, ?)",
-            (job_id, "feishu_notify", f"status={status} ok={ok} {detail}"),
+        await insert_audit(
+            audit_db, job_id, "feishu_notify",
+            detail=f"status={status} ok={ok} {detail}",
         )
         await audit_db.commit()
         if ok:

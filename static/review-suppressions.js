@@ -43,19 +43,19 @@
           )
           .join("；");
         const action = e.reverted
-          ? `<span class="text-[11px] text-muted-foreground">· 已回退为正式问题</span>`
+          ? `<span class="text-meta text-muted-foreground">· 已回退为正式问题</span>`
           : `<button onclick="revertSuppression(event, ${e.id})"
-                     class="btn-press focus-ring text-[11px] font-medium text-foreground hover:text-muted-foreground">
+                     class="btn-press focus-ring text-meta font-medium text-foreground hover:text-muted-foreground">
                  回退为正式问题
                </button>`;
         return `<div class="border-b border-border last:border-b-0 py-2 px-1" id="suppression-${e.id}">
           <div class="flex items-center gap-2 mb-0.5">
             <span class="text-[12px] font-medium text-foreground">${esc(e.type_zh || e.type || "")}</span>
-            <span class="text-[11px] text-muted-foreground uppercase tracking-wider ml-auto">${esc(e.severity || "")}</span>
+            <span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">${esc(e.severity || "")}</span>
           </div>
           <p class="text-[12px] text-muted-foreground leading-relaxed break-words">${esc(e.description || "")}</p>
-          <p class="text-[11px] text-muted-foreground mt-1 leading-relaxed">抑制理由：${esc(e.reason || "")}</p>
-          ${evText ? `<p class="text-[11px] text-muted-foreground mt-0.5 font-mono break-words">命中证据：${esc(evText)}</p>` : ""}
+          <p class="text-meta text-muted-foreground mt-1 leading-relaxed">抑制理由：${esc(e.reason || "")}</p>
+          ${evText ? `<p class="text-meta text-muted-foreground mt-0.5 font-mono break-words">命中证据：${esc(evText)}</p>` : ""}
           <div class="action-btns mt-1 flex items-center gap-2">${action}</div>
         </div>`;
       })

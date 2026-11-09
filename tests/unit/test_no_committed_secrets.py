@@ -220,3 +220,126 @@ def test_config_json_is_gitignored():
         ".gitignore 不再忽略 config.json —— 真实密钥会被提交，"
         "而本护栏刻意不扫该文件（见 test_scan_scope_covers_repo_root_scripts）"
     )
+
+
+# ── 内部标识（私有模型名 / 内网网关 / 内部密钥）不得入库 ─────────────
+#
+# 由来（2026-11-04 实测）：内部主用模型名以明文出现在 **4 个被跟踪文件**里，
+# 而既有 `_KEY_RE`（`sk-` + ≥32 位连续字母数字）认不出它 —— 不是 `sk-` 形态；
+# 本轮提供的内部密钥形态是 `sk-` + 下划线/连字符混合，**同样**不被该口径覆盖
+# （`sk-` 后第 20 位即遇 `_`）。⇒ 既有护栏对"内部标识"整体是盲区。
+#
+# **本段只存 SHA-256 指纹，绝不存明文**：本文件自身被跟踪，写明文等于把要防的
+# 东西再写进仓库一次（与 `_LEAKED_KEY_SHA256` 同一教训：R131 实测发现"两段拼接"
+# 仍把真串放进了公开树）。
+#
+# 口径与边界如实声明：只做**整 token 精确**比对（归一化仅"小写 + 去首尾标点"，
+# 并按 `:` `/` 拆出前缀别名）。因此：
+#   - 能抓"原样写进注释 / 文档 / 配置 / 前端常量"
+#   - **抓不到**逐字符拼接、Base64、转义等变形；也抓不到未登记的新内部标识
+# 与 `sk-` 扫描一样，本段全绿**不**等于"仓库里没有任何内部标识"。
+_INTERNAL_IDENT_SHA256 = {
+    # 内部主用模型名（小写归一后比对）
+    "66fc7c05143b6b14bc5f3b1320f659fb199bab4f62966a477a2271f96e129be9": "内部主用模型名",
+    # 内部网关地址
+    "c6102bd882ef2f19188bf4f7f974f94b1180e788e5d8e2734878c4157ca8615b": "内部网关地址",
+}
+
+# 内部密钥（本轮使用过、已轮换）—— 形态带 `_` / `-`，`_KEY_RE` 认不出，单独按指纹守。
+_INTERNAL_KEY_SHA256 = {
+    "d9f643d15d210d07acc2cf88a48784d41b6c73900ffcc6308ec95ed1673f0021": "内部密钥（已轮换）",
+    "dd9a17e4b16ec1701a74d50c8ebc08337f7b8a67ac7dc7a2c31100e3f5f12cf3": "内部密钥（已轮换）",
+}
+
+# 候选 token：覆盖模型名（含 `.` `-` `:` 前缀）与 IPv4 点分形态
+_IDENT_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{3,}")
+# 候选密钥：比 `_KEY_RE` 宽（接受 `_` / `-`），但只与**指纹表**比对，不判真假
+_KEY_TOKEN_RE = re.compile(r"sk-[A-Za-z0-9_-]{16,}")
+
+
+def _ident_variants(token: str):
+    """一个 token 的比对变体：原样 + 按 `:` `/` 拆出的片段，统一小写去首尾标点。"""
+    for part in {token, *re.split(r"[:/]", token)}:
+        cleaned = part.strip(" .-:").lower()
+        if cleaned:
+            yield cleaned
+
+
+def find_internal_identifiers(text: str, known: dict[str, str] | None = None) -> list[str]:
+    """返回文本中命中的内部标识**标签**（只返回标签，不返回明文）。"""
+    table = _INTERNAL_IDENT_SHA256 if known is None else known
+    hits = []
+    for m in _IDENT_TOKEN_RE.finditer(text):
+        for v in _ident_variants(m.group(0)):
+            label = table.get(hashlib.sha256(v.encode()).hexdigest())
+            if label:
+                hits.append(label)
+    return hits
+
+
+def find_internal_keys(text: str, known: dict[str, str] | None = None) -> list[str]:
+    """返回文本中命中**已登记**内部密钥的标签（只返回标签，不返回明文）。"""
+    table = _INTERNAL_KEY_SHA256 if known is None else known
+    hits = []
+    for m in _KEY_TOKEN_RE.finditer(text):
+        label = table.get(hashlib.sha256(m.group(0).encode()).hexdigest())
+        if label:
+            hits.append(label)
+    return hits
+
+
+def test_no_internal_identifier_in_source_tree():
+    """源码/文档树不得出现**已登记**的内部标识与内部密钥（只报标签与位置）。"""
+    offenders = []
+    for rel in _scanned_files():
+        text = _read(rel)
+        if text is None:
+            continue
+        labels = find_internal_identifiers(text) + find_internal_keys(text)
+        if labels:
+            offenders.append(f"{rel.as_posix()}  →  {sorted(set(labels))}")
+    assert not offenders, (
+        "以下被跟踪文件里出现了内部标识（模型名 / 内网地址 / 内部密钥）。"
+        "请改为占位表述（如「内部模型」）或从环境变量读取：\n  "
+        + "\n  ".join(offenders)
+    )
+
+
+# ── 防空转：阳性 / 阴性对照 ────────────────────────────────────────────
+
+
+def test_internal_identifier_scan_positive_control():
+    """阳性对照：护栏必须真的会报。
+
+    合成串**不是**真实标识（且本文件不含真实明文，只含指纹）：
+    临时把它注册进 `known` ⇒ 必须命中；不注册 ⇒ 必须不命中。
+    """
+    synthetic = "internal-" + "synthetic-" + "placeholder-42"
+    digest = hashlib.sha256(synthetic.lower().encode()).hexdigest()
+    assert find_internal_identifiers(synthetic, known={digest: "合成标识"}) == ["合成标识"]
+    assert not find_internal_identifiers(synthetic), "未登记的串不应命中（防假阳性）"
+    # 阴性对照：公开模型名 / 普通 IP 段不得命中
+    assert not find_internal_identifiers("Qwen3-VL-32B-Instruct")
+    assert not find_internal_identifiers("192.168.1.20")
+
+
+def test_internal_key_scan_positive_control():
+    """阳性对照：`sk-` 形态（含 `_`/`-`）的**已登记**密钥必须被认出。
+
+    用合成串 + 临时指纹表，同样不在本文件写真实明文。
+    """
+    synthetic = "sk-" + "synthetic" + "_" + "placeholder" + "-" + "0123456789"
+    digest = hashlib.sha256(synthetic.encode()).hexdigest()
+    assert find_internal_keys(synthetic, known={digest: "合成密钥"}) == ["合成密钥"]
+    assert not find_internal_keys(synthetic), "未登记的串不应命中（防假阳性）"
+    # 阴性对照：测试夹具形态（未登记）不得命中
+    assert not find_internal_keys("sk-test-key-for-unit-test-only")
+
+
+def test_internal_identifier_guard_is_not_vacuous():
+    """反空转：指纹表不得为空，且扫描范围必须覆盖**真实发生过泄漏的文件**。"""
+    assert _INTERNAL_IDENT_SHA256, "内部标识指纹表为空 ⇒ 检查恒为绿"
+    assert _INTERNAL_KEY_SHA256, "内部密钥指纹表为空 ⇒ 检查恒为绿"
+    scanned = {rel.as_posix() for rel in _scanned_files()}
+    for expected in ("docs/TODO.md", "tests/e2e_proc.py", "tests/unit/test_no_committed_secrets.py"):
+        assert expected in scanned, f"{expected} 未进入扫描范围（真实泄漏正是发生在这类文件里）"

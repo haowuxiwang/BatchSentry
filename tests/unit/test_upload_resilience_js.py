@@ -16,7 +16,8 @@ from __future__ import annotations
 from tests.js_harness import run_js_async
 
 UPLOAD_FILES = ["status.js", "upload.js"]
-JOBS_FILES = ["status.js", "upload-jobs.js"]
+# TODO 0-86：入口依赖纯渲染层（window.PbcJobRows），须按模板顺序先加载。
+JOBS_FILES = ["status.js", "upload-jobs-render.js", "upload-jobs.js"]
 
 # ── upload.js：三个加载期必需元素 ─────────────────────────────────────
 _UPLOAD_STUB = r"""

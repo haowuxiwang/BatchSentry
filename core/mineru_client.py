@@ -26,7 +26,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-import requests
+import requests  # type: ignore[import-untyped]
 
 # OCRCancelled 定义在 ocr_client（failover 链据此放行取消、不切备选）；
 # MinerU 轮询线程内同样用它在用户取消时中止阻塞等待
@@ -945,7 +945,7 @@ def _content_text(block: dict) -> str:
         return " ".join(parts).strip()
     if not isinstance(content, dict):
         return ""
-    parts: list[str] = []
+    parts = []
     for key, val in content.items():
         if isinstance(val, list):
             for item in val:
@@ -1065,6 +1065,7 @@ def run_ocr(
     finally:
         if job_id:
             ocr_job_id_var.reset(_token)
+    raise RuntimeError(f"[MinerU] run_ocr retry loop exhausted: {pdf_path}")
 
 
 def split_pdf(pdf_path: str, slice_pages: int) -> tuple[int, list[tuple[int, str]]]:
@@ -1110,7 +1111,7 @@ def run_ocr_pages(
     page_nums: list[int],
     batch_size: int = 3,
     job_id: str = "",
-) -> list[tuple[int, str]]:
+) -> list[tuple[int, str, int]]:
     """对指定页号做小批量切片重跑 OCR（OCR 完整性抗挫折）。
 
     背景：MinerU 服务端处理超大 PDF（百 MB 级、数十页）时存在丢页缺陷 —

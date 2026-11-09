@@ -6,12 +6,14 @@ import time
 from dataclasses import replace
 from typing import Optional
 
+import httpx
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
 from config import config, load_feishu_config
 from core.security import is_local_request, validate_external_url
 from db.client import get_db
+from db.audit import insert_audit
 from api.settings import router
 from api.settings.read import _mask
 
@@ -36,13 +38,55 @@ async def _audit_llm_test(provider: str, action: str, detail: str) -> None:
     """审计：provider 测试结果写 audit_log（job_id='system'，与 feishu_test 同模式）。"""
     try:
         db = await get_db()
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES ('system', ?, ?, datetime(\'now\',\'localtime\'))",
-            (action, detail),
-        )
+        await insert_audit(db, "system", action, detail=detail)
         await db.commit()
     except Exception as e:
         logger.warning(f"[settings] audit write failed ({action}): {e}")
+
+
+#: `GET /models` 探测的超时（秒）。与 chat ping 的 8s 对齐。
+_MODELS_PROBE_TIMEOUT = 8.0
+
+
+def _models_probe_url(base_url: str) -> str:
+    """`<base_url>` → `<base_url>/models`（OpenAI 兼容网关的 base_url 已含 /v1）。"""
+    return base_url.strip().rstrip("/") + "/models"
+
+
+async def _probe_models_endpoint(cfg) -> tuple[bool | None, str]:
+    """用 `GET <base_url>/models` 做**只读**连通探测（不消耗生成配额）。
+
+    返回：
+      - ``(True, "")``：连通且鉴权通过；
+      - ``(False, reason)``：确定性失败（鉴权/网络）—— 不再回落；
+      - ``(None, "")``：端点不可用（404/405）或协议非 openai —— 回落 chat ping。
+
+    只发 HEAD 之外的只读请求，且**不记录**返回的模型清单（清单可能含内部
+    模型命名，属内部信息，不进审计/日志）。
+    """
+    base = (cfg.base_url or "").strip()
+    if not base or (cfg.protocol or "openai").strip().lower() != "openai":
+        return None, ""
+    try:
+        async with httpx.AsyncClient(
+            timeout=_MODELS_PROBE_TIMEOUT, follow_redirects=False,
+        ) as client:
+            resp = await client.get(
+                _models_probe_url(base),
+                headers={"Authorization": f"Bearer {cfg.api_key}"},
+            )
+    except httpx.TimeoutException:
+        return False, f"请求超时（{int(_MODELS_PROBE_TIMEOUT)}s）"
+    except Exception as e:
+        return False, f"无法连接到 Base URL（{e.__class__.__name__}）"
+    if resp.status_code == 200:
+        return True, ""
+    if resp.status_code == 401:
+        return False, "API Key 无效或已过期"
+    if resp.status_code == 403:
+        return False, "访问被拒绝（可能 Key 无此模型权限）"
+    # 网关未实现 /models、或返回 5xx：不足以判定，回落真实 chat ping。
+    return None, ""
 
 
 @router.post("/api/settings/test_provider")
@@ -97,6 +141,38 @@ async def test_provider(req: TestProviderRequest, request: Request):
             "reason": "API 密钥未配置",
         }
 
+    # 优先只读探测：GET <base_url>/models 不消耗生成配额（内网网关常见需求：
+    # 27B 级模型的每次 chat 都有实测延迟）。端点不可用时再回落 chat ping。
+    probe_start = time.time()
+    models_ok, models_reason = await _probe_models_endpoint(cfg)
+    if models_ok is not None:
+        elapsed_ms = int((time.time() - probe_start) * 1000)
+        if models_ok:
+            await _audit_llm_test(
+                name, "llm_test_ok",
+                f"provider={name} model={cfg.model} probe=models "
+                f"latency_ms={elapsed_ms}",
+            )
+            return {
+                "ok": True,
+                "provider": name,
+                "model": cfg.model,
+                "latency_ms": elapsed_ms,
+                "probe": "models",
+                "reason": "",
+            }
+        await _audit_llm_test(
+            name, "llm_test_failed",
+            f"provider={name} model={cfg.model} probe=models "
+            f"reason={models_reason[:200]}",
+        )
+        return {
+            "ok": False,
+            "provider": name,
+            "probe": "models",
+            "reason": models_reason,
+        }
+
     # 用临时 adapter 测试，不影响全局单例（LLMClient 从 config 读配置，
     # 无法注入覆盖值 — 这里直接用覆盖后的 cfg 构建 adapter）
     from llm.adapters import get_adapter
@@ -119,6 +195,7 @@ async def test_provider(req: TestProviderRequest, request: Request):
             "provider": name,
             "model": cfg.model,
             "latency_ms": elapsed_ms,
+            "probe": "chat",
             "reason": "",
         }
     except Exception as e:
@@ -144,6 +221,7 @@ async def test_provider(req: TestProviderRequest, request: Request):
         return {
             "ok": False,
             "provider": name,
+            "probe": "chat",
             "reason": reason,
         }
 
@@ -210,9 +288,9 @@ async def test_feishu(req: TestFeishuRequest, request: Request):
         try:
             from db.client import get_db
             db = await get_db()
-            await db.execute(
-                "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES ('system', 'feishu_test', ?, datetime(\'now\',\'localtime\'))",
-                (f"mode=app_bot ok={ok} {detail}",),
+            await insert_audit(
+                db, "system", "feishu_test",
+                detail=f"mode=app_bot ok={ok} {detail}",
             )
             await db.commit()
         except Exception:
@@ -241,23 +319,23 @@ async def test_feishu(req: TestFeishuRequest, request: Request):
     try:
         from db.client import get_db
         db = await get_db()
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES ('system', 'feishu_test', ?, datetime(\'now\',\'localtime\'))",
-            (f"mode=webhook ok={ok} {detail}",),
+        await insert_audit(
+            db, "system", "feishu_test",
+            detail=f"mode=webhook ok={ok} {detail}",
         )
         await db.commit()
     except Exception:
         pass
     if ok:
         return {"ok": True, "reason": ""}
-    hint = {
+    hint_map = {
         "code=19021": "签名校验失败（检查 secret 与本机时间）",
         "code=19024": "消息不含群关键词（请在群机器人里加关键词 BatchSentry）",
         "code=19022": "IP 白名单校验失败（改用签名校验）",
         "code=9499": "消息体超过 20KB（请联系开发者）",
         "code=11232": "触发频率限制（稍后再试）",
     }
-    for k, v in hint.items():
+    for k, v in hint_map.items():
         if k in detail:
             detail = v
             break

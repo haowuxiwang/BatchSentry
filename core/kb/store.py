@@ -54,10 +54,10 @@ def _load_all() -> dict[str, dict]:
         # self-contained citation without a second lookup.
         title = payload.get("title", "")
         kind = payload.get("text_kind", "original")
-        for e in payload.get("entries", []):
-            e.setdefault("source_id", sid)
-            e["source_title"] = title
-            e["text_kind"] = kind
+        for entry in payload.get("entries", []):
+            entry.setdefault("source_id", sid)
+            entry["source_title"] = title
+            entry["text_kind"] = kind
         loaded[sid] = payload
         logger.info(
             "[kb] loaded %s@%s: %d entries (kind=%s lang=%s)",

@@ -28,7 +28,9 @@ from __future__ import annotations
 import logging
 import re
 
+from core.blank_value import is_struck
 from core.rules.parsing import _parse_spec
+from core.record_type import is_cleaning
 
 logger = logging.getLogger(__name__)
 
@@ -82,21 +84,25 @@ def _is_choice_spec(spec) -> bool:
 
 
 def _iter_params(page: dict):
-    """产出 (step, param) —— 仅 dict 元素（_normalize_pages 已兜底，双保险）。"""
+    """产出 (step, param) —— 仅 dict 元素；原页划线作废的项跳过（B12-4）。"""
     for step in page.get("steps") or []:
+        if is_struck(step):
+            continue
         for p in step.get("parameters") or []:
-            if isinstance(p, dict):
+            if isinstance(p, dict) and not is_struck(p):
                 yield step, p
 
 
 def _iter_measurement_cols(page: dict):
-    """产出 (step, col_name, cell) —— 参数矩阵列单元格。"""
+    """产出 (step, col_name, cell) —— 参数矩阵列单元格（划线行跳过）。"""
     for step in page.get("steps") or []:
+        if is_struck(step):
+            continue
         for m in step.get("measurements") or []:
-            if not isinstance(m, dict):
+            if not isinstance(m, dict) or is_struck(m):
                 continue
             for col, cell in (m.get("values") or {}).items():
-                if isinstance(cell, dict):
+                if isinstance(cell, dict) and not is_struck(cell):
                     yield step, str(col), cell
 
 
@@ -104,12 +110,37 @@ def _iter_measurement_cols(page: dict):
 # R11 —— 物料平衡/收率（mass_balance）
 # ===========================================================================
 
-_BALANCE_KEYWORDS = ("收率", "物料平衡", "平衡率", "得率", "回收率", "收得率")
+_BALANCE_TERMS_RE = re.compile(r"收率|物料平衡|平衡率|得率|回收率|收得率")
+
+#: 清洗段**不含「回收率」**：清洁验证/取样方法里的"回收率"是分析方法指标，
+#: 不是物料回收率（实测清洗指令页的"回收甲醇投料量"与"取样回收率"均会命中
+#: 旧词表 ⇒ 稳定误报 mass_balance）。清洗段只认明确的物料平衡词。
+#: ⚠️ 不能用 `"收率" in name` 做排除 —— "回收率"里**包含**"收率"子串，
+#: 子串判定无法表达"排除回收率"。`(?<!回)收率` 才是正确的排除方式。
+_CLEANING_BALANCE_TERMS_RE = re.compile(
+    r"(?<!回)收率|物料平衡|平衡率|得率|收得率"
+)
 
 # 工序文本里"声明"了收率/物料平衡要求（如「浓缩滤液收率应≥50%」）
 _BALANCE_DECL_RE = re.compile(
     r"(收率|物料平衡|平衡率|得率|回收率)[^。；;\n]{0,16}?[≥≤<>]=?\s*\d"
 )
+#: 同上：清洗段的"回收率"不得触发声明判定（`收率` 是 `回收率` 的子串）。
+_CLEANING_BALANCE_DECL_RE = re.compile(
+    r"((?<!回)收率|物料平衡|平衡率|得率)[^。；;\n]{0,16}?[≥≤<>]=?\s*\d"
+)
+
+
+def _balance_terms(page: dict) -> tuple[re.Pattern, re.Pattern]:
+    """按文书类型返回（关键词正则, 声明正则）。
+
+    清洗段剔除「回收率」；生产段保持原口径（溶剂回收率等仍参与物料平衡）。
+    返回正则而非字符串元组，是因为"排除回收率"需要负向断言 ——
+    子串包含判定会把 `回收率` 里的 `收率` 也算命中。
+    """
+    if is_cleaning(page.get("record_type") or "production"):
+        return _CLEANING_BALANCE_TERMS_RE, _CLEANING_BALANCE_DECL_RE
+    return _BALANCE_TERMS_RE, _BALANCE_DECL_RE
 
 #: 领用/使用/损耗三列表（实测 sy p9「PE袋使用的物料平衡计算」）：
 #: 结构化参数名形如「透明PE袋(1100×700) 领用数」，value 尾部才是数量
@@ -118,7 +149,7 @@ _BALANCE_ROW_RE = re.compile(r"^(?P<item>.*?)\s*(领用数|使用数|损耗数)$
 _TRAILING_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*$")
 
 
-def _trailing_number(text: str) -> float | None:
+def _trailing_number(text: str | None) -> float | None:
     """取字符串尾部的数字（`0309 20` → 20；`30` → 30）。"""
     m = _TRAILING_NUM_RE.search(_norm_value(text))
     return float(m.group(1)) if m else None
@@ -195,6 +226,8 @@ def _check_mass_balance(pages: list[dict]) -> list[dict]:
     findings: list[dict] = []
     for page in pages:
         pno = page["page"]
+        # P0：清洗段剔除「回收率」（分析方法指标，非物料回收率）
+        terms, decl_re = _balance_terms(page)
         declared_in_text = False
         has_balance_param = False
         #: 结构化里确实解析出了「领用/使用/损耗」行（有读数）⇒ 以结构化为准，
@@ -202,7 +235,7 @@ def _check_mass_balance(pages: list[dict]) -> list[dict]:
         structured_rows_seen = False
         for step in page["steps"]:
             op = _norm_value(step.get("operation"))
-            if op and _BALANCE_DECL_RE.search(op):
+            if op and decl_re.search(op):
                 declared_in_text = True
             step_no = step.get("step_no", "?")
             rows: dict[str, dict] = {}
@@ -224,7 +257,7 @@ def _check_mass_balance(pages: list[dict]) -> list[dict]:
                             == "handwritten"
                         )
                     continue
-                if not name or not any(k in name for k in _BALANCE_KEYWORDS):
+                if not name or not terms.search(name):
                     continue
                 has_balance_param = True
                 value = _norm_value(p.get("value"))

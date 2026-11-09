@@ -297,6 +297,125 @@ class TestLlmAuditLog:
             r = await c.get("/api/jobs/audit-job/llm_audit")
         assert r.status_code == 403
 
+    # ── TODO 0-86①：Token 用量汇总（全量、NULL 口径、by_model 排序） ──
+
+    @staticmethod
+    async def _seed_llm(db, rows):
+        """rows: (provider, model, prompt, completion, total, success)。"""
+        await db.executemany(
+            "INSERT INTO llm_call_audit (job_id, page, stage, provider, protocol, "
+            "model, prompt_tokens, completion_tokens, total_tokens, success) "
+            "VALUES ('review-job', 1, 'page_analysis', ?, 'openai', ?, ?, ?, ?, ?)",
+            rows,
+        )
+        await db.commit()
+
+    @pytest.mark.asyncio
+    async def test_llm_audit_summary_covers_all_rows_regardless_of_limit(
+        self, review_client, test_db
+    ):
+        """summary 必须是全量聚合：`limit` 只截断 entries。
+
+        这是成本可见性的核心 —— 只对 entries 求和会让「200 条之外还有 2000
+        条」的任务看起来便宜得多。
+        """
+        await self._seed_llm(test_db, [
+            ("deepseek", "deepseek-chat", 100, 50, 150, 1),
+            ("deepseek", "deepseek-chat", 200, 100, 300, 1),
+            ("deepseek", "deepseek-chat", 300, 150, 450, 1),
+        ])
+        r = await review_client.get("/api/jobs/review-job/llm_audit?limit=1")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["count"] == 1, "limit 应只截断 entries"
+        assert data["summary"] == {
+            "calls": 3,
+            "success": 3,
+            "failed": 0,
+            "prompt_tokens": 600,
+            "completion_tokens": 300,
+            "total_tokens": 900,
+            "by_model": [{
+                "provider": "deepseek",
+                "model": "deepseek-chat",
+                "calls": 3,
+                "prompt_tokens": 600,
+                "completion_tokens": 300,
+                "total_tokens": 900,
+            }],
+        }
+
+    @pytest.mark.asyncio
+    async def test_llm_audit_summary_null_tokens_and_failures(
+        self, review_client, test_db
+    ):
+        """NULL token 不计入求和（保留 null），但失败调用计入 calls/failed。"""
+        await self._seed_llm(test_db, [
+            ("deepseek", "deepseek-chat", None, None, None, 1),   # 上游未返回用量
+            ("deepseek", "deepseek-chat", None, None, None, 0),   # 失败且无用量
+            ("deepseek", "deepseek-chat", 120, 80, 200, 1),
+        ])
+        s = (await review_client.get(
+            "/api/jobs/review-job/llm_audit")).json()["summary"]
+        assert s["calls"] == 3, "失败调用也是一次调用"
+        assert s["success"] == 2 and s["failed"] == 1
+        assert s["prompt_tokens"] == 120, "NULL 不得被当成 0 混入求和"
+        assert s["completion_tokens"] == 80
+        assert s["total_tokens"] == 200
+        assert s["by_model"][0]["calls"] == 3
+        assert s["by_model"][0]["total_tokens"] == 200
+
+    @pytest.mark.asyncio
+    async def test_llm_audit_summary_all_null_tokens_is_null(
+        self, review_client, test_db
+    ):
+        """全部无用量记录 ⇒ token 汇总为 null（前端显示「—」），不是 0。"""
+        await self._seed_llm(test_db, [
+            ("deepseek", "deepseek-chat", None, None, None, 1),
+        ])
+        s = (await review_client.get(
+            "/api/jobs/review-job/llm_audit")).json()["summary"]
+        assert s["calls"] == 1
+        assert s["prompt_tokens"] is None
+        assert s["completion_tokens"] is None
+        assert s["total_tokens"] is None
+        assert s["by_model"][0]["total_tokens"] is None
+
+    @pytest.mark.asyncio
+    async def test_llm_audit_summary_empty(self, review_client):
+        """无调用 ⇒ 0 次、token 为 null、by_model 空（不 500）。"""
+        s = (await review_client.get(
+            "/api/jobs/review-job/llm_audit")).json()["summary"]
+        assert s == {
+            "calls": 0,
+            "success": 0,
+            "failed": 0,
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "total_tokens": None,
+            "by_model": [],
+        }
+
+    @pytest.mark.asyncio
+    async def test_llm_audit_summary_by_model_order(self, review_client, test_db):
+        """按 token 总量倒序；同量按调用次数倒序；再同按 provider/model 升序。"""
+        await self._seed_llm(test_db, [
+            ("p", "big", 300, 300, 600, 1),
+            ("p", "small", 37, 38, 75, 1),
+            ("p", "small", 37, 38, 75, 1),
+            ("p", "small", 37, 38, 75, 1),
+            ("p", "small", 37, 38, 75, 1),
+            ("p", "small2", 37, 38, 75, 1),
+            ("p", "small2", 37, 38, 75, 1),
+            ("p", "small2", 37, 38, 75, 1),
+            ("p", "small2", 37, 38, 75, 1),
+            ("p", "micro", 10, 10, 20, 1),
+        ])
+        got = (await review_client.get(
+            "/api/jobs/review-job/llm_audit")).json()["summary"]["by_model"]
+        assert [m["model"] for m in got] == ["big", "small", "small2", "micro"]
+        assert [m["total_tokens"] for m in got] == [600, 300, 300, 20]
+
 
 class TestPageExemption:
     """POST /api/jobs/{id}/pages/{page}/exemption — 门禁 2 人工豁免。"""

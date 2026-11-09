@@ -160,7 +160,7 @@ class TestPersistedLlmNoise:
             "'执行人与检查人均为同一人', 'llm_page', 'pending')")
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         res = await _suppress_persisted_llm_noise(db, "job-doc")
         assert res["deleted"] == 1
@@ -182,7 +182,7 @@ class TestPersistedLlmNoise:
                 (ftype, sev, desc))
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         res = await _suppress_persisted_llm_noise(db, "job-doc")
         assert res["deleted"] == 1
@@ -207,7 +207,7 @@ class TestPersistedLlmNoise:
                 (sev, desc, source))
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         res = await _suppress_persisted_llm_noise(db, "job-doc")
         assert res["deleted"] == 1
@@ -230,7 +230,7 @@ class TestPersistedLlmNoise:
             "'复核日期 2015.6.03 早于 2000 年', 'llm_page', 'pending')")
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
 
@@ -248,7 +248,7 @@ class TestPersistedLlmNoise:
             "'PE袋物料平衡数据异常，使用数可能大于领用数', 'llm_cross', 'pending')")
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
         rows = [dict(r) for r in await (
@@ -270,7 +270,7 @@ class TestPersistedLlmNoise:
             "'第4页 损耗原因需确认', 'llm_cross', 'pending')")
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
 
@@ -295,7 +295,7 @@ class TestPersistedLlmNoise:
             "'llm_page', 'pending')")
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
         rows = [dict(r) for r in await (
@@ -319,12 +319,202 @@ class TestPersistedLlmNoise:
             "'复核日期2015.6.03早于当前年份超过10年', 'llm_page', 'pending')")
         await db.commit()
 
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
 
+    async def test_rule_unreadable_completeness_covers_same_label(self, doc_db):
+        """B12-9：规则层已判同栏「只识别到日期」⇒ LLM 同栏 completeness 是第二张卡。
+
+        实测 r12/r13 p12：规则层 `completeness`+`unreadable` 进核对集，
+        LLM 仍以 warning 说同一件事留在主清单。判据只到精确同类型 + 同栏名。
+        """
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 12, 'completeness', 'info', "
+            "'第12页 「负责人」栏只识别到日期（2015.07.21），没有签名姓名', "
+            "'label=负责人 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 12, 'completeness', 'warning', "
+            "'工序负责人签名栏有日期但无签名人姓名。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
+        rows = [dict(r) for r in await (
+            await db.execute(
+                "SELECT source FROM findings WHERE job_id='job-doc'")
+        ).fetchall()]
+        assert [r["source"] for r in rows] == ["rule"], "规则层的诚实判据必须保留"
+
+    async def test_rule_unreadable_completeness_other_label_keeps_llm(self, doc_db):
+        """反向控制：规则层说的是**另一栏**（接料者）⇒ 不得吞掉负责人的 LLM 条目。"""
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 5, 'completeness', 'info', "
+            "'第5页 「接料者」栏只识别到日期（09:50），没有签名姓名', "
+            "'label=接料者 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 5, 'completeness', 'warning', "
+            "'工序负责人签名栏有日期但无签名人姓名。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
+
+    async def test_rule_readable_completeness_does_not_suppress(self, doc_db):
+        """反向控制：规则层**没判**证据不足（`evidence_strength` 为空）⇒ 不压 LLM。"""
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, source, status) VALUES ('job-doc', 12, 'completeness', "
+            "'warning', '第12页 「负责人」栏签名缺失', "
+            "'label=负责人 date_only=1', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 12, 'completeness', 'warning', "
+            "'工序负责人签名栏有日期但无签名人姓名。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
+
+    async def test_rule_unreadable_completeness_does_not_touch_signature_type(
+        self, doc_db
+    ):
+        """反向控制：不套类型族 —— `signature_time_anomaly` 是另一个缺陷，不得被吞。"""
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 12, 'completeness', 'info', "
+            "'第12页 「负责人」栏只识别到日期（2015.07.21），没有签名姓名', "
+            "'label=负责人 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 12, 'signature_time_anomaly', "
+            "'warning', '工序负责人签名日期 2015.07.21 缺失，早于生产日期，时间逻辑异常。', "
+            "'llm_cross', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
+
+    async def test_rule_unreadable_completeness_other_subject_keeps_llm(self, doc_db):
+        """反向控制：同页同栏名，但 LLM 说的是**批号**不是签名 ⇒ 不得吞。"""
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 12, 'completeness', 'info', "
+            "'第12页 「负责人」栏只识别到日期（2015.07.21），没有签名姓名', "
+            "'label=负责人 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 12, 'completeness', 'warning', "
+            "'工序负责人栏批号 11270111 缺失。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
+
+    async def test_rule_unreadable_completeness_label_alias(self, doc_db):
+        """栏名书写别名：规则层「QC批准/日期」⇒ 也认 LLM 的「QC批准人」。"""
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 29, 'completeness', 'info', "
+            "'第29页 「QC批准/日期」栏只识别到日期（2025.02.21），没有签名姓名', "
+            "'label=QC批准/日期 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 29, 'completeness', 'warning', "
+            "'QC批准人签名栏为空，仅填写了日期。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
+
+    async def test_rule_unreadable_completeness_signature_prev_clause(self, doc_db):
+        """实测 r14 p12 原话：签名在逗号前、缺陷在逗号后 ⇒ 仍算同一处。
+
+        首版判据要求三元组落在**同一分句**，于是在真实文案上漏判；缺陷分句
+        「负责人姓名缺失」自带栏名，签名由紧邻前一分句提供，属同一栏的描述。
+        """
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 12, 'completeness', 'info', "
+            "'第12页 「负责人」栏只识别到日期（2015.07.21），没有签名姓名', "
+            "'label=负责人 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 12, 'completeness', 'warning', "
+            "'工序负责人检查签名栏中，负责人姓名缺失。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
+
+    async def test_rule_unreadable_completeness_label_with_space(self, doc_db):
+        """实测 r14 p30 原话：LLM 写「QC 批准人」（带空格）⇒ 归一后仍认别名。"""
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 30, 'completeness', 'info', "
+            "'第30页 「QC批准/日期」栏只识别到日期（2025.02.21），没有签名姓名', "
+            "'label=QC批准/日期 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 30, 'completeness', 'warning', "
+            "'QC 批准人签名栏日期存在但签名人姓名缺失。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
+
+    async def test_rule_unreadable_completeness_sentence_binding(self, doc_db):
+        """反向控制：另一栏的真缺陷不得被首页标签连坐。
+
+        「QC批准人签名齐全，复核人签名缺失」里，有缺陷断言的分句带的是**别的**
+        栏名（复核人）⇒ 不得被首页标签连坐吞掉。
+        """
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "ocr_text, evidence_strength, source, status) VALUES "
+            "('job-doc', 29, 'completeness', 'info', "
+            "'第29页 「QC批准/日期」栏只识别到日期（2025.02.21），没有签名姓名', "
+            "'label=QC批准/日期 date_only=1', 'unreadable', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 29, 'completeness', 'warning', "
+            "'QC批准人签名齐全，复核人签名缺失。', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
+
     async def test_no_rows_is_noop(self, doc_db):
-        from core.pipeline.stage3 import _suppress_persisted_llm_noise
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         assert (await _suppress_persisted_llm_noise(doc_db, "job-doc"))["deleted"] == 0
 
@@ -336,7 +526,7 @@ class TestPersistedCollapse:
         await _seed(db, 10, "批生产记录缺少生产日期信息。")
         await db.commit()
 
-        from core.pipeline.stage3 import _collapse_persisted_document_facts
+        from core.pipeline.stage3_persisted import _collapse_persisted_document_facts
 
         plan = await _collapse_persisted_document_facts(db, "job-doc")
         assert plan["delete_ids"], "计划为空 —— 后面查库的断言会变成空转"
@@ -370,7 +560,7 @@ class TestPersistedCollapse:
         await _seed(db, 11, "批生产记录缺少生产日期信息。")
         await db.commit()
 
-        from core.pipeline.stage3 import _collapse_persisted_document_facts
+        from core.pipeline.stage3_persisted import _collapse_persisted_document_facts
 
         await _collapse_persisted_document_facts(db, "job-doc")
 
@@ -386,7 +576,7 @@ class TestPersistedCollapse:
         await _seed(db, 10, "第10页 缺少复核人")
         await db.commit()
 
-        from core.pipeline.stage3 import _collapse_persisted_document_facts
+        from core.pipeline.stage3_persisted import _collapse_persisted_document_facts
 
         plan = await _collapse_persisted_document_facts(db, "job-doc")
         assert plan["update"] == {}

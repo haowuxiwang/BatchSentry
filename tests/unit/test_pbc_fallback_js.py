@@ -26,7 +26,8 @@ from tests.js_harness import run_js_async
 REPO = Path(__file__).resolve().parents[2]
 SHIM = "pbc-fallback.js"
 
-UPLOAD_FILES = [SHIM, "status.js", "upload-jobs.js"]
+# TODO 0-86：upload-jobs.js 的纯渲染层已拆到 upload-jobs-render.js。
+UPLOAD_FILES = [SHIM, "status.js", "upload-jobs-render.js", "upload-jobs.js"]
 # review.js 的**模块作用域**只依赖 `R.progress.safeAutoReload`（见其"挂载跨模块
 # 入口"段），故只需 review-state.js + review-progress.js。
 REVIEW_FILES = [SHIM, "review-state.js", "review-progress.js", "review.js"]

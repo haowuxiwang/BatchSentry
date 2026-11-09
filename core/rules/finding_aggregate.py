@@ -194,7 +194,7 @@ def make_key(parts: dict) -> tuple:
     )
 
 
-def _where_phrase(kind: str, wheres: Iterable[str], *, member_count: int = 1) -> str:
+def _where_phrase(kind: str | None, wheres: Iterable[str], *, member_count: int = 1) -> str:
     """位置短语：单元格用"在 X 时"；多成员改写为时间点清单（唯一改写处）。
 
     ⚠️ 单值参数（``kind=param``）**没有**"时间点"这个维度，所以"共 N 处"的 N

@@ -16,12 +16,18 @@ CREATE TABLE IF NOT EXISTS jobs (
     pdf_path TEXT,
     ocr_progress TEXT,              -- OCR 轮询进度 JSON {"done":N,"total":M}（Stage 1 实时）
     ocr_backend_used TEXT,          -- 实际执行 OCR 的后端（双 OCR 主备切换后的审计记录）
-    last_activity_at TIMESTAMP      -- v12: 最后"真实推进"时刻（状态迁移 / 进度更新 / 单页分析完成）
+    last_activity_at TIMESTAMP,     -- v12: 最后"真实推进"时刻（状态迁移 / 进度更新 / 单页分析完成）
                                     -- 运行时看门狗据此判定停滞。**故意不设 DEFAULT**：
                                     -- ALTER 加列不允许用 datetime('now','localtime') 作默认，
                                     -- 而 CURRENT_TIMESTAMP 是 UTC，与全库 localtime 口径冲突；
                                     -- 故由代码在写入点显式赋值，新库与迁移库行为一致。
                                     -- NULL = 不可判定 → 看门狗跳过（宁缺勿错，绝不误杀）
+    deleted_at TIMESTAMP            -- v16: 软删除标记（0-18）。非 NULL = 用户已删除：
+                                    -- 列表/详情/报告/PDF 等**用户可见读端点**一律按
+                                    -- `deleted_at IS NULL` 过滤；`audit_log` 与
+                                    -- `llm_call_audit` **永不随删除销毁**（GMP：记录
+                                    -- 销毁动作本身必须可追溯，11.10(e)）。
+                                    -- page_cache / findings 仍物理删除（数据最小化）。
 );
 
 CREATE TABLE IF NOT EXISTS page_cache (
@@ -55,6 +61,7 @@ CREATE TABLE IF NOT EXISTS findings (
     confidence REAL,             -- v10: 写入期置信度 [0.30,0.95]（core.finding_quality），旧行 NULL 时读取期兜底
     raw_type TEXT,               -- v10: 归一前的原始 type（LLM 输出留痕；GMP 可追溯，仅在归一发生时写入）
     guard_reason TEXT,           -- v15: 收权/降级理由（**内部语**，供审计与"为什么改了结论"；绝不拼进 description）
+    evidence_strength TEXT,      -- v18/B12-2: absent(确认空白) | unreadable(证据不足/未识别到)；NULL=未标注，按主清单处理
     created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
     reviewed_at TIMESTAMP,
     FOREIGN KEY (job_id) REFERENCES jobs(id)
@@ -66,7 +73,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
     finding_id INTEGER,
     action TEXT NOT NULL,
     detail TEXT,
-    created_at TIMESTAMP DEFAULT (datetime('now','localtime'))
+    created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+    -- v17（0-88）：防篡改哈希链。row_hash = sha256(prev_hash + 本行内容)，
+    -- prev_hash = 上一行 row_hash（首行为空串）。**刻意不用触发器**：
+    -- 触发器只能覆盖同一个库里的写，无法阻止有人直接改库文件；链本身
+    -- 可被离线复算（GET /api/audit/verify），这才是"可验证"的关键。
+    -- 写入统一走 db/audit.py::insert_audit；不回填非法行、不自动修复。
+    prev_hash TEXT,
+    row_hash TEXT
 );
 
 CREATE TABLE IF NOT EXISTS llm_call_audit (

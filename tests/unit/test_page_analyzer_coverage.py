@@ -17,15 +17,12 @@ import pytest
 
 from core.page_analyzer import (
     AnalysisCancelled,
-    _clean_html,
-    _grounding_check,
     _sanitize_page_result,
-    _truncate_plain,
-    _truncate_tables_first,
     _validate_page_result,
-    _value_grounded,
     analyze_page,
 )
+from core.grounding import _grounding_check, _value_grounded
+from core.html_budget import _clean_html, _truncate_plain, _truncate_tables_first
 
 
 def _ok_payload(page=1, **extra):

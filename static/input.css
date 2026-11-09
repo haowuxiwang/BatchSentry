@@ -56,13 +56,3 @@
 
 /* Lucide icon sizing */
 .lucide { width: 14px; height: 14px; display: inline-block; vertical-align: -2px; }
-
-/* Background grid for upload page */
-.bg-grid {
-  background-image:
-    linear-gradient(to right, hsl(var(--border) / 0.45) 1px, transparent 1px),
-    linear-gradient(to bottom, hsl(var(--border) / 0.45) 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 60%, transparent 100%);
-  -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 60%, transparent 100%);
-}

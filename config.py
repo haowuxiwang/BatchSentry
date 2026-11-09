@@ -515,6 +515,10 @@ class AppConfig:
     ocr_dual_compare: bool  # 门禁 3：主后端成功后用备选后端复跑并对比（成本翻倍，opt-in）
     kb_prompt_inject: bool  # KB-2：知识库条文参考注入（RAG grounding，默认开）
     llm_json_mode: bool  # 结构化输出：openai 协议 json_object 模式（网关不支持自动降级）
+    # vLLM 类网关的思考模式开关（`extra_body.chat_template_kwargs.enable_thinking`）。
+    # None = 不发送该参数（走网关默认）；True/False = 显式开启/关闭。
+    # 只对 openai 协议有效；发给不支持该字段的云厂商会 400，故默认 None。
+    llm_enable_thinking: bool | None
 
 
 def _load_provider(name: str) -> ProviderConfig:
@@ -530,6 +534,11 @@ def _load_provider(name: str) -> ProviderConfig:
         base_url=os.getenv(f"{prefix}_BASE_URL", ""),
         model=os.getenv(f"{prefix}_MODEL", ""),
     )
+
+
+#: 内置（不可经设置页删除）的 provider。`internal` 是内网/私有部署网关的
+#: 空白占位：只提供名字与 openai 协议，端点/模型/密钥由运行时注入。
+BUILTIN_PROVIDERS: tuple[str, ...] = ("deepseek", "siliconflow", "internal")
 
 
 def _load_all_providers() -> dict[str, ProviderConfig]:
@@ -561,6 +570,13 @@ def _load_all_providers() -> dict[str, ProviderConfig]:
         model=os.getenv("SILICONFLOW_MODEL", "deepseek-ai/DeepSeek-V3.2"),
     )
 
+    # 企业内网 / 私有部署网关（OpenAI 兼容）。
+    #
+    # 这里**只注册名字与协议，base_url / model / key 一律留空** —— 内网地址、
+    # 模型名与密钥都是内部信息，不得写进仓库（运行时经设置页写入 config.json，
+    # 或经 INTERNAL_* 环境变量注入；两者都已被 .gitignore 覆盖）。
+    providers["internal"] = _load_provider("internal")
+
     # Custom providers via LLM_PROVIDERS env var
     custom_list = os.getenv("LLM_PROVIDERS", "")
     if custom_list:
@@ -580,6 +596,22 @@ def _env_int(key: str, default: int) -> int:
     except (TypeError, ValueError):
         logger.warning(f"Invalid {key} in env, using default {default}")
         return default
+
+
+def _env_tristate(key: str) -> bool | None:
+    """三态开关：``auto``/空 ⇒ None（不下发参数），真/假 ⇒ True/False。
+
+    非法值按 None 处理（与 `_env_int` 同策略：误配置不崩导入，只是不生效）。
+    """
+    raw = os.getenv(key, "").strip().lower()
+    if raw in ("", "auto", "default"):
+        return None
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    logger.warning(f"Invalid {key}={raw!r} (expected true/false/auto), using auto")
+    return None
 
 
 # ── 上传限额（单一真值）──────────────────────────────────────────────
@@ -944,6 +976,9 @@ def load_config():
             # 不会让不支持的网关失败。置 LLM_JSON_MODE=false 可强制关闭。
             llm_json_mode=os.getenv("LLM_JSON_MODE", "true").lower()
             in ("1", "true", "yes"),
+            # 思考模式（vLLM 网关常见）：默认 auto = 不下发参数，保持网关默认行为。
+            # 27B 级模型开思考会显著拉长延迟/token 数，内部部署可按需关闭。
+            llm_enable_thinking=_env_tristate("LLM_ENABLE_THINKING"),
         ),
     }
 
@@ -986,6 +1021,14 @@ def update_config(updates: dict):
         config["app"].llm_json_mode = str(
             updates["llm_json_mode"]
         ).lower() in ("1", "true", "yes")
+    if "llm_enable_thinking" in updates:
+        raw = updates["llm_enable_thinking"]
+        if raw is None or str(raw).strip().lower() in ("", "auto", "default"):
+            config["app"].llm_enable_thinking = None
+        else:
+            config["app"].llm_enable_thinking = str(raw).strip().lower() in (
+                "1", "true", "yes", "on",
+            )
 
     # Add new providers to the registry on the fly (Settings UI "add provider")
     if "llm_providers_add" in updates:
@@ -995,11 +1038,15 @@ def update_config(updates: dict):
                 config["providers"][name] = ProviderConfig(name=name)
 
     # Remove custom providers from the registry on the fly (Settings UI "remove
-    # provider"). Built-in providers (deepseek/siliconflow) stay untouched.
+    # provider"). Built-in providers stay untouched.
     if "llm_providers_remove" in updates:
         for raw_name in str(updates["llm_providers_remove"]).split(","):
             name = raw_name.strip().lower()
-            if name and name in config["providers"] and name not in ("deepseek", "siliconflow"):
+            if (
+                name
+                and name in config["providers"]
+                and name not in BUILTIN_PROVIDERS
+            ):
                 del config["providers"][name]
                 # Keep the "active provider" pointer valid: fall back to deepseek
                 if config["app"].llm_provider == name:

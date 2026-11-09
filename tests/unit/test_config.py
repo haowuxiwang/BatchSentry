@@ -28,15 +28,25 @@ class TestLoadConfig:
         assert "mineru" in cfg
         assert "app" in cfg
 
-    def test_load_config_default_llm_provider_is_deepseek(self, monkeypatch):
-        """默认 LLM 供应商为 deepseek（当无任何 provider 配置 Key 时）。"""
+    def test_load_config_default_llm_provider_is_deepseek(self, monkeypatch, tmp_path):
+        """默认 LLM 供应商为 deepseek（当无任何 provider 配置 Key 时）。
+
+        ⚠️ 必须同时隔离**配置文件**：仓库根的 `config.json` 是开发者本机运行时
+        状态（可能已持久化 `LLM_PROVIDER`/内部网关 Key）。不隔离的话，这条
+        "无 Key 时取默认值"的断言会随本机配置飘绿飘红 —— 测试在 CI（无该文件）
+        绿、在已配置的机器红，是最难查的一类假信号。
+        """
         # 清除环境变量 + 所有 API key，确保无 provider 被自动激活
         monkeypatch.delenv("LLM_PROVIDER", raising=False)
-        for prov in ("DEEPSEEK", "SILICONFLOW", "GLM", "KIMI", "QWEN", "MIMO", "ANTHROPIC"):
+        # INTERNAL 也要清：内部网关 Key 常驻 `.env`，留着会触发自动激活
+        for prov in ("DEEPSEEK", "SILICONFLOW", "GLM", "KIMI", "QWEN", "MIMO",
+                     "ANTHROPIC", "INTERNAL"):
             monkeypatch.delenv(f"{prov}_API_KEY", raising=False)
         # 也清除 LLM_PROVIDERS 避免加载自定义 provider
         monkeypatch.delenv("LLM_PROVIDERS", raising=False)
-        cfg = load_config()
+        empty_cfg = tmp_path / "config.json"
+        with patch("config._config_path", return_value=empty_cfg):
+            cfg = load_config()
         assert cfg["app"].llm_provider == "deepseek"
 
     def test_load_config_default_ocr_backend_is_paddle(self, monkeypatch):

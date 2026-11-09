@@ -21,6 +21,7 @@ from config import (
 )
 from core.security import is_local_request, validate_external_url
 from db.client import get_db
+from db.audit import insert_audit
 from llm.client import reset_llm_client
 from api.settings import _ALLOWED_PROTOCOLS, _PROVIDER_NAME_RE, router
 from api.settings.read import _mask, _providers_payload, _settings_config_path
@@ -33,6 +34,11 @@ logger = logging.getLogger(__name__)
 
 _PER_PROVIDER_FIELDS = ("protocol", "api_key", "base_url", "model")
 
+# 思考模式白名单（单一真值）：设置页控件（templates/settings.html 的
+# `#llm_enable_thinking`）选项必须与它逐项一致，机检见
+# tests/unit/test_settings_js.py::TestEnableThinkingWhitelistParity。
+_THINKING_MODES = ("true", "false", "auto")
+
 
 _STATIC_FIELDS = {
     "llm_provider": "LLM_PROVIDER",
@@ -42,6 +48,8 @@ _STATIC_FIELDS = {
     "ocr_slices": "OCR_SLICES",  # MinerU 分片 OCR（流式输出）页数/片
     "ocr_dual_compare": "OCR_DUAL_COMPARE",  # 门禁 3：双后端输出对比（opt-in）
     "llm_json_mode": "LLM_JSON_MODE",  # 结构化输出 json_object（网关不支持自动降级）
+    # vLLM 思考模式：true/false/auto（auto = 不下发参数，走网关默认）
+    "llm_enable_thinking": "LLM_ENABLE_THINKING",
     "kb_prompt_inject": "KB_PROMPT_INJECT",  # KB-2：知识库条文参考注入（RAG grounding，默认开）
     "paddle_ocr_api_url": "PADDLE_OCR_API_URL",
     "paddle_ocr_token": "PADDLE_OCR_TOKEN",
@@ -84,6 +92,8 @@ class SettingsUpdate(BaseModel):
     # C4/#169：KB 条文参考注入开关。此前只有 config.py 支持该键，
     # _STATIC_FIELDS 白名单缺失 ⇒ POST 静默丢弃（"装饰开关"）。
     kb_prompt_inject: Optional[bool] = None
+    # vLLM 思考模式：true / false / auto（auto = 不下发参数）
+    llm_enable_thinking: Optional[str] = None
     # 向后兼容字段（旧前端仍可使用）
     deepseek_api_key: Optional[str] = None
     deepseek_base_url: Optional[str] = None
@@ -158,6 +168,18 @@ def _build_env_updates(
             if str(value).strip() == _mask(current):
                 skipped.append(field)
                 continue
+        # 思考模式白名单：只接受 true/false/auto，杜绝任意串静默落盘
+        if field == "llm_enable_thinking":
+            mode = str(value).strip().lower()
+            if mode not in _THINKING_MODES:
+                errors.append(
+                    f"invalid llm_enable_thinking: {mode!r} "
+                    f"(allowed: {', '.join(_THINKING_MODES)})"
+                )
+                continue
+            env_updates[env_key] = mode
+            mem_updates[field] = mode
+            continue
         # 飞书模式白名单
         if field == "feishu_mode":
             mode = str(value).strip().lower()
@@ -324,6 +346,9 @@ def _build_env_updates(
             # 不是 per-provider 字段 —— 白名单外，记录后忽略（不再静默）
             dropped.append(field)
             continue
+        # prov_name 非 None 当且仅当命中了 _PER_PROVIDER_FIELDS 的后缀
+        # （同一 break 处赋值）—— mypy 无法跨循环关联，显式断言收窄。
+        assert prov_field is not None
         if not _validate_provider_name(prov_name):
             errors.append(f"invalid provider name in field: {field}")
             continue
@@ -505,10 +530,9 @@ async def update_settings(req: SettingsUpdate, request: Request):
     # detail 只记字段名列表，不记录任何值（密钥类字段尤其不能落库）。
     try:
         db = await get_db()
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, ?, ?, datetime(\'now\',\'localtime\'))",
-            ("system", "settings_update",
-             "fields=" + ",".join(sorted(env_updates.keys()))),
+        await insert_audit(
+            db, "system", "settings_update",
+            detail="fields=" + ",".join(sorted(env_updates.keys())),
         )
         await db.commit()
     except Exception as e:

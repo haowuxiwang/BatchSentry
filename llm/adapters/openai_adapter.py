@@ -23,7 +23,7 @@ Uses the official `openai` AsyncOpenAI SDK pointed at the provider's base_url.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # 仅类型检查期可见；运行期零导入（见模块 docstring）
     from openai import AsyncOpenAI  # noqa: F401  只出现在注解里（`from __future__ import annotations`）
@@ -82,11 +82,22 @@ class OpenAIAdapter(LLMAdapter):
         timeout: float = 180.0,
         response_format: dict | None = None,
     ) -> ChatResult:
-        messages = [
+        messages: list[Any] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": _to_openai_content(user_content)},
         ]
-        kwargs = {}
+        kwargs: dict[str, Any] = {}
+        # vLLM 类网关的思考模式：必须走 SDK 的 `extra_body` 才会进入请求体顶层
+        # `chat_template_kwargs`（放普通 kwargs 会被静默忽略，实测）。默认
+        # None = 不下发，避免真实 OpenAI/云厂商因未知字段 400。
+        from config import config as _app_config
+        thinking = getattr(_app_config["app"], "llm_enable_thinking", None)
+        # ⚠️ 只对内置 internal provider 下发：该参数是 vLLM 私有扩展，
+        # 发给 DeepSeek/SiliconFlow 等公网厂商会被当未知字段 400（对抗审查）。
+        if thinking is not None and self.provider_cfg.name == "internal":
+            kwargs["extra_body"] = {
+                "chat_template_kwargs": {"enable_thinking": bool(thinking)}
+            }
         if response_format:
             # 结构化输出（LLM_JSON_MODE 开启时由 client 传入）：
             # OpenAI 兼容层的 json_object 模式在服务端约束输出为合法

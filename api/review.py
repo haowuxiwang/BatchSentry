@@ -1,10 +1,11 @@
 """Review API — list/update findings with audit logging."""
 import json
 import logging
-from typing import Optional
+from typing import Optional, Any
 from fastapi import APIRouter, HTTPException, Form, Request
 
 from db.client import get_db
+from db.audit import insert_audit
 from core.pipeline import db_lock
 from core.zh_map import zh_finding_type
 
@@ -114,7 +115,8 @@ async def get_review_stats(job_id: str, request: Request = None):
     if request is not None and not is_local_request(request):
         raise HTTPException(403, "Forbidden (non-local request)")
     db = await get_db()
-    cursor = await db.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT 1 FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     if not (await cursor.fetchone()):
         raise HTTPException(404, "Job 不存在")
     cursor = await db.execute(
@@ -131,6 +133,7 @@ async def get_review_stats(job_id: str, request: Request = None):
         (job_id,),
     )
     srow = await cursor.fetchone()
+    assert srow is not None  # COUNT(*) 聚合查询必返回一行
     stats["suppressed"] = int(srow["n"] or 0)
     stats["suppressed_reverted"] = int(srow["r"] or 0)
     stats["job_id"] = job_id
@@ -157,7 +160,8 @@ async def list_suppressions(
         raise HTTPException(403, "Forbidden (non-local request)")
     limit = max(1, min(limit, 500))
     db = await get_db()
-    cursor = await db.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT 1 FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     if not (await cursor.fetchone()):
         raise HTTPException(404, "Job 不存在")
     if page:
@@ -175,7 +179,9 @@ async def list_suppressions(
     entries = []
     for r in await cursor.fetchall():
         e = dict(r)
-        e["type_zh"] = zh_finding_type(e.get("type"))
+        ftype = e.get("type")
+        assert ftype is not None  # finding_suppressions.type NOT NULL（db/schema.sql）
+        e["type_zh"] = zh_finding_type(ftype)
         try:
             parsed = json.loads(e.get("evidence") or "{}")
             e["evidence"] = parsed if isinstance(parsed, dict) else {}
@@ -191,6 +197,7 @@ async def list_suppressions(
         (job_id,),
     )
     row = await cursor.fetchone()
+    assert row is not None  # COUNT(*) 聚合查询必返回一行
     total = int(row["n"] or 0)
     reverted = int(row["r"] or 0)
     return {
@@ -305,14 +312,11 @@ async def revert_suppression(
             (new_id, suppression_id, job_id),
         )
         note = f" note={reviewer_note[:50]!r}" if reviewer_note else ""
-        await db.execute(
-            "INSERT INTO audit_log (job_id, finding_id, action, detail) "
-            "VALUES (?, ?, 'suppression_reverted', ?)",
-            (
-                job_id, new_id,
-                f"suppression_id={suppression_id} page={sup['page']} "
-                f"→ finding_id={new_id}{note}",
-            ),
+        await insert_audit(
+            db, job_id, "suppression_reverted",
+            finding_id=new_id,
+            detail=(f"suppression_id={suppression_id} page={sup['page']} "
+                    f"→ finding_id={new_id}{note}"),
         )
         await db.commit()
     logger.info(
@@ -407,8 +411,8 @@ async def list_findings(
     # 页级完整性警告标记（置信度扣分信号）— 一次批量载入。
     # P0-3 复用同一次查询带上 regions_json（区域级证据锚），避免为锚再多打
     # 一次 page_cache 全表扫描。
-    page_flags: dict[int, bool] = {}
-    regions_by_page: dict[int, dict] = {}
+    page_flags: dict[Any, bool] = {}
+    regions_by_page: dict[Any, dict] = {}
     flag_cursor = await db.execute(
         "SELECT page, structured_json, regions_json FROM page_cache "
         "WHERE job_id = ?",
@@ -464,12 +468,20 @@ async def list_findings(
             count_cursor = await db.execute(
                 "SELECT COUNT(*) FROM findings WHERE job_id = ?", (job_id,)
             )
-        total = (await count_cursor.fetchone())[0]
+        count_row = await count_cursor.fetchone()
+        assert count_row is not None  # COUNT(*) 聚合查询必返回一行
+        total = count_row[0]
 
     # 三色复核分级（M6/T6.4）：与 SSR（main.py 复核页）共用同一 core 函数，
     # 前端只读 f.tier —— 避免"SSR 一套颜色、AJAX 又一套"的映射漂移。
     from core.finding_quality import attach_review_tier, tier_counts
     attach_review_tier(findings)
+    # B12-2：证据不足的条目单独标记（前端折叠进「需人工核对」，不混入主清单）。
+    # 判据来自 core 单一实现（structured field，不做描述关键词二次猜测）。
+    from core.finding_quality import needs_manual_check
+    for f in findings:
+        f["needs_manual_check"] = needs_manual_check(f)
+    manual_check_count = sum(1 for f in findings if f["needs_manual_check"])
 
     # P0-3 区域级证据锚：把每条 finding 锚回 OCR 版面区域（读时推导，不落库）。
     # 读时推导而非写入期固化：区域来自 page_cache.regions_json（与 OCR 产物
@@ -479,7 +491,7 @@ async def list_findings(
     # 定位入口（宁缺勿错：锚错会把复核员注意力引到无关区域）。
     from core.pipeline.regions import region_anchor
     for f in findings:
-        payload = regions_by_page.get(f.get("page"))
+        payload = regions_by_page.get(f.get("page"), {})
         f["region_ref"] = region_anchor(
             f"{f.get('description') or ''} {f.get('ocr_text') or ''}", payload
         )
@@ -495,6 +507,8 @@ async def list_findings(
         "offset": offset,
         "has_more": (offset + limit) < total,
         "tier_counts": tier_count,
+        # B12-2：当前过滤集内「需人工核对」的条数（与主清单独立计数）
+        "manual_check_count": manual_check_count,
     }
 
 
@@ -512,9 +526,11 @@ async def get_finding(job_id: str, finding_id: int, request: Request = None):
     row = await cursor.fetchone()
     if not row:
         raise HTTPException(404, "问题记录不存在")
-    # 与列表端点同源：单条详情也带三色分级（M6/T6.4）
-    from core.finding_quality import attach_review_tier
-    return attach_review_tier([dict(row)])[0]
+    # 与列表端点同源：单条详情也带三色分级（M6/T6.4）与 B12-2 分流标志
+    from core.finding_quality import attach_review_tier, needs_manual_check
+    item = attach_review_tier([dict(row)])[0]
+    item["needs_manual_check"] = needs_manual_check(item)
+    return item
 
 
 @router.post("/jobs/{job_id}/findings/{finding_id}")
@@ -556,8 +572,8 @@ async def update_finding(
                 f"(实际 {len(val)} 字符, 截断示例 {val[:_MAX_NOTE_LEN]!r}...)",
             )
 
-    sets = []
-    params = []
+    sets: list[str] = []
+    params: list[Any] = []
     if status:
         sets.append("status = ?")
         params.append(status)
@@ -611,9 +627,10 @@ async def update_finding(
             f"UPDATE findings SET {', '.join(sets)} WHERE id = ? AND job_id = ?",
             params,
         )
-        await db.execute(
-            "INSERT INTO audit_log (job_id, finding_id, action, detail) VALUES (?, ?, ?, ?)",
-            (job_id, finding_id, "finding_update", "; ".join(action_parts)),
+        await insert_audit(
+            db, job_id, "finding_update",
+            finding_id=finding_id,
+            detail="; ".join(action_parts),
         )
         await db.commit()
 
@@ -684,6 +701,8 @@ async def set_page_exemption(
             if not had:
                 raise HTTPException(400, "该页面没有已记录的豁免")
         else:
+            # 上文 650-657 已保证非 revoke 分支 reason 非空
+            assert reason is not None
             diag["exemption"] = {
                 "reason": reason.strip()[: _MAX_REASON_LEN],
                 "created_at": __import__("time").strftime("%Y-%m-%d %H:%M:%S"),
@@ -697,12 +716,9 @@ async def set_page_exemption(
         detail = (
             f"page={page} 撤销豁免"
             if revoke
-            else f"page={page} reason={reason.strip()[:100]!r}"
+            else f"page={page} reason={(reason or '').strip()[:100]!r}"
         )
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail) VALUES (?, ?, ?)",
-            (job_id, action, detail),
-        )
+        await insert_audit(db, job_id, action, detail=detail)
         await db.commit()
     logger.info(
         f"[{job_id}] Page exemption {'revoked' if revoke else 'set'}: page={page}"
@@ -723,152 +739,14 @@ async def get_audit_log(job_id: str, limit: int = 50, request: Request = None):
         (job_id, limit),
     )
     rows = await cursor.fetchall()
-    return {"entries": [dict(r) for r in rows], "count": len(rows)}
+    entries = [dict(r) for r in rows]
+    return {"entries": entries, "count": len(entries)}
 
+# 拆分（TODO 0-86）：audit 组 / pages 组各自成模块；include 顺序必须
+# 保持原注册顺序（audit → llm_audit → archived → pages → measurements），
+# 否则 `{job_id}` 路由之间的匹配优先级会变。
+from api.review_audit import router as review_audit_router  # noqa: E402
+from api.review_pages import router as review_pages_router  # noqa: E402
 
-@router.get("/jobs/{job_id}/llm_audit")
-async def get_llm_audit_log(job_id: str, limit: int = 100, request: Request = None):
-    """Get LLM call audit log for a job (Phase 7 GMP traceability).
-
-    Returns every LLM call made during this job's pipeline run, including
-    provider / model / prompt_version / token usage / latency / success.
-    Used to answer "which model version produced this finding?".
-    """
-    # P2-1: GET 读端点守卫统一
-    from core.security import is_local_request
-    if request is not None and not is_local_request(request):
-        raise HTTPException(403, "Forbidden (non-local request)")
-    db = await get_db()
-    cursor = await db.execute(
-        "SELECT * FROM llm_call_audit WHERE job_id = ? ORDER BY id ASC LIMIT ?",
-        (job_id, limit),
-    )
-    rows = await cursor.fetchall()
-    return {"entries": [dict(r) for r in rows], "count": len(rows)}
-
-
-@router.get("/jobs/{job_id}/archived_findings")
-async def get_archived_findings(
-    job_id: str, limit: int = 100, offset: int = 0, request: Request = None
-):
-    """重分析前的 findings 归档台账（TODO 0-53）。
-
-    `findings_archive` 自 v14（0-44）起一直在写 —— `review -> retry` 的"全量
-    重新分析"会先把已裁决行搬进来再删工作集（`api/jobs/actions.py`），
-    `core/pipeline/stage3.py` 的 LLM 层重算也会归档。但**没有任何读接口**：
-    GMP 要求"记录可追溯"，只写不读等于把台账锁进保险柜。
-
-    ⚠️ 路径必须是 `/archived_findings`，**不能**叫 `/findings_archive`：
-    同文件的 `GET /jobs/{job_id}/findings/{finding_id}` 先注册，而
-    `finding_id: int` 会把 `findings_archive` 当路径参数解析 ⇒ 422
-    （既不 404 也不落到本函数）。换个不以 `findings/` 开头的段名是零风险解法。
-
-    只读：不写库、不写审计（读台账不是数据变更）。
-    """
-    # P2-1: GET 读端点守卫统一
-    from core.security import is_local_request
-    if request is not None and not is_local_request(request):
-        raise HTTPException(403, "Forbidden (non-local request)")
-    # 上限 500：一次 200 条已够复核页看，但别让 `?limit=999999` 拉爆响应
-    limit = max(1, min(int(limit), 500))
-    offset = max(0, int(offset))
-    db = await get_db()
-    cursor = await db.execute(
-        "SELECT COUNT(*) AS n FROM findings_archive WHERE job_id = ?", (job_id,)
-    )
-    row = await cursor.fetchone()
-    total = int((row["n"] if row else 0) or 0)
-    cursor = await db.execute(
-        "SELECT archive_id, finding_id, page, type, severity, description,"
-        " status, reviewer_note, corrected_text, source, created_at,"
-        " reviewed_at, archived_at, archive_reason"
-        " FROM findings_archive WHERE job_id = ?"
-        " ORDER BY archive_id DESC LIMIT ? OFFSET ?",
-        (job_id, limit, offset),
-    )
-    rows = await cursor.fetchall()
-    return {"entries": [dict(r) for r in rows], "count": len(rows), "total": total}
-
-
-@router.get("/jobs/{job_id}/pages/{page}")
-async def get_page(job_id: str, page: int, request: Request = None):
-    """Get raw OCR HTML and structured data for a page.
-
-    全项目唯一单页数据端点（jobs.py 曾有一个路径冲突的 get_page_data
-    死端点，已合并删除）。structured 返回完整 JSON，前端自行提取
-    overall_confidence / _parse_error（review.js updatePageLevelUI）。
-    """
-    # P2-1: GET 读端点守卫统一
-    from core.security import is_local_request
-    if request is not None and not is_local_request(request):
-        raise HTTPException(403, "Forbidden (non-local request)")
-    db = await get_db()
-    cursor = await db.execute(
-        "SELECT raw_html, ocr_diagnostics, structured_json FROM page_cache WHERE job_id = ? AND page = ?",
-        (job_id, page),
-    )
-    row = await cursor.fetchone()
-    if not row:
-        raise HTTPException(404, "Page not found")
-    # 对抗审查(cr-6): structured_json 可能非 JSON（旧版本/手动编辑），
-    # 直接 json.loads 会让 review 页 500；与 jobs.get_page_data 一致降级。
-    try:
-        structured = json.loads(row["structured_json"]) if row["structured_json"] else None
-    except json.JSONDecodeError:
-        structured = None
-    try:
-        ocr_diagnostics = json.loads(row["ocr_diagnostics"]) if row["ocr_diagnostics"] else None
-    except json.JSONDecodeError:
-        ocr_diagnostics = None
-    return {
-        "job_id": job_id,
-        "page": page,
-        "raw_html": row["raw_html"],
-        "ocr_diagnostics": ocr_diagnostics,
-        "structured": structured,
-    }
-
-
-@router.get("/jobs/{job_id}/pages/{page}/measurements")
-async def get_page_measurements(job_id: str, page: int, request: Request = None):
-    """Return measurement matrix for rendering on review page (Phase 3).
-
-    Extracts all step[].measurements[] from the page's structured_json so the
-    review template can render a time × column table with in_spec cell colors.
-    """
-    # P2-1: GET 读端点守卫统一 — 守卫必须在 DB 查询之前（其余端点均前置；
-    # 后置会让非本地请求先触发查询，且 404 先于 403 泄露页存在性）
-    from core.security import is_local_request
-    if request is not None and not is_local_request(request):
-        raise HTTPException(403, "Forbidden (non-local request)")
-    db = await get_db()
-    cursor = await db.execute(
-        "SELECT structured_json FROM page_cache WHERE job_id = ? AND page = ?",
-        (job_id, page),
-    )
-    row = await cursor.fetchone()
-    if not row:
-        raise HTTPException(404, "Page not found")
-    # 对抗审查(cr-6): 同 get_page_data — 非 JSON 的 structured_json 降级为空。
-    try:
-        data = json.loads(row["structured_json"]) if row["structured_json"] else {}
-    except json.JSONDecodeError:
-        data = {}
-    measurements = []
-    column_set: dict[str, None] = {}  # ordered set of column names
-    for step in data.get("steps", []) or []:
-        for m in step.get("measurements", []) or []:
-            values = m.get("values") or {}
-            for col in values.keys():
-                column_set.setdefault(col, None)
-            measurements.append({
-                "step_no": step.get("step_no"),
-                "time": m.get("time"),
-                "values": values,
-            })
-    return {
-        "page": page,
-        "columns": list(column_set.keys()),
-        "measurements": measurements,
-        "count": len(measurements),
-    }
+router.include_router(review_audit_router)
+router.include_router(review_pages_router)

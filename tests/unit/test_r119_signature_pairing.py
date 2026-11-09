@@ -152,13 +152,13 @@ class TestCrossSourceDedup:
     """本判据与既有 `(page, type)` 跨源去重的**实际**关系（不是推演）。
 
     写这段是因为我先在 CHANGELOG 里断言"规则与 LLM 会各出一条"，那是个**未经
-    核对的推演**。真实机制在 `core/pipeline/stage3._overlap_covered_by`：
+    核对的推演**。真实机制在 `core/pipeline/stage3_dedup._overlap_covered_by`：
     `rule_covered` 用**精确类型**（不是族）⇒ 结论取决于 LLM 把同一格报成什么类型。
     """
 
     def test_llm_completeness_duplicate_is_already_suppressed(self):
         """LLM 若把同一格也报成 completeness ⇒ 既有去重直接抑制，不会各出一条。"""
-        from core.pipeline.stage3 import _overlap_covered_by
+        from core.pipeline.stage3_dedup import _overlap_covered_by
 
         assert _overlap_covered_by(
             4, "completeness", "llm_cross", {(4, "completeness")}, set(),
@@ -172,7 +172,7 @@ class TestCrossSourceDedup:
         一条「签名日期倒置」就会静默吞掉 LLM 独立观察到的「姓名不符」，
         那是两个不同缺陷，属漏报，比噪声严重。
         """
-        from core.pipeline.stage3 import _overlap_covered_by
+        from core.pipeline.stage3_dedup import _overlap_covered_by
 
         assert _overlap_covered_by(
             4, "signature_time_anomaly", "llm_cross", {(4, "completeness")}, set(),

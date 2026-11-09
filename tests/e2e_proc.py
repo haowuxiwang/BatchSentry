@@ -157,7 +157,7 @@ def llm_key_env_display() -> str:
 #       —— 自相矛盾，且把排查方向引向代码，真因却是账户余额。
 #   实测证据（`devlogs/_verify/probe_llm_balance_vs_credential.py`）：
 #   `GET /models` → 200；`POST /chat/completions`（max_tokens=1）→ 402；
-#   换 3 个模型（DeepSeek-V3.2 / V4-Flash / Qwen3.8-27B）**全部 402**
+#   换 3 个模型（DeepSeek-V3.2 / V4-Flash / 内部模型）**全部 402**
 #   ⇒ 与"产品挑了个贵模型"无关，是账户层面付不起。
 #   ⚠️ 本文件的 `LLM_MODEL_ENV` 注释里**早就记过这个坑**（2026-09-23：免费档
 #   账号用收费模型必得 402，而"同一把 key 的小请求探针仍返回 200"），但当时只

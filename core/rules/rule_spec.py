@@ -122,7 +122,7 @@ def _marker_lost_finding(page: int, items: list[dict]) -> dict:
 
 
 def _check_param_out_of_spec(pages: list[dict], llm_queue: list[dict]) -> list[dict]:
-    findings = []
+    findings: list[dict] = []
     for page in pages:
         pno = page["page"]
         # 关键参数标记只在**原文**里（结构化参数没有这一列），故整页取一次。
@@ -258,7 +258,23 @@ def _judge_value(*, page: int, step_no, name: str, spec, actual, unit: str,
     compare_num = converted if converted is not None else actual_num
     if _sign_convention_uncertain(bounds, compare_num):
         # M8：真空度/负压符号约定存疑（负表压 vs 印版正限值）→ fail-closed 人工。
-        _emit_unverifiable(CAUSE_SIGN_UNCERTAIN)
+        # B12-8：**只有符号不一致**——两侧符号归一后无法判定合规性（印版可能
+        # 丢了负号，如 `0c5cfb00` p14 实测 -0.068/-0.090、印版 `≤0.08MPa`；
+        # 用户核对原页后确认印版是 `≤-0.08MPa`）。这不是"记录缺陷"，而是
+        # "检查没做成" ⇒ 降级 info + 核对集（evidence_strength=unreadable），
+        # 不再进主清单。按绝对值强行判"合规/超差"都会把符号约定当成结论。
+        f = make_oos_finding(
+            page=page, type_=expected_type(CAUSE_SIGN_UNCERTAIN),
+            severity="info", kind=kind, subject=name,
+            cause=CAUSE_SIGN_UNCERTAIN,
+            desc_value=actual_num, raw_value=actual, unit=unit or "",
+            spec=spec,
+            extra="实测为负值而印版限值为正 —— 符号约定（真空度/负压）不明，"
+                  "合规性无法判定，请核对原页规格栏",
+            where=where,
+        )
+        f["evidence_strength"] = "unreadable"
+        findings.append(f)
         return None
     in_spec = _judge(bounds, compare_num)
     if in_spec:

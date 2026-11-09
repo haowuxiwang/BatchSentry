@@ -440,7 +440,7 @@ class LocalGuardMiddleware:
                            scope.get("method"), scope.get("path"))
             await _send_plain(send, 400, "Invalid Content-Length")
             return
-        if declared is not None and declared > self.max_body_bytes:
+        if isinstance(declared, int) and declared > self.max_body_bytes:
             logger.warning("[guard] 拒绝超限请求体 %s bytes（上限 %s）",
                            declared, self.max_body_bytes)
             await _send_plain(send, 413, "Request body too large")
@@ -600,14 +600,16 @@ async def index(request: Request, page: int = 1):
     db = await get_db()
     # 总数
     count_cursor = await db.execute(
-        "SELECT COUNT(*) FROM jobs WHERE status != 'archived'"
+        "SELECT COUNT(*) FROM jobs WHERE status != 'archived' AND deleted_at IS NULL"
     )
-    total_jobs = (await count_cursor.fetchone())[0]
+    _count_row = await count_cursor.fetchone()
+    assert _count_row is not None, "COUNT(*) 必返回一行"
+    total_jobs = _count_row[0]
     total_pages = (total_jobs + page_size - 1) // page_size  # 向上取整
 
     offset = (page - 1) * page_size
     cursor = await db.execute(
-        "SELECT * FROM jobs WHERE status != 'archived' "
+        "SELECT * FROM jobs WHERE status != 'archived' AND deleted_at IS NULL "
         "ORDER BY created_at DESC LIMIT ? OFFSET ?",
         (page_size, offset),
     )
@@ -758,7 +760,8 @@ async def health_downstream(request: Request):
 async def review_page(job_id: str, request: Request, page: int = 1):
     """Review UI page: left PDF viewer + right OCR text + findings."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     job = await cursor.fetchone()
     if not job:
         raise HTTPException(404, "任务不存在")
@@ -834,7 +837,7 @@ async def review_page(job_id: str, request: Request, page: int = 1):
         from core.pipeline.regions import region_anchor
         f["region_ref"] = region_anchor(
             f"{f.get('description') or ''} {f.get('ocr_text') or ''}",
-            regions_payload,
+            regions_payload or {},
         )
 
     # Phase 3: extract measurement matrix from structured_json so the template
@@ -933,6 +936,10 @@ async def review_page(job_id: str, request: Request, page: int = 1):
     # 计算，SSR 与 AJAX 共用同一函数（前端不各持映射表）。
     attach_review_tier(findings)
     tier_count = tier_counts(findings)
+    # B12-2：证据不足（未识别到签名/勾选）的条目与主清单分流。SSR 必须与
+    # AJAX/报告用同一 core 判据 —— 否则首屏会把"没读到"当"记录缺失"展示。
+    from core.finding_quality import split_manual_check
+    findings, manual_findings = split_manual_check(findings)
     cursor = await db.execute(
         "SELECT type, COUNT(*) AS cnt FROM findings WHERE job_id = ? GROUP BY type",
         (job_id,),
@@ -962,6 +969,9 @@ async def review_page(job_id: str, request: Request, page: int = 1):
         "ocr_raw_html": raw_html,
         "ocr_diagnostics": ocr_diagnostics,
         "findings": findings,
+        # B12-2：只进「需人工核对」折叠区（不删除；独立计数）
+        "manual_findings": manual_findings,
+        "manual_check_count": len(manual_findings),
         "region_refs": region_refs,
         "severity_counts": severity_counts,
         "page_finding_counts": page_finding_counts,
@@ -1010,7 +1020,8 @@ async def report_page(job_id: str, request: Request):
     与 render_page_links 相同（先转义后注入，见该函数注释）。
     """
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     job = await cursor.fetchone()
     if not job:
         raise HTTPException(404, "任务不存在")
@@ -1045,7 +1056,8 @@ async def serve_pdf(job_id: str, request: Request):
     if request is not None and not is_local_request(request):
         raise HTTPException(403, "Forbidden (non-local request)")
     db = await get_db()
-    cursor = await db.execute("SELECT pdf_path FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT pdf_path FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     row = await cursor.fetchone()
     if not row or not row["pdf_path"]:
         raise HTTPException(404, "PDF 不存在")

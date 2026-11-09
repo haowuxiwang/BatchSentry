@@ -457,6 +457,37 @@ class TestLLMBasedCheck:
         assert "RuntimeError" in f["description"]
 
     @pytest.mark.asyncio
+    async def test_timeout_is_reported_as_timeout(self, mock_llm):
+        """超时不得被写成 RuntimeError —— 复核员据此区分"上游慢"与"配置错"。
+
+        实测（51 页 r9 跑）：跨页调用是整份记录唯一一次，180s 超时后
+        llm_cross 整层归零，但兜底文案只显示「RuntimeError」，定位时看不出
+        真因是超时。这里钉住文案口径。
+        """
+        mock_llm.chat_json.side_effect = RuntimeError(
+            "LLM call timed out [job=ab12, stage=cross_page_llm]: Request timed out."
+        )
+        findings = await _llm_based_check("第1页 ...")
+        assert len(findings) == 1
+        desc = findings[0]["description"]
+        assert "LLM 调用超时" in desc
+        assert "RuntimeError" not in desc
+
+    def test_cross_page_timeout_not_shorter_than_page_timeout(self):
+        """跨页调用与页级调用面对同一 provider，超时量级不得倒挂。
+
+        真值源是 `core.page_analyzer._PAGE_TIMEOUT`（大矩阵页 480s）；
+        跨页只发一次，历史上用适配器默认 180s，实测因此整层超时。
+        """
+        from core.page_analyzer import _PAGE_TIMEOUT
+        from core.rules.llm_checks import _CROSS_PAGE_TIMEOUT
+
+        assert _CROSS_PAGE_TIMEOUT >= _PAGE_TIMEOUT, (
+            f"跨页超时 {_CROSS_PAGE_TIMEOUT}s 低于页级 {_PAGE_TIMEOUT}s —— "
+            f"同一 provider 的同类调用不应更紧"
+        )
+
+    @pytest.mark.asyncio
     async def test_parse_error_returns_review_finding(self, mock_llm):
         """LLM 返回 _parse_error 时应 fail-closed：返回人工复核 finding。"""
         mock_llm.chat_json.return_value = {"_parse_error": True, "_raw": "garbage"}

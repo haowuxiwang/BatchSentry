@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from config import config, update_config
 from core.security import is_local_request
 from db.client import get_db
+from db.audit import insert_audit
 from llm.client import reset_llm_client
 from api.settings import router
 from api.settings.read import _providers_payload, _settings_config_path
@@ -83,9 +84,9 @@ async def set_active_provider(req: SetActiveRequest, request: Request):
     # 审计链，须留痕）。只记名称，不记任何凭据。
     try:
         db = await get_db()
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, ?, ?, datetime(\'now\',\'localtime\'))",
-            ("system", "provider_switch", f"active_provider={name}"),
+        await insert_audit(
+            db, "system", "provider_switch",
+            detail=f"active_provider={name}",
         )
         await db.commit()
     except Exception as e:
@@ -111,5 +112,6 @@ def display_name_for(name: str) -> str:
         "mimo": "MiMo · 小米",
         "anthropic": "Anthropic · Claude",
         "openai": "OpenAI",
+        "internal": "内网 · 私有部署",
     }
     return display_map.get(name, name)

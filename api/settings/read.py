@@ -80,6 +80,8 @@ async def get_settings(request: Request):
             "provider": cfg["app"].llm_provider,
             # S3: 新增 active_provider 别名（明确语义，与 provider 字段保持一致）
             "active_provider": cfg["app"].llm_provider,
+            # 思考模式（vLLM 类网关）：None=auto（不下发），True/False=显式
+            "enable_thinking": getattr(cfg["app"], "llm_enable_thinking", None),
             # 🔴 B4-4 ②：启动期若发生过 provider 自动改写（或被规则**拒绝**改写），
             # 把事实回传给前端显示 —— 否则用户看到的就是"provider 被静默换掉"。
             # 形如 {"applied": bool, "from": str, "to": str|None, "reason": str}；

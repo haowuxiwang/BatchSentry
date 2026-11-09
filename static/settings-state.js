@@ -29,7 +29,8 @@
     console.error("%c[PBC]", "color:#ef4444;font-weight:bold", ...a);
 
   // Built-in providers (cannot be removed via UI)
-  const BUILTIN = new Set(["deepseek", "siliconflow"]);
+  // `internal` = 企业内网/私有部署网关的空白占位（端点/模型/密钥运行时填写）
+  const BUILTIN = new Set(["deepseek", "siliconflow", "internal"]);
 
   // Provider display name overrides
   const DISPLAY_NAMES = {
@@ -42,6 +43,7 @@
     anthropic: "Anthropic · Claude",
     anthropictest: "Anthropic · Claude",
     openai: "OpenAI",
+    internal: "内网 · 私有部署",
   };
 
   function display(name) {

@@ -29,7 +29,7 @@ D 层用**显式登记 + 陈旧检测**替代：既拦住"新加的未审计站�
 - 注释里的 `.innerHTML = x` 不是站点（朴素正则会被注释骗）；
 - 模板字面量 `` `...${esc(x)}...` `` 里的 `${}` 是**代码**，`esc(` 必须能被看见
   （把整段反引号当字符串 ⇒ 漏掉转义器 ⇒ 误伤）。故 `_code_mask` 会跟踪
-  `` ` ``、`'`、`"`、`//`、`/* */` 与模板内 `${}` 的嵌套。
+  `` ` ``、`'`、`"`、`//`、`/* */`、**正则字面量 `/.../flags`** 与模板内 `${}` 的嵌套。
 
 跑法：`pytest tests/unit/test_innerhtml_escaping.py`
 """
@@ -73,10 +73,28 @@ _AUDITED: tuple[tuple[str, str, str], ...] = (
 _MIN_SITES = 30
 
 
+#: `/` 何时是**正则字面量**而非除号：看上一个有意义字符与上一个标识符。
+_REGEX_PRECEDERS = set("(,=:[!&|?{};+-*%~^<>/")
+_REGEX_KEYWORDS = {
+    "return", "typeof", "case", "in", "of", "delete", "void", "new",
+    "do", "else", "yield", "await", "instanceof",
+}
+
+
+def _regex_can_start(last_sig: str, last_word: str) -> bool:
+    return last_word in _REGEX_KEYWORDS or last_sig == "" or last_sig in _REGEX_PRECEDERS
+
+
 def _code_mask(src: str) -> list[bool]:
     """``mask[i] is True`` ⇔ 位置 i 处于**可执行代码**中。
 
-    字符串体 / 注释体 ⇒ False；模板字面量 ``${}`` **内部**的表达式 ⇒ True。
+    字符串体 / 注释体 / **正则字面量体** ⇒ False；模板字面量 ``${}`` **内部**的
+    表达式 ⇒ True。
+
+    为什么要识别正则：`esc()` 里的 `.replace(/"/g, "&quot;")` —— 若把 `/` 当除号、
+    把它后面的 `"` 当字符串开引号，**此后整份文件的引号配对会持续错位**，掩码随
+    偏移量随机翻转（实测 `upload-jobs.js` 拆分前后 mask 命中数 14582 → 3510，
+    所有 `.innerHTML` 站点都被判成"非代码"，护栏当场空转）。
     """
     mask = [False] * len(src)
     n = len(src)
@@ -84,6 +102,9 @@ def _code_mask(src: str) -> list[bool]:
     mode = "code"
     depth = 0
     saved: list[tuple[str, int]] = []
+    last_sig = ""   # 上一段代码里最后一个"有意义"字符
+    last_word = ""  # 最后一个标识符（识别 return / typeof 等前缀关键字）
+    word = ""
     while i < n:
         c = src[i]
         if mode == "line_comment":
@@ -98,12 +119,33 @@ def _code_mask(src: str) -> list[bool]:
                 continue
             i += 1
             continue
+        if mode == "regex":
+            if c == "\\":
+                i += 2
+                continue
+            if c == "[":  # 字符类：`[/]` 里的 `/` 不结束正则
+                i += 1
+                while i < n and src[i] != "]":
+                    i += 2 if src[i] == "\\" else 1
+                i += 1
+                continue
+            if c == "/":
+                mode = "code"
+                i += 1
+                while i < n and src[i].isalpha():  # flags: g / i / m ...
+                    i += 1
+                last_sig, last_word, word = "/", "", ""
+                continue
+            i += 1
+            continue
         if mode in ("sq", "dq"):
             if c == "\\":
                 i += 2
                 continue
             if (mode == "sq" and c == "'") or (mode == "dq" and c == '"'):
                 mode = "code"
+                # 闭合引号是"值"的收尾：其后的 `/` 只能是除号
+                last_sig, last_word, word = c, "", ""
             i += 1
             continue
         if mode == "template":
@@ -113,6 +155,7 @@ def _code_mask(src: str) -> list[bool]:
             if c == "`":
                 mode, depth = saved.pop()
                 i += 1
+                last_sig, last_word, word = "`", "", ""
                 continue
             if c == "$" and i + 1 < n and src[i + 1] == "{":
                 saved.append(("template", depth))
@@ -123,6 +166,17 @@ def _code_mask(src: str) -> list[bool]:
             i += 1
             continue
         # mode == "code"
+        if c in " \t\r\n":
+            i += 1
+            continue
+        if c.isalnum() or c in "_$":
+            word += c
+            last_sig = c
+            mask[i] = True
+            i += 1
+            continue
+        if word:
+            last_word, word = word, ""
         if c == "/" and i + 1 < n and src[i + 1] == "/":
             mode = "line_comment"
             i += 2
@@ -130,6 +184,11 @@ def _code_mask(src: str) -> list[bool]:
         if c == "/" and i + 1 < n and src[i + 1] == "*":
             mode = "block_comment"
             i += 2
+            continue
+        if c == "/" and _regex_can_start(last_sig, last_word):
+            mode = "regex"
+            last_sig = ""
+            i += 1
             continue
         if c == '"':
             mode = "dq"
@@ -152,6 +211,7 @@ def _code_mask(src: str) -> list[bool]:
                 i += 1
                 continue
             depth -= 1
+        last_sig = c
         mask[i] = True
         i += 1
     return mask
@@ -281,3 +341,15 @@ def test_tokenizer_ignores_comments_and_sees_template_escapes() -> None:
     sites = _sites({"fake.js": tmpl})
     assert len(sites) == 1
     assert _classify(sites[0][2]) == "esc", "模板 ${} 内的 esc() 未被识别"
+
+
+def test_tokenizer_recognises_regex_literals() -> None:
+    """正则里的 `"` 不能开启字符串，正则里的 `.innerHTML` 也不是站点。
+
+    这是 `_code_mask` 识别正则字面量的**阴性对照**：若不识别，`/"?innerHTML/`
+    里的引号会开启一个永不闭合的字符串 ⇒ 其后所有站点被判成"非代码"。
+    """
+    src = 'const re = /"?innerHTML.*/g;\nel.innerHTML = esc(x);\n'
+    sites = _sites({"fake.js": src})
+    assert len(sites) == 1, sites
+    assert _classify(sites[0][2]) == "esc", "正则字面量之后的站点未被扫出"

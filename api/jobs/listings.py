@@ -37,9 +37,11 @@ async def list_jobs(page: int = 1, page_size: int = 20, request: Request = None)
 
     db = await get_db()
     count_cursor = await db.execute(
-        "SELECT COUNT(*) FROM jobs WHERE status != 'archived'"
+        "SELECT COUNT(*) FROM jobs WHERE status != 'archived' AND deleted_at IS NULL"
     )
-    total_jobs = (await count_cursor.fetchone())[0]
+    _count_row = await count_cursor.fetchone()
+    assert _count_row is not None, "COUNT(*) 必返回一行"
+    total_jobs = _count_row[0]
     total_pages = (total_jobs + page_size - 1) // page_size
 
     cursor = await db.execute(
@@ -52,7 +54,7 @@ async def list_jobs(page: int = 1, page_size: int = 20, request: Request = None)
         # #171：同一成因下还漏了 ocr_backend_used（见下方逐字段注释）。
         "SELECT id, filename, status, total_pages, created_at, finished_at, pdf_path, "
         "ocr_progress, failed_pages, error_message, ocr_backend_used "
-        "FROM jobs WHERE status != 'archived' "
+        "FROM jobs WHERE status != 'archived' AND deleted_at IS NULL "
         "ORDER BY created_at DESC LIMIT ? OFFSET ?",
         (page_size, offset),
     )
@@ -131,10 +133,11 @@ async def _live_jobs_snapshot(db) -> list[dict]:
     from api.jobs import _ACTIVE_STATUSES
     placeholders = ",".join("?" * len(_ACTIVE_STATUSES))
     cursor = await db.execute(
-        f"SELECT id, status, finished_at FROM jobs WHERE status IN ({placeholders}) "
+        f"SELECT id, status, finished_at FROM jobs WHERE deleted_at IS NULL "
+        f"AND (status IN ({placeholders}) "
         "OR (status NOT IN ('archived') "
         "AND finished_at IS NOT NULL "
-        "AND finished_at > datetime('now', 'localtime', '-10 minutes'))",
+        "AND finished_at > datetime('now', 'localtime', '-10 minutes')))",
         _ACTIVE_STATUSES,
     )
     rows = await cursor.fetchall()
@@ -219,7 +222,8 @@ async def list_archived(request: Request = None):
     db = await get_db()
     cursor = await db.execute(
         "SELECT id, filename, status, total_pages, created_at, finished_at "
-        "FROM jobs WHERE status = 'archived' ORDER BY created_at DESC LIMIT 100"
+        "FROM jobs WHERE status = 'archived' AND deleted_at IS NULL "
+        "ORDER BY created_at DESC LIMIT 100"
     )
     rows = [dict(r) for r in await cursor.fetchall()]
     return {"archived": rows, "count": len(rows)}
@@ -239,16 +243,27 @@ async def stats_overview(request: Request = None):
     db_size = os.path.getsize(db_path) if os.path.exists(db_path) else 0
 
     # 各表记录数
-    cursor = await db.execute("SELECT COUNT(*) FROM jobs")
-    total_jobs = (await cursor.fetchone())[0]
-    cursor = await db.execute("SELECT COUNT(*) FROM jobs WHERE status != 'archived'")
-    active_jobs = (await cursor.fetchone())[0]
+    cursor = await db.execute("SELECT COUNT(*) FROM jobs WHERE deleted_at IS NULL")
+    _row = await cursor.fetchone()
+    assert _row is not None, "COUNT(*) 必返回一行"
+    total_jobs = _row[0]
+    cursor = await db.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status != 'archived' AND deleted_at IS NULL")
+    _row = await cursor.fetchone()
+    assert _row is not None
+    active_jobs = _row[0]
     cursor = await db.execute("SELECT COUNT(*) FROM page_cache")
-    total_pages = (await cursor.fetchone())[0]
+    _row = await cursor.fetchone()
+    assert _row is not None
+    total_pages = _row[0]
     cursor = await db.execute("SELECT COUNT(*) FROM findings")
-    total_findings = (await cursor.fetchone())[0]
+    _row = await cursor.fetchone()
+    assert _row is not None
+    total_findings = _row[0]
     cursor = await db.execute("SELECT COUNT(*) FROM audit_log")
-    total_audit = (await cursor.fetchone())[0]
+    _row = await cursor.fetchone()
+    assert _row is not None
+    total_audit = _row[0]
 
     # output 目录大小
     output_dir = Path(config["app"].output_dir)
