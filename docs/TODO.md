@@ -1,6 +1,6 @@
 # TODO —— 活的待办清单
 
-> **复核戳：Round 135（2026-10-30）** ← `tests/unit/test_todo_freshness.py` 机检读这一行；
+> **复核戳：Round 138（2026-11-02）** ← `tests/unit/test_todo_freshness.py` 机检读这一行；
 > 该戳**不得落后于 `CHANGELOG.md` 的最新 Round**。
 >
 > **状态（R66 复核，2026-09-30）——本文件分两层，别混读**：
@@ -172,7 +172,7 @@
 | **0-15** | 流水线**非确定**：同输入 / 同产物 / 同后端 / 同模型，两次跑 findings 数差 **+24%**（41 vs 51），且**类型集合也不同** ⇒ 单次计数**不得**当回归判据 | **P2 → 进行中（客户端随机源已消除；上游残余方差实测存在）** | 无 | 对照类结论必须带重复次数；或把非确定度量化（多次跑给出区间） | **R76 定位**：`试用批记录.pdf` 两次跑 —— `387a9abc`（日志）41 条 vs `012e351f-1ea`（DB 快照）51 条；`equipment_state` / `year_contradiction` 只在第 2 次出现。证据 → `docs/B6-1_GENERALIZATION_REPORT.md` §2/§6。**R77 第十七批（结构性一半已完成）**：① **定位** —— 全仓唯一“基线计数”是 `docs/FINDING_GROUND_TRUTH.json::real_baselines`（784 条，**历史版本 + `mineru`**），而它**没有任何代码消费者**（唯一判据是合成语料的 F1）；但文件自称“金标”、块自称“回归对照” ⇒ 照 784“修回归”会白干。② **修法** —— 该块加 `criterion: false` + `criterion_note`；每条目加 `provenance`（测量环境）+ `comparable_to_current` + `runs` + `observed_total_range`；新增第 2 条（试用批记录，`runs: 2` / 区间 **41–51**）作**非确定的现场证据**。③ **护栏** `tests/unit/test_eval_findings.py::TestRealBaselineContract`（**6 条**，含 **AST 机检「判据路径不得引用 `real_baselines`」** + 防空转）；**变异** `devlogs/_verify/r77_eval_baseline_mutation.py` ⇒ **7/7 CAUGHT** + 负控绿。⚠️ **剩余**：「对照类结论必须带重复次数」目前只对 `real_baselines` 机检，**尚未**成为通用护栏（报告 §2 那类对照仍是人工披露）。**R85 第二十五批（2026-10-10）：已修。** **定位** —— 全仓唯一随机源是 LLM 采样（`core/page_analyzer.py` 2 处 + `core/rules/llm_checks.py` 2 处均为 `temperature=0.1`）；OCR 客户端**不发**温度/seed（服务端固定）、`datetime.now()` 只注入“今天”（同日恒定）⇒ 均**不**解释同日 41 vs 51。**修法** —— 单一真值 `llm.client.DETERMINISTIC_TEMPERATURE = 0.0`（greedy）。**护栏** `tests/unit/test_llm_determinism.py`（**4 条**：常量 + 两处**行为**断言 + 源码扫描“判定产出模块不得再出现裸 temperature 数字”）；**变异** `devlogs/_verify/r85_mutation.py` ⇒ **5/5 CAUGHT**。⚠️ **剩余**：0.0 消除的是**客户端采样**这一已知随机源；**服务端**残余方差（批处理 / MoE 路由 / 浮点非结合）**未测** ⇒ **不宣称“非确定性已消除”**；“对照类结论必须带重复次数”仍未通用机检。 | **R85 第二十五批（2026-10-10）受控重放实测 —— 更新上一条"服务端残余方差未测"**：在本上游（SiliconFlow / `deepseek-ai/DeepSeek-V3.2`）以**同一** (system, user) 重放：page 4（n=6）`0.0 → [2,2,3,2,2,2]`、`0.1 → [3,2,3,2,2,2]`（**两者 spread 均 1 = 50%**）；page 2（n=3）`0.1 → [3,3,4]`、`0.0 → [3,4,3]`（均 spread 1）。⇒ **`temperature=0.0` 不足以获得可复现计数**，残余方差来自上游。**判据因此加强**：单次 findings 计数**不得**当回归判据；要数字须 N 次重复跑给区间（见 **0-29**）。证据 `devlogs/_verify/r85_temp_probe.py` → `_r85_probe5.out` / `_r85_probe6.out`。 |
 | **0-16** | e2e driver 只断言终态、**不校验 LLM 是否真跑通**（`e2e_run.py` 全文零处引用 `llm_audit`） | **P2** | **✅ 已完成（R77 第十七批核销）** | 每轮取产品自己的 `GET /api/jobs/{job_id}/llm_audit` 的 `entries`；`require_llm` 置真时“无成功调用”⇒ FAIL；端点取不到**一律 fail-closed**（与开关无关） | **R77 第十七批（2026-10-09）：达成。** **定位**：`e2e_run.py` 全文零处 `llm_audit`，而 `tests/e2e_frozen.py` 早已用它当权威判据（B11-11 第一次翻车就是这种假绿 —— 终态绿**不蕴含** LLM 跑通，产品失败时按设计降级）。**修法**：新增纯函数 `llm_audit_verdict(entries, require_llm)` + `fetch_llm_audit(c, job_id)`；在**共享 `run_upload` 内**接入（⇒ 所有轮次自动继承），`llm_ok` 参与 `ok` 判定；主结果字典带 `llm_calls/llm_ok/llm_failed/llm_note`。开关复用 `tests.e2e_coverage.REQUIRE_LLM_ENV`（**不写字面量**）。**护栏** `tests/unit/test_e2e_llm_audit_assert.py`（**14 条**：语义 6 + 结构 4 + 单一真值 3 + 防空转 1）。**变异** `devlogs/_verify/r76_llm_audit_mutation.py` ⇒ **8/8 CAUGHT** + 阴性对照绿（临时树 + 独立子进程，只认 `rc==1`）。**真实 job 两跑**（`devlogs/_verify/r77_e2e_llm_audit_live.py`；产物 `dist/pbc-server/pbc-server.exe`；模型 `deepseek-ai/DeepSeek-V3.2`；`PBC_E2E_REQUIRE_LLM=1`）：**正控** `091249fd-040`（6 页）`status=review` / `llm_audit success=7/7（失败 0 次）-> OK` / `ALL ROUNDS PASSED`；**负控**（SF key 换成明显无效串）`903598cd-d0f` `status=error` / `0/5` 成功 / note 点名 `401 code 30014 Token is invalid.` / `FAILED rounds: ['pdf']` ⇒ **判据在真实 job 上确实会响**。⚠️ **边界**：负控走的是 **401 ⇒ 硬 `error`** 路径；**「零成功 + 终态仍绿」**（**402 欠费** ⇒ 产品按设计降级到 `review`，即 B11-11 那种假绿）**未在真实 job 上复现**（402 无法伪造），该分支只在**单测 / 变异**层被覆盖。**未重建**（`e2e_run.py` 与 `tests/` 均不在 `BUNDLE_SOURCES` 内 ⇒ `artifact_freshness` 不受影响）。 |
 | **0-17** | 验证 harness 的「真凭据」来源是 **SUT 自己会覆写的文件**（`config.json`）⇒ 负控把无效 key 留在真凭据位；且 `assert x in (good, bad)` 在 `good == bad` 时**恒真**（放过它要抓的污染） | **P2** | **✅ 已完成（R78 第十八批）** | harness 的「已知 good」引用必须来自 SUT **写不到**的来源；否则 snapshot+restore（**只还原被污染字段**）+ **起跑金丝雀** | **R78 第十八批（2026-10-09）：达成。** **定位**：r77 的 `_creds()` 读 `config.json`，而 driver 每次 `POST /api/settings` 都落盘该文件 ⇒ 负控的 `BAD_KEY` （`sk-negative-control-invalid-0000000000000000`，44 字符）留在了「真凭据」位；精确比对 `config["SILICONFLOW_API_KEY"] == BAD_KEY` ⇒ **True**。**影响面**：r77 的**存档证据仍有效**（A 正控当时用的是真 key，日志 `success=7/7`），**但脚本原先不可重跑**。**修法**：① 数据面 —— 真 key 字节还原进 `config.json`（`count==1`），直连探针 `GET /v1/models` ⇒ **200**；② 脚本面 —— 污染金丝雀（起跑即响）+ `_snapshot_cfg`/`_restore_cfg`（只还原 SF key 那一处，保留 driver 合法的OCR 后端切换）。**测试** `devlogs/_verify/r78_harness_selftest.py`（金丝雀 + 外科式还原 + 幂等）；**变异** `r78_harness_mutation.py` ⇒ **4/4 CAUGHT** + 阴性对照绿；`--verify-only` 重判 r77 存档 ⇒ 仍「全部达成」。教训另记 技能 `verification-integrity` **Trap 92** 与 `docs/PROJECT_PITFALLS.md` §四十六。 |
-| **0-18** | 审计追踪**可被删除**：删 job 时 `api/jobs/actions.py:277-278` **DELETE** `audit_log`/`llm_call_audit`，只留一条 `_system job_deleted` **摘要**行 ⇒ **21 CFR 11.10(e)**「record changes shall not obscure previously recorded information」且「audit trail shall be **retained** at least as long as the subject records」**不满足** | **P1** | 无（需**产品语义决策**） | 二选一：① 软删除（`jobs` 行保留 + `deleted_at`）；② 删除前把该 job 的 `audit_log`/`llm_call_audit` **归档**到独立表。无论哪种，**被删记录自身的轨迹都不得销毁** | **R78 第十八批（2026-10-09）定位（未修）**：证据与判读见 `docs/ENTERPRISE_READINESS_2026-10-09.md` §0 **G2** / §1 **(e)**；行号可复核。 |
+| **0-18** | 审计追踪**可被删除**：删 job 时 `api/jobs/actions.py:277-278` **DELETE** `audit_log`/`llm_call_audit`，只留一条 `_system job_deleted` **摘要**行 ⇒ **21 CFR 11.10(e)**「record changes shall not obscure previously recorded information」且「audit trail shall be **retained** at least as long as the subject records」**不满足** | **P1** | **✅ 已完成（R136，2026-10-30）** | 方案①**软删除**：`jobs` 行保留 + `deleted_at`；`audit_log` / `llm_call_audit` **永不随删除销毁**；`page_cache` / `findings` 仍物理删除（数据最小化）。用户可见读端点统一按 `deleted_at IS NULL` 过滤 | **R78 第十八批（2026-10-09）定位（未修）**：证据与判读见 `docs/ENTERPRISE_READINESS_2026-10-09.md` §0 **G2** / §1 **(e)**；行号可复核。**R136（2026-10-30）达成（用户拍板方案①）。定位**：删除端点 `api/jobs/actions.py` 级联 `DELETE audit_log / llm_call_audit / jobs`（行号已漂到 334-358）；全库 `FROM jobs` 21 处逐点核对 —— 用户可见 16 处、内部流水线/通知 5 处（`core/pipeline/*`、`core/watchdog.py`、`core/notify.py`：软删除只可能是终态 job，不会被恢复/看门狗/流水线选中，故不改）。**修复**：① `db/schema.sql` jobs 加 `deleted_at`（注释写明语义与审计不销毁）；② `SCHEMA_VERSION 15→16` + `_migrate_v16`（探表→探列→`ALTER`，幂等）；③ 删除端点：审计行改用**真实 job_id**（`job_deleted` 出现在该 job 自己的链条上，不再是 `_system` 摘要），只删 `page_cache`/`findings`，末步 `UPDATE jobs SET deleted_at = datetime('now','localtime')`；④ 8 个文件 16 处用户可见查询追加 `deleted_at IS NULL`：`api/jobs/listings.py`（列表/计数/SSE 活跃快照/stats/归档区）、`api/jobs/actions.py`（retry/archive/unarchive/delete）、`api/jobs/status.py`（详情 + `_get_job_progress`）、`api/jobs/upload.py`（md5 去重：删除后可重传）、`api/jobs/page_image.py`、`api/review.py`（复核统计/抑制台账）、`api/report.py`（两处）、`main.py`（旧列表/复核页/报告页/PDF）。审计端点 `/api/jobs/{id}/audit`、`/llm_audit` **不 join jobs** ⇒ 删除后仍可取回（GMP 关键）。**测试**：新增 3 条 —— 软删除 + 审计两表留存 + 产物物理删除 + 列表/统计隐藏 + 重复删除 404 + 审计端点可读（`tests/integration/test_api_jobs.py::test_delete_is_soft_and_keeps_audit`）、删除后同内容可重传（`test_api_jobs_upload.py::test_deleted_job_does_not_block_reupload`）、v15 旧库迁移幂等（`tests/unit/test_config_db_pipeline_coverage.py::test_migrate_v16_adds_jobs_deleted_at`）；`tests/unit/db_write_lock_baseline.json` 按既有惯例登记 `_migrate_v16` 三键（迁移在启动期单连接执行，`db/client.py` 不得反向依赖 `api.jobs.db_lock`）。全量 **5045 passed / 3 skipped**、覆盖率 **95.26%**。 |
 | **0-19** | `innerHTML` **46 处**逐个依赖 `esc()` 纪律、**无**机检；`docs/RELEASE_READINESS_PLAN.md` §SEC-6 曾误记「零命中」（**与实测相反**） | **P2** | **✅ 已完成（R79 第十九批）** | 加护栏：`static/**/*.js` 里每个 `innerHTML = <expr>` 必须是空串 / 常量模板 / 含已知转义器调用 | **R78 第十八批（2026-10-09）定位；R79 第十九批（2026-10-09）达成。** 实测 `\|safe` **0 处** / `Markup(` **4 处** / `innerHTML` **46 处**（前端 R63/R65 **拆模块后**才出现）；**文档漂移已更正** + 事实绑定护栏 `tests/unit/test_doc_release_plan_sec6_claim.py`。**核销**：新增 `tests/unit/test_innerhtml_escaping.py`（**6 条**）—— 三层显式判据（纯字面量 / 含 `esc(` 或 `escapeHtml(` / 受审计渲染器且白名单函数**确存在**）+ 未自动通过者**显式登记**（语句唯一子串**恰好命中 1 处**，陈旧/歧义判红）+ tokenizer（注释/字符串/模板 `${}`）+ **站点数下限**防空转；**变异** `devlogs/_verify/r78_innerhtml_mutation.py` ⇒ **10/10 达成（8 正向 CAUGHT + 2 阴性对照绿）**，逐例核对**红在目标断言**。⚠️ **边界**：静态纪律机检，**不**证明渲染结果无注入（46 处**未逐处**判转义**充分性**）。 |
 | **0-20** | 多轮 e2e 判据**误伤「复合轮」**：`robust` 包了 `o6`/`o1` 两个 `run_upload`，`llm_*` 留在**子字典**里，判据只看顶层 ⇒ 把**已通过**的轮次误报成「缺 llm_calls」（首跑 6/7，唯一「未达成」即此，**非产品缺陷**） | **P3** | **✅ 已完成（R78 第十八批）** | 判据必须认得**轮次形态**：扁平轮看顶层；复合轮**下钻一层**取子轮聚合，且 `all_pass` 取子轮**逻辑与**（求和会掩盖某路零成功） | **R78 第十八批（2026-10-09）：达成。** **定位**：`devlogs/_verify/r78_e2e_multiround.py` 首跑 6/7 —— `robust` 顶层无 `llm_calls`（`run_robust` 只把 `llm_*` 写进 `o6`/`o1`）。**修法**：新增 `_llm_audit()`（`kind ∈ {flat,composite,none}`）+ `all_pass`；`_judge` 改判 `all_pass`。**负控自测** `devlogs/_verify/r78_judge_composite_selftest.py`（**13 检查**：真存档 ⇒ 全部达成；`o6` 零成功 ⇒ 判红；扁平轮缺 `llm_*` ⇒ 判红；子轮全无 `llm_*` ⇒ 判红；`cancel` 带 `llm_*` ⇒ 判红豁免过期；三态判别非空转）。**重判**（`--verify-only`，从存档日志）⇒ **7/7 全部达成**：`pdf 7/7`、`img 3/3`、`mineru 9/9`、`rot 5/5`、`robust 4/4（复合）`、`dual 8/8`；`cancel` 按设计豁免。**重打包后**对**内嵌产物**（`dist-electron/win-unpacked/resources/pbc-server/pbc-server.exe`，与 `dist/pbc-server` 同 sha256 `bf8f50cf6af4`）复跑同 7 轮 ⇒ 再次 **7/7**（`pdf 7/7`、`img 2/2`、`mineru 7/7`、`rot 5/5`、`robust 4/4`、`dual 7/7`；证据 `devlogs/_verify/r78_e2e_postbuild.json`）。 |
 | **0-21** | Electron **fuses 停在默认值**：`build.electronFuses` 未配置 ⇒ `RunAsNode` / `EnableNodeOptionsEnvironmentVariable` / `EnableNodeCliInspectArguments` **三个开着**，产物可被环境变量降级成纯 Node、并接收 `NODE_OPTIONS` | **P2** | **✅ 已完成（R80 第二十批）** | `package.json` 显式 `electronFuses` 三个 `false`；**产物** fuse wire 三项 OFF 且不碰启动语义位（机检读**真二进制**） | **R80 第二十批（2026-10-09）：达成。** **定位**（`devlogs/_verify/r80_electron_fuses.py` 复读产物 wire）：三个 fuse 均为 ON。**后果实测**：`ELECTRON_RUN_AS_NODE=1 BatchSentry.exe --version` ⇒ **`v24.21.0`**（Node 版本，产物被降级成纯 Node）；`NODE_OPTIONS` 被产物接收 ⇒ Electron 打印 `Most NODE_OPTIONs are not supported in packaged apps`。**修法**：`package.json` 加 `build.electronFuses{runAsNode:false, enableNodeOptionsEnvironmentVariable:false, enableNodeCliInspectArguments:false}` + **重建**（PyInstaller → manifest → electron-builder → PROVENANCE）。**护栏** `tests/unit/test_electron_fuses.py`（**6 条**，含读真产物 wire 逐位断言 + 合成伪二进制正负对照防空转）。**变异** `devlogs/_verify/r80_mutation.py` F1–F5 ⇒ **全 CAUGHT**。⚠️ **边界**：另三个 fuse（`enableEmbeddedAsarIntegrityValidation` / `onlyLoadAppFromAsar` / `grantFileProtocolExtraPrivileges`）改**启动语义**，本环境**无法**验证 Electron 能否启动 ⇒ **刻意未改**，登记于 `docs/ENTERPRISE_READINESS_2026-10-09.md` §4。 |
@@ -208,7 +208,7 @@ Electron 产物重建**同批**做，不能提前。另记：`180s` 仍**复述�
 | **0-43** | **源码里残留 23 个 U+FFFD 替换字符**：`core/ocr_client.py`（**19**）+ `core/page_analyzer.py`（**4**）。文件本身是**合法 UTF-8** —— 损坏是**真码点**，形态恒为「U+FFFD + ASCII `?`」替掉一个汉字（早期编码往返的化石），全在注释/docstring，不影响行为，但污染 grep 与阅读（搜不到、看起来像乱码） | **P4**（纯卫生） | **✅ 已完成（R92 第三十五批）** | 注释/docstring 不得含 U+FFFD；改动只碰注释，`py_compile` 通过 | **R92 第三十五批（2026-10-14）修复**：按 git 历史原文逐处还原（`devlogs/_verify/r92a_fix_fffd.py`，幂等）；`ocr_client.py` 23423→23417 B、`page_analyzer.py` 55602→55599 B，**字节级**确认 U+FFFD 计数 23→0。⚠️ **未做**：全库 U+FFFD 全树扫描（本轮只修这两处**已定位**的文件）⇒ 其余文件是否还有同类码点**未验**。 |
 
 | **0-44** | **`retry` 从 `review` 全量删除 findings（含已裁决）**：`api/jobs/actions.py:91-101` 在 `job["status"] == "review"` 时执行 `DELETE FROM findings WHERE job_id = ?`，**无 `status` 过滤** ⇒ `confirmed`/`rejected`/`corrected` 连同 `reviewer_note`/`reviewed_at`/`corrected_text` 一并消失；`analysis_reset` 审计的 `detail` 是**固定文案**（不含条数、不含状态分布）⇒ 事后不可重建；`audit_log.finding_id` 无外键 ⇒ 悬挂。同仓反例：`core/pipeline/stage3.py:166-170` 对**同一语义**删的是 `source IN ('llm_cross','llm_fallback','user_rule') AND status='pending'`（**保留已裁决**）—— 同一个问题两处两个答案，**无机检锁定口径** | **P2** | **✅ 已完成（2026-10-15）** —— 选 **B**（全量归档后重来，UX 不变） | 重跑后 `SELECT count(*) FROM findings WHERE job_id=? AND status<>'pending'` 不减少（选 B 则归档表有等量行）；`analysis_reset` 的 detail 含条数与状态分布；护栏用例 + 变异（去掉归档 INSERT ⇒ 红） | **对抗审查 F1**（`docs/ADVERSARIAL_REVIEW_2026-10-19.md`）。内存库实测：`stage3` 口径剩 `['pending','confirmed','rejected']`、`retry` 口径剩 `[]`。开发库快照 `confirmed=2` ⇒ 路径可达但**未观测到实际丢失**。**✅ 已完成（2026-10-15，方案 B）**：`db/schema.sql` + `db/client.py` 加 `findings_archive`（`SCHEMA_VERSION 13 → 14`，`_migrate_v14`，**迁移体不含 DDL**：表结构只在 `schema.sql` 一处声明，另有 `test_ddl_is_declared_only_in_schema_sql` 机检）；`retry_job` 的 review 分支改为「统计状态分布 → 归档 → 删除 → 审计带条数与分布」；前端重跑确认框补「已确认/驳回的记录会先归档留存，复核页不再显示」。护栏 `tests/integration/test_retry_archives_findings.py`（8 条：归档逐字段 / live 清空 / 审计可重建 / 0 条反向对照 / 建表 2 条 / 幂等 1 条 / 单一声明处 1 条）；变异 **6/6**（`mutate_f1.py`：关掉归档 / 审计退回固定文案 / 只归档不删 / 摘掉 v14 注册；`mutate_f1b.py`：`schema.sql` 表名改掉 / DDL 复制回迁移体）。⚠️ **未做**：`stage3` 与 `retry` 的清理仍**两份实现**（语义本就不同，合并是第二个决策，两处已加互相指路注释）；`findings_archive` **无读取界面**；归档与删除的原子性只靠隐式事务（`retry_job` 整体仍未进 `db_lock`） |
-| **0-45** | **「所有 DB 写走 `db_lock`」在 121 处未落实**：`api/`+`core/`+`db/` 共 64 个 `.py` 里，裸 `execute`/`executemany`/`commit`/`executescript` 共 **116** 处 / **34** 个函数（`db/client.py` 建库迁移占 **54**，运行期 **62**；SQL 取不到另 **3** 处单列。**F2 落地时是 121 / 67，F1 的归档 INSERT +1**）。最密位点：`engine._run_pipeline_impl` 10、`stage1._run_stage1_full` 7、~~`actions.retry_job` 6~~（0-55 已收，见下）、`self_heal._rotation_heal` 5、`state._transition_status_unlocked` 5 | **P3** | 无（**机检已落地**）；收敛须逐单元做，`retry_job` 那 5 处与 **0-44** 是同一处，应合并修 | `python scripts/scan_unlocked_db_writes.py` 的 `unlocked raw DB writes` **单调下降**，每次下降同批重生成基线（`--write-baseline`，**别用 `>` 重定向**：Windows 会把换行变 CRLF）；`tests/unit/test_db_write_lock_discipline.py` 保持绿 | **2026-10-15 护栏落地。** 扫描器重构为**单点实现**（`collect()` 供护栏导入，不复制 AST 遍历）；基线 `tests/unit/db_write_lock_baseline.json`（100 键 / 合计 116 / 另 3 个 unknown）；15 条护栏（判定谓词 9 + 反空转 2 + 棘轮 1 + 基线形态 3）；变异 **6/6**（新增裸写 / 扫描器失明 / 谓词退化 / 真加锁 / 篡改基线 / 嵌套 def 继承锁作用域），每条后 sha256 逐字节还原。**M6 是自查出的工具自身缺陷**：扫描器原先在函数边界不重置锁作用域 ⇒ `async with db_lock:` 体内**定义**的嵌套函数里的裸写被当成已保护（静默漏报）；修前后计数都是 121 ⇒ 只能靠用例钉住。⚠️ **基线是债务快照，不是「已审计安全」**；**116 处未修**（**0-55（2026-10-21）已收掉 `actions.retry_job` 的 6 处**：「清 error_message → 归档 → 删除 → 清 structured_json → 审计 → commit」整体进 `async with db_lock`；**不能**把 `transition_status` 一起包进去（它自取锁、`db_lock` 非重入 ⇒ 自锁死）；锁内审计只能用裸 INSERT（`_audit_log` 同样自取锁）。实测 **122 → 116**、键 **106 → 100**、`retry_job` 计数 **6 → 0**；变异 **1/1**（把 `async with db_lock:` 换成 `if True:` ⇒ 扫描器回到 122、棘轮用例变红，`devlogs/_verify/mutate_055.py`），每条后 sha256 逐字节还原，护栏只保证「不新增」。⚠️ 扫描器是**语法层**判定，且**看不见跨函数**的持锁约定（`_transition_status_unlocked` 属此类：调用方已持锁） |
+| **0-45** | **「所有 DB 写走 `db_lock`」在 121 处未落实**：`api/`+`core/`+`db/` 共 64 个 `.py` 里，裸 `execute`/`executemany`/`commit`/`executescript` 共 **119** 处 / **35** 个函数（`db/client.py` 建库迁移占 **54**，运行期 **62**；SQL 取不到另 **3** 处单列。**F2 落地时是 121 / 67，F1 的归档 INSERT +1**）。最密位点：`engine._run_pipeline_impl` 10、`stage1._run_stage1_full` 7、~~`actions.retry_job` 6~~（0-55 已收，见下）、`self_heal._rotation_heal` 5、`state._transition_status_unlocked` 5 | **P3** | 无（**机检已落地**）；收敛须逐单元做，`retry_job` 那 5 处与 **0-44** 是同一处，应合并修 | `python scripts/scan_unlocked_db_writes.py` 的 `unlocked raw DB writes` **单调下降**，每次下降同批重生成基线（`--write-baseline`，**别用 `>` 重定向**：Windows 会把换行变 CRLF）；`tests/unit/test_db_write_lock_discipline.py` 保持绿 | **2026-10-15 护栏落地。** 扫描器重构为**单点实现**（`collect()` 供护栏导入，不复制 AST 遍历）；基线 `tests/unit/db_write_lock_baseline.json`（B12-2 后 **105 键 / 合计 119** / 另 3 个 unknown；v18 迁移按既有迁移惯例 +3）；15 条护栏（判定谓词 9 + 反空转 2 + 棘轮 1 + 基线形态 3）；变异 **6/6**（新增裸写 / 扫描器失明 / 谓词退化 / 真加锁 / 篡改基线 / 嵌套 def 继承锁作用域），每条后 sha256 逐字节还原。**M6 是自查出的工具自身缺陷**：扫描器原先在函数边界不重置锁作用域 ⇒ `async with db_lock:` 体内**定义**的嵌套函数里的裸写被当成已保护（静默漏报）；修前后计数都是 121 ⇒ 只能靠用例钉住。⚠️ **基线是债务快照，不是「已审计安全」**；**119 处未修**（其中 3 处是 B12-2 的 `_migrate_v18`，按迁移惯例不加锁）（**0-55（2026-10-21）已收掉 `actions.retry_job` 的 6 处**：「清 error_message → 归档 → 删除 → 清 structured_json → 审计 → commit」整体进 `async with db_lock`；**不能**把 `transition_status` 一起包进去（它自取锁、`db_lock` 非重入 ⇒ 自锁死）；锁内审计只能用裸 INSERT（`_audit_log` 同样自取锁）。实测 **122 → 116**、键 **106 → 100**、`retry_job` 计数 **6 → 0**；变异 **1/1**（把 `async with db_lock:` 换成 `if True:` ⇒ 扫描器回到 122、棘轮用例变红，`devlogs/_verify/mutate_055.py`），每条后 sha256 逐字节还原，护栏只保证「不新增」。⚠️ 扫描器是**语法层**判定，且**看不见跨函数**的持锁约定（`_transition_status_unlocked` 属此类：调用方已持锁） |
 | **0-46** | **页豁免 `exemption` 有两个独立写者，自愈重建 JSON 时不搬运**：`page_cache.ocr_diagnostics` 是**一个 JSON blob**，`set_page_exemption` 与 `_self_heal_diag` 都写它；后者**重建** dict ⇒ 顶层 `exemption` 消失 ⇒ 报告侧（唯一读者读顶层）看不到该页豁免 ⇒ 门禁 2 被绕过 | **P3** | **✅ 已完成（2026-10-15）** | 设豁免 → 该页自愈 → 报告仍列出该页；**撤销的豁免不得从历史里复活** | `_self_heal_diag` 显式搬运 `prior["exemption"]`（**只搬一层、不递归** —— 递归会让已撤销的豁免复活）；`set_page_exemption` 的读-改-写整体进 `db_lock`（审计仍用裸 INSERT：`_audit_log` 自取锁且非重入）。护栏 `tests/unit/test_self_heal_preserves_exemption.py`（7 条，含 3 条反向对照）+ `tests/integration/test_page_exemption_atomicity.py` + 端到端 `tests/integration/test_exemption_survives_self_heal.py`；变异 ⇒ **3 红** |
 | **0-47** | **`update_finding` 的 `old_status` 锁外读**：`api/review.py` 先 `SELECT ... status`（**锁外**）再 `async with db_lock:` 写 ⇒ 两个并发请求都读到 `pending`，审计写成**两条相同**的 `pending → confirmed` | **P3** | **✅ 已完成（2026-10-15）** | 并发两条 `confirmed` ⇒ 审计必须是「一条 `pending → confirmed` + 一条 `confirmed → confirmed`」，且不得出现两条同源迁移 | `SELECT` 移进 `db_lock`。护栏 `tests/integration/test_finding_update_audit_race.py`（确定性闸门 + 反空断言）；**修复前实测** `['status: pending → confirmed', 'status: pending → confirmed']`，**修复后** `['status: pending → confirmed', 'status: confirmed → confirmed']`。⚠️ **不要**用 `UPDATE ... RETURNING status`（本机 sqlite 3.45.1 返回**更新后**的值，拿不到 old_status） |
 | **0-48** | **签名栏「姓名 + 日期」缺哪一半没有确定性判据**（用户 2026-10-26 第 12 条裁定的**后半句**）：`core/signature_date_need.py` 只答了"要不要日期"（用于抑制无据断言），"这一格缺了哪一半"此前只有 LLM 在报 ⇒ 不可回归、不确定。实测两份真实语料 `signatures[]` 里「有日期、无姓名」**12 条**、「有姓名、无日期」**106 条** | **P2** | **✅ 已完成（R119）** —— 只判**行内「栏名：值」**；靠表格列位对齐的签名格一律弃权（真实语料列错位常见，p13 有「取样者 | 2025年01月21日07时34分」） | 有日期无姓名 ⇒ `info`（姓名识别不可靠，见 **0-63**）；有姓名无日期且**栏名含"日期"** ⇒ `warning`；「检验日期」「生产日期」不得命中 | `core/signature_pairing.py`（纯标准库，不 import `core.rules.*`，避免与 `core.rules` 成环）+ `stage3` 把早就 SELECT 出来的 `raw_html` 带进 `page_structures` + `_normalize_pages` 保留 + `_check_completeness` 调用。真实语料命中 **10 条**，逐条回原文核对全部有对应空格（p29/p30/p31/p32 `QC 批准/日期` 与 `复核人`、p12 `负责人`、p9 两处、p4 中控QA 只签名）；**弃权 2 类**：p2「王2025.01.30」（姓名只认到姓，单字也算有痕迹）、p13 日期格。护栏 `tests/unit/test_r119_signature_pairing.py` 19 条 + `test_r119_stage3_plumbing.py` 3 条 + 变异 **6/6 CAUGHT**（含两条管道型：规则层不调用 / 归一化丢字段）；**真实数据端到端** `devlogs/_verify/r119_stage3_e2e.py`（两个真实 job 的 page_cache 副本 喂真实 stage3）落库 **10 条**，与规则层直接命中的 10 条逐条一致。⚠️ `scripts/replay_rules.py` 只喂 structured_json ⇒ 用它验本判据会得到"0 命中"的**假结论**。⚠️ **未验**：无标注集 ⇒ 精度**无可信数字**；"姓名只认到姓"的残缺形态未单独成判据；与既有跨源去重的关系已用用例钉住（不是推演）：LLM 报成 `completeness` ⇒ **已被抑制**；报成 `signature_time_anomaly` ⇒ **仍各出一条**（`rule_covered` 用精确类型，不并族 —— 并族会吞掉独立观察到的「姓名不符」，属漏报） |
@@ -236,7 +236,9 @@ Electron 产物重建**同批**做，不能提前。另记：`180s` 仍**复述�
 | **0-83** | **企业内网模型/OCR 被 SSRF 守卫默认拒绝**：`core/security.py::validate_external_url` 拒绝一切私网/环回/`localhost` base_url ⇒ 私有化部署时「模型不出企业」（`http://10.x` 的 vLLM、`http://127.0.0.1:11434` 的 Ollama）在设置页**无法保存** | **P1**（企业部署阻断，与"数据不出企业"直接冲突） | **已修（R133，2026-10-30）**：新增显式开关 `PBC_ALLOW_PRIVATE_ENDPOINTS=1`（默认关）—— 开启后放行私网/环回，**link-local（169.254/16、fe80::/10）任何模式都拒**（云元数据端点与企业内网模型无关）。HTTPS 强制、协议白名单不变。单测 6 条（默认拒 / 开关放行内网与本机 / 元数据永拒 / https 仍强制 / 公网不受影响） | 默认（单机）行为**逐字不变**；企业部署可把 LLM/OCR 指到内网，且 README/DEPLOYMENT 写明该开关与风险 | **R133 实测**：`tests/unit/test_security.py` 47 passed（含 6 条新增） |
 | **0-84** | **反向代理下的企业部署，写接口会被 `is_local_request` 一刀切拒掉**：该守卫要求 `Host` 以 `localhost`/`127.0.0.1`/`[::1]` 开头（[core/security.py](file:///d:/learn/claudecode/pharma-batch-checker/core/security.py#L150-L184)）。企业常见前置代理（Nginx/Traefik + SSO）会把 `Host` 改成上游域名/IP ⇒ 设置保存、/api/shutdown 等全部 403；仅 `Origin` 为空时放行也挡不住"本机恶意进程"（本地单用户威胁模型成立，但不适用于多用户内网） | **P1**（企业部署阻断；与 0-83 是两条独立门槛） | **已修（R135，2026-10-30）**。选方案①的**安全变体**：新增 `core/security.py::allowed_hosts()` 读 `PBC_ALLOWED_HOSTS`（逗号分隔、默认空），`is_local_request` 在 Host 命中白名单时放行写接口；**只做精确匹配**（域名匹配任意端口，`域名:端口` 限定端口），**不信任 `X-Forwarded-Host`/`X-Forwarded-For`**（客户端可伪造 —— 信任它们才等于把写接口交给整段内网）。未配置时行为与单机**逐字一致**；Origin 仍必须本机或同一白名单（第三方页面 CSRF 仍被拒）。未采用方案②（CSRF token 需前端改造 + 状态管理）与方案③（unix socket 在 Windows 不适用）。`DEPLOYMENT.md` 前置代理小节同步改写 | 内网多用户可用，且**未**放宽单机默认行为 | **R135 实测**：`tests/unit/test_security.py` **54 passed**（新增 7 条：默认拒代理 Host / 白名单域名任意端口 / 带端口精确 / 非白名单仍拒 / Origin 不匹配仍拒 / `X-Forwarded-Host` 不洗白 / 白名单共存时本机仍可用）；`ruff` 通过。⚠️ 真实代理链路（Nginx→应用）未在本机复现 ⇒ 只证明守卫语义，不证明网络拓扑 | **R134 取证**：`is_local_request` 只有三条 Host 前缀 + Origin 主机检查；`docs/DEPLOYMENT.md` 的"前置代理 SSO"小节未说明该 Host 约束 ⇒ 照文档部署会在保存设置时 403 |
 | **0-85** | **0-72 的关键参数护栏依赖 OCR 保留 `▲/★` 标记，而上游会丢**：同一份 51 页 PDF，`slm_r2` 的 p6 原文含 `▲pH为 6.8~7.0` ⇒ 护栏报出 `spec_unverifiable`；`slm_r3`/`slm_r4` 的 p6 原文**只剩页脚图例**里的 ▲/★，规格行标记被 OCR 丢失 ⇒ `_key_param_marked` 无法命中，p6 手写 pH（OCR 6.88 / 原页 1.88）**静默判合格** | **P0**（合规结论方向性错误，且**时有时无**比稳定失效更危险） | **已修（R135，2026-10-30）**。① 区域二次 OCR 与换解析器均**未采用**：前者已被 0-72 实测否证（两引擎在同一手写体上失效同源），后者是 0-80 的依赖、成本高且不解决"字形丢失"本身。② 改为**不依赖字形**的确定性判据：`_page_declares_key_markers` 只认页脚图例文字（`关键工艺参数|质量控制点`），本页声明存在关键参数但规格附近定不到标记时，`_marker_lost_finding` **按页汇总一条** `spec_unverifiable`（info，列参数、8 项截断）。③ 严格限定 `handwritten + 有规格 + in_spec`，印刷体/无图例/标记可定位的页零变化 ⇒ 不会退化为"所有手写参数降级"（`slm_r4` 实测量化为 16 页卡，而非 157 条逐参数卡）。④ **产物级复验又抓到第二层根因**：`finding_noise.reduce_completeness_noise` 把关键参数提示并入「33 条单位不一致」的文档级摘要 ⇒ `noise_group_key` 对 `key_param_unverified`/`key_marker_lost` 豁免聚合（`_agg_cause` 回带字段） | p6 在**每一次**运行里都出现「中和后 pH 需人工核对原值」，与 OCR 是否保留标记无关 | **R135 复验**：① r6 页缓存重放整条 Stage3 链 ⇒ 35 条保留、p6 出现「中和后 pH 6.88…请对照原页核对原值」、p27 三条、16 张按页卡存活；定向单测 79 passed；全量 5042 passed / 3 skipped；门禁 13/13 PASS（coverage 95.27%）。② **产物级**（干净树 `81a3fc1`、串行）：`slm_r8` 51 页 225 条 ⇒ M1 PASS（p6 1 条）、M2 PASS（p27 3 条）；`sy_r10` 10 页判据 4/4 PASS。③ 首跑 `slm_r7` 失败已定位为**同机并行 2 个全量门禁**的 CPU 争抢（后端 OCR 51/51 正常，驱动 10s 读超时）⇒ 非产品缺陷 | **R134 取证**：`slm_r4` p6 `raw_html` 的 ▲/★ 仅出现 2 次、均在页脚图例（`_q7_out.txt`）；结构化参数 `中和后 pH=6.88 spec=6.8~7.0 src=handwritten`，findings 里无 `spec_unverifiable/param_out_of_spec`；同轮评分 M1=0 命中（`e2e_slm_r4.json`）。对照 `slm_r2` 同页曾命中（0-72 证据列）。PDF 无文本层（`fitz` `get_text()` 长度 0）⇒ 无法从 PDF 侧补标记 |
-| **0-86** | **上帝模块评估：7 个文件 >800 行，无单一职责边界**（实测行数：`core/rules/llm_finding_guard.py` 1518、`core/page_analyzer.py` 1168、`core/rules/parsing.py` 1079、`electron/main.js` 944、`core/pipeline/stage3.py` 892、`api/review.py` 874、`static/upload-jobs.js` 1076） | **P2**（可维护性，非当前故障） | **本轮不拆（R135 评估结论）**。拆分属结构重构，当前 5042 条单测已覆盖行为，但"拆得好不好"没有独立判据；在 0-85/0-84 收尾窗口内动手会把"功能修复"与"结构调整"混进同一次验证。**排序**：① `stage3.py`（纯后端、单测密集、无 UI 耦合）② `page_analyzer.py`（prompt/schema 契约集中，拆前须先钉 prompt 继承测试）③ `api/review.py` ④ `llm_finding_guard.py`；**前端 `upload-jobs.js` 最后**（需浏览器 e2e 回归，静态机检覆盖不到交互）。`electron/main.js` 属安全面，拆前须重跑 fuse/导航负控 | 任一模块拆分后：全量单测绿 + 对应 e2e 轮次绿 + 门禁 13/13；**且**拆分提交内不得夹带行为变更 | **R135 实测**：`Get-Content` 行数如上；`rg 'def _check_'` 显示 `llm_finding_guard` 内 30+ 个 `_check_*` 全部共享同一 `apply_review` 入口（拆出需先定公共上下文契约）。另记：e2e 驱动内**硬编码凭据**已外置为 `devlogs/_verify/secrets.local.json`（gitignored，缺字段**点名**报错、不静默降级成空串），并给轮询加容错（连续 3 次超时才终止、失败信息写明「宿主过载，不得与 gate 并行」）；改动后 `sy_r11` 实跑整链复验 **4/4 PASS** |
+| **0-86** | **上帝模块评估：7 个文件 >800 行，无单一职责边界**（实测行数：`core/rules/llm_finding_guard.py` 1518、`core/page_analyzer.py` 1168、`core/rules/parsing.py` 1079、`electron/main.js` 944、`core/pipeline/stage3.py` 892、`api/review.py` 874、`static/upload-jobs.js` 1076） | **P2**（可维护性，非当前故障） | **已拆分（R138，2026-11-02）**。按 R135 既定优先级全部落地，且每步都走「先定位 → 再改 → 定向测试 → 全量回归」：① `core/pipeline/stage3.py` 892→588（拆出 `stage3_dedup.py` / `stage3_persisted.py`）② `core/page_analyzer.py` 1168→686（拆出 `page_prompts.py` / `grounding.py` / `html_budget.py`）③ `api/review.py` 874→733（拆出 `review_audit.py` 164 / `review_pages.py` 97）④ `core/rules/llm_finding_guard.py` 1518→645（拆出 `llm_guard_values.py` / `llm_guard_dates.py` / `llm_guard_checks.py`）⑤ `core/rules/parsing.py` 1079→102（保留**稳定门面** + `__all__` 显式再导出，拆出 `parsing_time.py` / `parsing_batch.py` / `parsing_spec.py`）⑥ `static/upload-jobs.js` 1076→764（拆出 `upload-jobs-render.js` 356，只抽**纯渲染层**，状态机留在入口）⑦ `electron/main.js` 944→726（拆出 `splash.js` 163 / `windows.js` 107，后端生命周期/看门狗/优雅关闭全部留在 main） | 任一模块拆分后：全量单测绿 + 对应 e2e 轮次绿 + 门禁 13/13；**且**拆分提交内不得夹带行为变更 | **R135 实测**：`Get-Content` 行数如上；`rg 'def _check_'` 显示 `llm_finding_guard` 内 30+ 个 `_check_*` 全部共享同一 `apply_review` 入口（拆出需先定公共上下文契约）。另记：e2e 驱动内**硬编码凭据**已外置为 `devlogs/_verify/secrets.local.json`（gitignored，缺字段**点名**报错、不静默降级成空串），并给轮询加容错（连续 3 次超时才终止、失败信息写明「宿主过载，不得与 gate 并行」）；改动后 `sy_r11` 实跑整链复验 **4/4 PASS**。**R138 实测**：拆分后行数（`Get-Content`）—— `llm_finding_guard` 645 / `page_analyzer` 686 / `parsing` 102 / `main.js` 726 / `stage3` 588 / `review` 733 / `upload-jobs` 764（新模块 97~541 行）；全量 **5064 passed / 3 skipped**、覆盖率 **95.29%**；定向（electron 安全/熔断/优雅关闭/启动 UX/打包清单/日志隐私/发布门禁/分发一致性/主路由覆盖）**250 passed / 2 skipped**；前端 node harness 9 文件 **189 passed**；Playwright 真浏览器回归全绿；`node --check` 三文件通过；`ruff` 全绿；asar 一致性用例已改为**遍历 `build.files` 三成员**逐字节比对（拆分后只比对入口会让「改了 `splash.js` 却没重建」静默通过）。⚠️ 本轮未跑门禁：工作树脏 + 产物非当前 HEAD 源码 ⇒ `worktree_clean` / `artifact_freshness` **预期红**（不 commit，按用户要求） |
+| **0-87** | **标注驱动的 page prompt v7：表头/文件控制日期被当批次日期比较、文件编号被当版本号、页眉字段缺失凭 OCR 缺失断言** —— 用户首批 5 条标注里 **4 条 `llm_page` 误报**全属这三类：p1「版本号缺失」（实为文件编号 `R20~R34`）、p1「页眉无生产日期」（实为 OCR 未读取）、p2「review 年份矛盾 2022 vs 2025」（实为模板签批 vs 本批审核）、p2「疑似日期」（实为 OCR 把 2025 读成 2020/2015） | **P1**（GMP 假阳性，噪声拖慢复核） | **待办（用户拍板：标完 225 条后一次性落地）** | 升 `CURRENT_PROMPT_VERSION → v7`，`user_suffix` 追加 3 条：① 文件控制信息（执行日期/生效/起草/审核/批准/版次）**不参与批次事件日期比较**；② 文件编号（`R20`~`R34`）**≠** 版本号，仅当模板确有「版本号」栏且留白才报缺失；③ 页眉/页面信息栏的「字段缺失」**须有 OCR 证据**，稀疏/疑似截断时不报。OCR 误读**不进规则**（不得静默改日期） | **R136（2026-10-30）定位**：用户已标 5 条 = 4 误报 + 1 正确（`batch_inconsistency`：清洗记录与清洗指令合订、批号不同，28 页才是完整 `1127011N250101`，规则行为正确、不改）。4 误报均 `source=llm_page`。用户选择「先标完再改」：`annot_slm.xlsx` 是 `slm_r8`（v6 产出）的静态快照，改提示词不影响继续标注，且能避免新旧口径混在一张表。落地后须跑：提示词完整性单测、真实页重跑、金标 `score_real_run` 前后误报对比。 |
+| **0-88** | **审计追踪只有「记录」没有「防篡改」**：`audit_log` 任意行可被直接 UPDATE / 删除而**无任何检出手段**（README / DEPLOYMENT 曾写"不可篡改"，属过度声明） | **P1**（GMP 审计追踪完整性；21 CFR Part 11 11.10(e)） | **已修（R137，2026-11-02）**：① 新增 `db/audit.py::insert_audit` —— 读末行 `row_hash` → `sha256("audit-chain-v1" + prev_hash + 业务字段)` → 同一事务 INSERT；**21 处审计写入全部收口**（不新增提交点、不改各调用方原 `db_lock` / 事务 / 失败语义）；② `audit_log` 加 `prev_hash` / `row_hash`（schema v17，`_migrate_v17` 按 id ASC **只回填空哈希、不重算已有**、缺表跳过、幂等）；③ `GET /api/audit/verify`（本机请求守卫）逐行重算并校验 prev 连续，返回 `ok / rows / first_bad_id / reason`，**只读不修复**（自动修复会销毁证据）。**只链 `audit_log`**（GMP 追踪），`llm_call_audit` 是技术追踪、不链（避免牵连测试清理与迁移） | 改一行 `detail` / 删中间行都能被 `verify` 精确定位（`first_bad_id`）；空库与 v16 历史库升级后校验通过；非本地请求 403 | 单测 `tests/unit/test_audit_chain.py` **9 条**；定向回归 **86 passed**；全量 **5054 passed / 3 skipped**、覆盖率 **95.26%**（首轮 1 failed 已定位为 `docs/TODO.md` 复核戳落后本轮，改戳后复跑全绿）；裸 DB 写基线 **122/106 → 116/102**（21 处写入收口抵消迁移新增 5 处裸写）；⚠️ 已知边界：**失败事务回滚会造成断链**，不自动修复，需人工确认后重建基线说明；不防直接替换整库文件（审计哈希只能检出"库内被改"，不能证明"库本身未被整体替换"） |
 
 > 用法：完成一条就把 `[ ]`/状态改掉并补证据列。**0-1 / 0-2 是用户动作，agent 不代做。**
 
@@ -2044,16 +2046,17 @@ Electron 产物重建**同批**做，不能提前。另记：`180s` 仍**复述�
   ② 前置快检失效 ⇒ 对照用例红。脚本 `devlogs/_verify/mutate_b27.py`（逐字节还原）。
   📌 **同族未修（另记 B2-14）**：`retry` 的守卫是**同样的两段式**形状。
 
-- [ ] **B2-14 retry 的并发守卫与状态迁移之间同样有 TOCTOU**（P3，Round 51 修 B2-7 时发现）
-  证据：`api/jobs/actions.py:66-77` 在 `db_lock` 内 COUNT，**释放锁之后**才
-  `await transition_status(...)` 把 job 置为 `pending` ⇒ 两个并发 retry（或
-  retry 与 upload 同时进行）可**双双**通过计数，实际活跃数超出 `MAX_CONCURRENT_JOBS`。
-  与 B2-7 是同一类缺陷，但**修法不同**：`transition_status` 内部**自己取
-  `core/pipeline/db_lock`**（同一把、**非重入**，见 `core/pipeline/state.py:114-136`
-  与 `locks.py:127`）⇒ 不能"持锁再调它"（会死锁），必须改用
-  `_transition_status_unlocked` 并在同一临界区内完成"计数 + 迁移"。
-  因涉及状态机锁语义（并要核对取消/删除路径是否也走该函数），本轮**不动**，
-  单独作为一项处理。验收：并发 retry 脚本卡在 `MAX_CONCURRENT_JOBS`；变异 ⇒ 红。
+- [x] **B2-14 retry 的并发守卫与状态迁移之间同样有 TOCTOU**（P3，Round 51 修 B2-7 时发现）
+  ✅ **2026-11-09 已修（P1-1，同 B2-7 族）**。原证据：`api/jobs/actions.py` 在
+  `db_lock` 内 COUNT，**释放锁之后**才 `await transition_status(...)` 把 job 置为
+  `pending` ⇒ 两个并发 retry（或 retry 与 upload 同时进行）可**双双**通过计数，
+  实际活跃数超出 `MAX_CONCURRENT_JOBS`。
+  修法（与本条预判一致）：改用 `core.pipeline::_transition_status_unlocked`，
+  在同一 `db_lock` 临界区内完成"计数 + 迁移"（自锁版会死锁，`db_lock` 非重入）；
+  PDF 存在性检查一并前移，防止"先写 pending 再 400"。
+  验收：`test_retry_quota_check_and_transition_are_atomic`（事件序列断言 count 与
+  transition 之间无 release）+ 原 409 用例；变异 `mutate_p1_retry_atomic.py` 2/2
+  CAUGHT（迁移挪出临界区 / 删除拒绝分支）。
 
 - [x] **B2-8 分片路径逐片日志把"累计新增"当成"本片新增"（P2，Round 43 新发现）**
   ✅ **2026-09-20 Round 49 已修**。`core/pipeline/engine.py` 片循环内新增
@@ -3423,6 +3426,628 @@ Electron 产物重建**同批**做，不能提前。另记：`180s` 仍**复述�
 > - **W3**（B11-11/13）⇒ 🔴 **需账户充值**（402）与第 2 份真实批记录；
 >   **B11-12 的"真实后端"半边已验**
 > - B11-5 的**实测基线值**随 W2 重建一并采集（判据已就位，只差一次真实测量）
+
+### B12 标注驱动降噪（annot_slm 15 页开发集，2026-11-04）
+
+> **由来**：用户手工标注 `devlogs/_verify/annot_slm.xlsx`，只标到第 15 页就标不下去
+> ——**误报噪声太多，标注本身被噪声淹没**。本节的顺序是「先把标注变成可信的开发集，
+> 再按根因降噪」，不是「先改规则再回来对标注」。
+
+**实测基线（不是估计；来自 `devlogs/_verify/e2e_slm_r8.json` × `annot_slm.xlsx`）**
+
+- 输入：51 页真实批记录，`findings.total = 225`；1–15 页已判定 **55** 条
+  ⇒ **正确 12 / 误报 43 = 78.2% 误报率**（含 2026-11-04 依备注改判的 5 条，按 B12-0 裁定；
+  未判定 170 条，按同分布外推约 133 条噪声）。
+- 分渠道／分类型（误报率 = 误报 / 已判定）：
+
+  | 渠道/类型 | 正确 | 误报 | 误报率 |
+  | --- | --- | --- | --- |
+  | `rule/completeness` | 1 | 12 | **92%** |
+  | `llm_page/completeness` | 3 | 13 | **81%** |
+  | `llm_cross/batch_inconsistency` | 3 | 5 | 63% |
+  | `rule/batch_inconsistency` | 1 | 0 | 0% |
+  | `rule/spec_unverifiable` | 4 | 4 | 50% |
+  | `llm_cross/signature_mismatch` | 0 | 2 | 100% |
+  | `llm_page/suspicious_date` | 0 | 3 | 100% |
+  | `llm_page/year_contradiction` / `time_reversal` / `ocr_noise` / `signature_time_anomaly` | 0 | 4 | 100% |
+
+- **三条根因结论**（43 条误报逐条读过原文后归纳，不是凭描述猜）：
+  1. **58%（25/43）是 completeness**，且根因**不是**"判据写错了一点点"，而是两类系统性的：
+     **①规则把「未识别到」当成「缺失」**（签名/勾选/时间/字段）；**②规则按"工序常识"要求字段，
+     而表单本身没有该栏**（P3 全份 76 处无执行时间、P5 全份 27 处无 QA 签名、P1 "文件版本号缺失"）。
+  2. **约 1/3 根因在 OCR 层**：手写签名只识出姓氏或整栏未识出（P4/P6/P10/P11/P13/P14）、
+     勾选未识别（P4/P14）、数字丢位/丢符号（P2 2020→2025、P8 46.0→4.6、P12 2015→2025）、
+     页面方向（P8）、页面截断（P9/P10）。**判定逻辑再准也救不回读错的原文**。
+  3. **LLM 会自己否证自己**：P6 描述原话「表头仅为'签名'，未要求日期，**此条不视为缺失**」，
+     却仍作为 finding 输出。现有 `signature_date_need.unfounded_reason` 只拦"纯日期断言"，
+     而这句话因含"未要求日期"被判为**非纯日期断言** ⇒ 守卫失效（对应 B12-3 条）。
+
+- [ ] **B12-0 开发集固化 + 标注口径清洗（P0，所有后续项的前置）**
+  **必须先做，否则后面每条修复都没有可信的回归抓手。**
+  实测发现三个口径问题：
+  ① **「关键词」列被当成「备注」写**。该列原设计用途是"能**唯一**定位该条 finding 的同页
+     原文片段"（金标 `match.text_all` 用它），用户填的是解释性文字（"因为这个批记录把清洗
+     记录与清洗指令合并…"）⇒ **merge 后 `expect 0` 恒成立 = 假通过**（不是修好了，是没测）。
+  ② **判定与备注自相矛盾 5 条**（判定=正确，备注却在说"不该提示"）：
+     P6 `spec_unverifiable`（"照理来说是不提示这里有问题的"）、P9 `llm_cross`（"这样是正确的"，
+     指子批号 `-03/-04` 合理）、P12 `llm_page`（"规则只要求姓名就只写名字"）、
+     P12 `rule`（"被划线和 N/A 了"）、P13 `suspicious_date`（"ocr 识别错误"）。
+     ⇒ **已裁定（2026-11-04）：这 5 条按备注改判为误报**，纳入降噪目标与回归夹具；
+     同时说明「判定」列口径应统一为"是否应当提示"，而非"现象在原文是否真实存在"
+     （否则"现象真实但业务上不该报"的条目会被记成正确，基线偏高）。
+  ③ 每行缺**稳定标识**：`id` 是数据库自增 id，跨运行会变；`(页号, 页内序号)` 才是稳定键。
+  **做**：① 给标注表增 `finding_uid`（`<page>#<页内序号>`，导出时写入），金标 `match` 增加
+  `uid` 分支并**优先于**自由文本匹配；② 生成 `devlogs/_verify/annot_slm.json`
+  （逐条：uid / 判定 / 根因分类 / 证据原文），作为机器可读开发集；
+  ③ 5 条矛盾条目按上文裁定直接写入 `annot_slm.json`（误报），不再保留"待裁定"状态。
+  **判据**：225 行与 `e2e_slm_r8.json` 的 `(page, id)` 排序**逐行对得上**（已实测 225/225）；
+  merge 后抽 10 条误报，`match` 必须**只命中目标 finding**（正负对照：改一位数字即不命中）。
+  **测试**：`make_annotation_sheet.py` 的 uid 生成与 match 优先级各一条单测 + 变异
+  （把 uid 分支去掉 ⇒ 误报标签重新变成恒真，用例必须红）。
+  > **已落地（2026-11-04，待用户复核，故暂不落 `[x]`）**
+  > - `devlogs/_verify/annot_slm.json` 已生成：`findings_total 225` / 已判定 **55** /
+  >   未判定 170；**正确 12 / 误报 43 / 漏报 0**。5 条改判逐条写 `reclassified` +
+  >   `reclass_reason`，原始「判定」列**原样保留**（不覆盖人工标注）。
+  > - 根因分布（43 条误报逐条登记，缺项即生成失败）：`ocr_unreadable` 12（B12-2）、
+  >   `ocr_misread` 8（OCR 层，规则侧救不回）、`na_or_struck` 4（B12-4）、
+  >   `orientation_or_truncation` 4（B12-5）、`template_field_absent` 3（B12-1）、
+  >   `llm_self_refute` 2（B12-3）、`spec_symbol` 2（B12-8）、`subbatch_or_cleaning` 2（B12-7）、
+  >   `template_date_context` 2（**未立项**）、`evidence_insufficient` 1（B12-2）、
+  >   `handwritten_key_param` 1（**未立项**）、`matrix_crosspage` 1（B12-6）、
+  >   `unclassified` 1（用户未留备注，**不猜**）。
+  > - **第二个假通过（本轮实测）**：`score_real_run.evaluate` 的 `ok` **只由
+  >   `criterion:true` 的标签决定**，而 merge 曾把误报写成 `criterion:false`
+  >   ⇒ `expect 0` **从不判红**。已改为人工核对一律 `criterion:true`。
+  > - **uid 的边界（前提否证）**：页内序号是**相对位置**，重跑时某页少一条会让
+  >   后续条目整体重排 ⇒ uid **不能**当跨运行主键。已加内容键
+  >   `finding_fingerprint`（`page|source|type|归一化描述` 的 sha1 前 12 位）供 B12-9 差集用。
+  > - 判据实测：225 行与 `(page, id)` 排序**逐行对齐 0 处不符**；43 条误报 uid
+  >   **全部唯一命中**、改一位数字（`p#99`）**0 命中**；12 条正确同样唯一命中。
+  > - 测试：`tests/unit/test_score_real_run.py` 新增 5 条（15 passed）；
+  >   变异 `devlogs/_verify/mutate_b12_0.py` ⇒ **4/4 CAUGHT** + 负控绿。
+
+- [x] **B12-1 「表单未设该栏就不要求」原则（P0，completeness 误报 6 条）**
+  **现象**：P3「全份记录共 76 处：未识别到执行时间记录（44 页）」、P5「全份共 27 处：
+  未识别到 QA/批准签名」、P1「文件版本号缺失」、P3「上批产品名称/批号为空」（原页写 `n/a`）。
+  **根因**：`core/rules/rule_doc.py::_check_completeness` 对每个 step 断言
+  "应有操作人/复核人/QA 签名"、"有操作描述就应有执行时间"，依据是**工序常识**而非**本页表头**。
+  **原计划**：把存在性提到 LLM 结构化层（prompt 输出表头清单）。
+  **落地偏差（有意的）**：**不新增 prompt schema 字段**，改由 `raw_html` 机检表头/标签 ——
+  表头是**可离线复算的事实**，LLM 清单有幻觉/漏列风险，且无法在不重跑模型的前提下验证。
+  **已落地（2026-11-05）**：
+  - 新增 [table_headers.py](file:///d:/learn/claudecode/pharma-batch-checker/core/table_headers.py)：
+    **三态判据** `True/False/None`。`False` 只在「页面上读得到表格、且所有短单元格（≤10 字）
+    都没有该槽位词」时给出；没有可读表格 ⇒ `None` ⇒ **保持旧行为（宁报勿吞）**。
+  - 词表：time=`时间|时刻|开始|结束`；operator=`操作人|操作员|执行人|操作者|签名|签字|签批`；
+    reviewer=`复核|检查人|审核人|核对|签名|签字|签批`；qa=`QA|质量|批准|放行|审批`。
+    裸「签名」对 operator/reviewer 算存在（实测 p6 单签名列同时承载"操作者/复核者"），
+    对 QA **不算**（QA 是独立签批位）。
+  - [rule_doc.py](file:///d:/learn/claudecode/pharma-batch-checker/core/rules/rule_doc.py)
+    四个出口（time/operator/reviewer/qa）统一接 `presence is not False`；
+    `_blank_slot_findings` 的空槽位**不门控**（有"同角色另有具名签署"作证）。
+  - **判据（51 页 job `21c764aa-70e` 重放，不调 LLM）**：结构缺失类 finding
+    **135 → 42**（抑制 93：time 64 / qa 29）；operator/reviewer 因「签名」列存在**全部保留**。
+    抽样 p7/p12/p15/p37/p49：短单元格 8~33 个、无任何时间/QA 词 ⇒ 判定有据。
+    证据 `devlogs/_verify/b12_1_replay.json`。
+  - **测试**：`tests/unit/test_b12_table_header_presence.py` 11 条（三态 × 槽位、
+    四出口正负对照、无 raw_html 旧行为、空槽位反向护栏）；相邻规则集 402 passed。
+    变异 2/2 CAUGHT：去掉 QA 门控 ⇒ `test_signature_column_keeps...` 红；
+    「无可读表格」改 `False` ⇒ 三态与旧行为用例红。
+  - **仍留观察（不阻塞）**：P1「文件版本号缺失」是 **LLM** 产出，且 B12-9 两轮只出现一次
+    （flaky）。按 B12-9 纪律**先不改进 prompt**；若后续两轮连续稳定复现，再上 prompt v7
+    单条规范（「表单未设该栏不算缺陷」），不新增 schema 字段。
+
+- [x] **B12-2 「未识别到 ≠ 缺失」分流（P0，签名/勾选误报 14 条）**
+  **现象**：P4/P6/P10/P11/P13/P14「未识别到复核人签名」「取样者签名缺失」
+  （原页**已签**，手写 OCR 漏识）；P14「V2111 是否勾选无法识别（手绘）」、P4「设备确认列」。
+  规则自己已在文案里写"如原页已签，属 OCR 漏识别"，却仍把它当 finding 输出。
+  **做**：新增**通道分流**（**D-B12-a 已决 2026-11-04：分流到核对集，不删除**）：
+  "证据不足/无法识别"类**不进主问题清单**，
+  进入「需人工核对」集合（独立计数，报告附录保留，UI 可折叠）。
+  **前提**：分流必须是**结构化字段**（如 `evidence_strength: "absent" | "unreadable"`），
+  不能靠描述关键词二次猜测（否则同一句话改个标点就换通道）。
+  **判据**：主清单不再出现"未识别到…签名/勾选"，但人工核对集合里**条目不丢**（防假删）。
+  **测试**：分流单测（unreadable → 不进主清单、进核对集；absent → 留主清单）+ 变异（改成直接删除 ⇒ 核对集丢失，必须红）。
+  **落地**（2026-11-05）：
+  - 字段：`findings.evidence_strength`（`absent` | `unreadable`；NULL=未打标，按主清单）。
+    `db/schema.sql` + `db/client.py::_migrate_v18`（SCHEMA_VERSION=18）+ `stage3` 写入。
+  - 生产者（`core/rules/rule_doc.py`）：操作人/复核人/QA「未识别到…签名」与
+    `selected=无法识别` → `unreadable`；`_blank_slot_findings`（有同角色具名签署作证的
+    确认空白）→ `absent`（**留主清单**，不是"没读到"）。
+  - 生产者（`core/signature_pairing.py`）：`date_only`（"只识别到日期、没有签名姓名",
+    含"如原页已签，属 OCR 只识别到日期"归因）→ `unreadable`；`name_only`（有姓名没日期，
+    真缺陷）不打标、留主清单。
+  - 聚合（`core/finding_noise.py`）：摘要只在成员**一致**时继承证据强度；混合组保守留在
+    主清单（否则会把真缺失整组藏进核对集）。
+  - 读侧唯一入口 `core/finding_quality.split_manual_check`：报告 Markdown 附录
+    「需人工核对」、JSON `needs_manual_check`/`manual_check_count`；复核页 SSR 折叠区、
+    AJAX 标志与独立计数；总览行标「待核对」；标注模式自动展开折叠区。
+  - 验证：`tests/unit/test_b12_2_evidence_strength.py`（11 条）+
+    `tests/integration/test_b12_2_manual_check_surface.py`（SSR/AJAX/报告三出口条数守恒）；
+    变异 4/4 CAUGHT（读侧不分流 / 摘要不传播 / **直接删除** / 生产者漏标）。
+  - **51 页真实快照重放**（`devlogs/_verify/_e2e_appdata_b6_both.db`，只重跑规则、无 LLM）：
+    签名相关 26 条（19 条"未识别到签名/勾选" + 7 条"只识别到日期"）**全部** `unreadable`
+    ⇒ 主清单残留 **0**；`absent` 0 条（该份数据没有"同角色另有具名签署"的空槽）。
+
+- [x] **B12-3 LLM 自我否证抑制（P0，1 条但同类必然复发）**
+  **现象**：P6 描述「…签名栏'李伟胜'旁无日期，但表头仅为'签名'，未要求日期，此条不视为缺失。
+  步骤 1、2、4、5 签名栏均无日期，但表头仅为'签名'，未…」，**自己说不是缺失，却仍输出**。
+  **根因**：`core/signature_date_need.py::unfounded_reason` 的 `is_pure_date_claim`
+  要求**每个提到签名的句子都匹配"日期缺失"形态**；"未要求日期"是**否定式**，不匹配
+  ⇒ 整条被判"非纯日期断言"而放行（守卫被 LLM 的自我否证句式绕过）。
+  **做**：判据补一条**否定句式**（"未要求/不需/不视为缺失/不构成缺失/表头仅为签名"）
+  ⇒ 该句视为**已自证无害**，从"缺陷证据"里排除；若排除后**无剩余缺陷证据** ⇒ 整条抑制。
+  ⚠️ 必须在 `llm_finding_guard.py` 的**单一入口**改（不得在渲染层再写一份）。
+  **判据**：P6 该条消失；P5「签名栏缺少日期…建议人工复核」同类一并消失。
+  **测试**：否定句式表驱动单测（≥6 种措辞）+ 变异（去掉否定句式 ⇒ P6 复现，必须红）。
+  **收口（2026-11-06）**：
+  - 定位到 5#1 真实文案是「未**明确**要求日期」，否定句式漏了副词「明确」；
+    `signature_date_need._SELF_REFUTE_RE` 补
+    `(?:未|不)(?:明确)?要求(?:填写)?(?:的|签名)?(?:日期|时间)`。
+  - **r11 暴露第二段缺口**：p5 真实表头是「交料者 / 接料者 / 时间」，没有「签名」二字，
+    原门控看不到签名表头 ⇒ 按 fail-open 放行。改为：仅当文案自己点名交接列时，
+    把「交料者/接料者」并入签名类列（同行有日期列仍判 `True`，不抑制）；
+    探针改用真实 p5 表头，另保留「表头只写签名」的正向探针。
+  - 单一入口仍在 `llm_finding_guard.review_llm_findings`（未在渲染层复制判据）。
+  - **6#1 按复合断言保留**：同段另有「数字 1 粘连 / 签名信息不完整」，不得连坐；
+    台账 `tests/fixtures/b12_regression_cases.json` 的例外 why 已写明。
+  - 测试：`test_r108_signature_date_header.py` 32 条 + `test_b12_regression.py` 4 条探针
+    （5#1 抑制 / 表头只写签名正向 / 6#1 保留 / 表头含日期反向控制）；变异 3/3 CAUGHT。
+
+- [x] **B12-4 N/A / 划线作废 / 划改语义（P0，3 条）**
+  **现象**：P3「上批产品名称/批号为空」（原页 `n/a`）；P8「多行空白数据行」（原页**划线并标 N/A**）；
+  P12「'负责人'栏只识别到日期」（原页该栏**被划线 N/A**，整块不适用）。
+  **根因**：`n/a`/`N/A`/`无`/`不适用` 在**签名字段**里被 `signature_pairing._NOT_A_NAME` 弃权，
+  但**普通字段**没有同一套归一；"划线/作废行"没有结构化标记，只能靠 OCR 文本判断。
+  **做**：① 字段空判定统一走**一个** `is_blank_or_na(value)`（含 `n/a`/`na`/`无`/`不适用`/`—`）；
+  ② `core/page_prompts.py` 要求 LLM 对被划掉的行输出 `struck: true`，规则跳过该类行。
+  **判据**：上述 3 条消失；`n/a` 仍不掩盖**真空白**（正负对照各一条）。
+  **测试**：归一表驱动单测 + 变异（把 `n/a` 从归一表移出 ⇒ 复现误报，必须红）。
+  **收口（2026-11-06）**：
+  - 单一归一 [blank_value.py](file:///d:/learn/claudecode/pharma-batch-checker/core/blank_value.py)：
+    `is_empty_value` / `is_na_value` / `is_blank_or_na` / `is_struck`；**只归一不判定**，
+    抑制还是分流由调用方决定。
+  - `llm_guard_checks.check_na_value_claim`（3#1）与 `check_trailing_blank_rows`
+    （8#1，仅认「所有空白行都在最后一个有值行之后」；中段空白行不抑制）。
+  - prompt v7 要求对划线/划改行输出 `struck: true`，规则跳过该类行；**本次 r11 才首次生效**。
+  - 测试：`test_b12_4_blank_value.py` + 回归探针 4 条（N/A 正/反、末尾空白正/反）；
+    变异 3/3 CAUGHT。
+
+- [x] **B12-5 方向/截断页抑制"无法定位"类（P0，2 条）**
+  **现象**：P8「无法定位生产日期/签名日期（页面方向有问题）」、P9「表格被截断 ⇒ 缺列」。
+  原页**旋转/扫描方向错误**或**跨页截断**，规则却按正常页断言"定位失败 = 记录缺失"。
+  **做**：`core/vision_crosscheck.py` 已能给出方向/旋转判定 ⇒ 当方向不确定或页末不完整时，
+  **抑制**"无法定位/缺列"类 finding（改为进核对集）。判据必须来自 vision 的结构化结论，
+  不得由 rule 自己猜。
+  **判据**：P8 两条消失，方向正确页不受影响。
+  **测试**：方向未知 → 抑制；方向正确 + 确实缺字段 → 仍报（正负对照）。
+  **收口（2026-11-06，实现口径与计划不同）**：
+  - 实际落地在 `rule_time._check_time_reversal_cross_page`：时刻本身可读、但页上**缺生产日期锚点**
+    ⇒ `evidence_strength="unreadable"` + `severity="info"`，措辞「未找到可用于定位日期的生产日期」，
+    经 `split_manual_check` 进核对集。判据是可离线复算的**锚点事实**，不靠 vision 猜测；
+    vision 的方向结论只作旁证。
+  - 字面量确实坏了（如 `坏时间`，不是「缺锚点」）仍留主清单（fail-open，由人核对）。
+  - 测试：`test_r99_time_anchor.py` + `test_time_reversal_evidence.py` + 回归探针 2 条；变异 3/3 CAUGHT。
+
+- [x] **B12-6 跨页矩阵列一致性按工序分组（P1，2 条）**
+  **现象**：P8「工序参数矩阵跨页列不一致：缺列…」、P9（表格截断）。
+  **根因**：`_check_measurement_column_consistency` 只按 `step_no` 分组（序号），
+  不同工序同名序号被当成同一张表；且未排除截断页。
+  **做**：分组键改为 `(step_no, operation)`（或表头签名），并跳过"页末截断且下一页续"的表。
+  **判据**：同工序真丢整列仍报；跨工序不再互比。
+  **测试**：三态单测（同工序缺列→报 / 跨工序不同列→不报 / 截断页→不报）+ 变异。
+  **收口（2026-11-06）**：
+  - `rule_doc._check_measurement_column_consistency` 分组键改为
+    `(step_no, re.sub(r"\s+", "", operation))`；`_MIN_MATRIX_ROWS = 3`
+    ⇒ 续页（数据行 <3、未重印表头）不参与列集合比对。
+  - 同工序两页都有 ≥3 行且真缺整列仍报；跨工序不再互比。
+  - 测试：`test_cross_page_analyzer.py::TestMeasurementCrossPageRules`（含三态）+ 回归探针 3 条；
+    变异 3/3 CAUGHT。
+
+- [x] **B12-7 批号子批与合并记录豁免（P1，5 条）**
+  **现象**：P6/P9「预处理岗位批号 …-03 与主批号不一致 / 与树脂吸附岗位 -04 序号不一致」；
+  P1「检测到 2 组不同批号」（清洗指令与清洗记录合并在一份文件里，批号体系本就不同）。
+  用户判定：`-03/-04` 是**合理子批**；清洗与非清洗记录**允许不同批号**。
+  **前提**：`core/record_type.py` 已有 `CLEANING_TYPES`/`is_cleaning()` ⇒ 跨记录类型比较本应豁免。
+  **做**：① 子批判据：同主批号 + 纯后缀差异（`-NN`）⇒ 不报；② 跨 `record_type` 的批号比较豁免；
+  ③ 只报"主批号本体不同"。
+  **判据**：P1/P6/P9 相关条消失；主批号真混批（如 `1127011N250101` vs `1127011N250102`）仍报。
+  **测试**：子批/清洗豁免/真混批三态 + 变异（去掉 record_type 豁免 ⇒ P1 复现，必须红）。
+  **收口（2026-11-06）**：
+  - `llm_guard_checks.check_batch_subbatch_claim`：同主批号 + 纯后缀差异（`-NN`）、
+    归一后只差书写格式、跨 `record_type`（生产 vs 检验）⇒ 弃权；
+    文案自己反证「并非同一主批号」时**不**弃权。
+  - 11#5（只差一个 `·`，人工判 tp）保持提示（反向控制）。
+  - 测试：`test_b12_7_subbatch.py` + 回归探针 4 条；变异 3/3 CAUGHT。
+
+- [x] **B12-8 规格符号约定（P2，3 条）**
+  **现象**：P14「真空度 `-0.068` 与规格 `≤0.08`…」、`-0.09` 两条。
+  **根因**：`core/rules/parsing_spec.py` 已有"符号约定存疑"三态，但**规格侧**负号在 OCR 中丢失
+  （原页 `≤-0.08`）时仍按字面比较 ⇒ 产出"超限/符号存疑"。
+  **做**：规格与实测**同时**做符号归一（`|-0.068| = 0.068` 与 `≤0.08` 可比），
+  仅当**两侧符号行为不一致**时降级/进核对集，不再出主清单结论。
+  **判据**：P14 两条消失；真超限（`-0.09` vs `≤-0.08`）仍报。
+  **测试**：符号归一表驱动 + 变异。
+  **收口（2026-11-06）**：
+  - `rule_spec._judge_param`：规格与实测符号行为不一致 ⇒ `type=spec_unverifiable`、
+    `severity="info"`、`evidence_strength="unreadable"`（进核对集），不再给超差/合格结论。
+  - 符号无歧义的真超差仍为 `param_out_of_spec` + `warning`（反向控制）。
+  - 测试：`test_spec_guard.py` + 回归探针 2 条；变异 3/3 CAUGHT。
+
+- [x] **B12-9 用当前代码复现 + 差集（P0，避免重复劳动）**
+  `e2e_slm_r8.json` 是 2026-10-30 的产物；此后已有多轮改动（含 R138 拆分、降噪层）。
+  直接按旧产物修，可能修掉**已经好了**的条目、漏掉**新出现**的。
+  **做**：固定输入 PDF + 固定模型（`deepseek-ai/DeepSeek-V3.2` 或 `Qwen/Qwen3.5-35B-A3B`）
+  重跑，导出新 findings，与 `annot_slm.json` 按 `uid` 做差集，输出三类：
+  「已消失（无需修）」「仍在（待修）」「新增（新噪声）」。
+  ⚠️ LLM 非确定性：同一配置跑 **2 次**，只把**两次都出现**的误报列入待修（单次出现记为波动）。
+  **判据**：差集表 + 两跑差异率（先记录，不设阈值 —— 没有基线不拍数）。
+  **收口（2026-11-06，r12 最终重跑）**：
+  - 固定输入 `samples/丝裂霉素提取批记录.pdf`、`siliconflow/deepseek-ai/DeepSeek-V3.2`；
+    r10（改前基线，13:36）→ r11（P0–P2 + prompt v7，15:28）→ r12（+ p5 交接栏补丁，16:32）。
+  - **prompt v7 已生效**：51 页主分析 + 7 次 fallback + 1 次语义补漏，全部 `success`。
+  - 主清单 **158（r10）→ 183（r11）→ 140（r12）**；核对集 30 → 46 → 41；
+    总条数 188 → 229 → 181。r11 的 +41 主要是 prompt v7 新增的
+    `llm_cross.signature_mismatch` 重复表述；r12 回落到 181，主清单比 r10 少 18 条（−11.4%）。
+  - **明确达成**：8#2 / 14#7 / 14#8 / 12#2 / 6#5 / 10#4 / 14#2 / 14#6 进核对集（unreadable）；
+    8#1 / 8#3 / 9#4 / 14#5 / 5#1 从主清单消失；9#4、14#5 子批豁免生效。
+  - **代码有意保留（非回归）**：5#2（时间格式坏，fail-open）、10#1（跨岗位缺列，
+    台账已标 `known_residual`）、6#1（本轮 LLM 未再输出，复合断言未被抑制）。
+  - **已在 2026-11-09 收口**：`12#1`（同页规则层 unreadable 的 LLM 同栏重复，见下）。
+  - **仍在（下一轮候选）**：4#2/4#3/14#1（LLM「签名栏为空」未按 B12-2 分流）、
+    3#1（上批字段不在结构化参数里，无法反证 N/A）、3#4/5#5（全份聚合条命中，非单页判据）。
+  - ⚠️ 差集按「同页 best-similarity ≥0.45」匹配，**跨页条目可能落在别的页**
+    （如 11#5 批号条移到第 36 页聚合），PASS/FAIL 只作方向参考，不作精确判据。
+  - **稳定性复核（r13 = 同配置第二次，2026-11-06）**：总条数 **181 → 227**、
+    主清单 **140 → 184**、核对集 **41 → 43**。⚠️ r12 的 140 只是**单轮低波动**，
+    **不是**稳定改善 —— 同配置两轮总量波动约 ±23%，说明总条数主要受 LLM 非确定性支配；
+    按「两次都出现」口径得到**去向稳定率 0.782**（51 页 15 页开发集共 54 条可比）。
+  - **稳定残余（两次都留主清单，10 条）**：`2#2 / 4#2 / 4#3 / 5#2 / 5#5 / 7#1 / 8#6 / 11#2 / 12#1 / 13#4`。
+    落在 P0–P2 范围内的只有 `4#2 / 4#3`（LLM「签名栏为空」未按 B12-2 分流）、
+    `5#2`（时间格式坏，fail-open 已记录）、`5#5`（全份手写聚合 info）、
+    `12#1`（LLM `completeness`/`signature_*` 与规则层同页 `completeness` 重复表述 ——
+    规则层已判 `info/unreadable` 进核对集即 12#2，但 LLM 两条仍留主清单）；
+    其余 `2#2 / 7#1 / 8#6 / 11#2 / 13#4` 均为 OCR 层 `out_of_scope`。
+  - **单次出现（9 条，按纪律先不动）**：`1#1 / 2#3 / 3#1 / 3#2 / 3#4 / 4#1 / 6#3 / 11#1 / 14#1`；
+    去向变化 12 条（含 `13#1 / 13#3 / 14#2`）一律记为 LLM 抖动。
+  - 落盘：[r12_r13_stability.json](file:///d:/learn/claudecode/pharma-batch-checker/devlogs/_verify/r12_r13_stability.json)。
+  - **12#1 收口（2026-11-09，用户裁定「保守精确同类型」）**：
+    [stage3_persisted.py](file:///d:/learn/claudecode/pharma-batch-checker/core/pipeline/stage3_persisted.py)
+    的 `_suppress_persisted_llm_noise` 增加第 3 类去重 —— 同页规则层
+    `completeness` + `evidence_strength='unreadable'`（`ocr_text` 带 `label=`）时，
+    丢弃 LLM 同栏 `completeness` 重复卡片。判据是**缺陷分句归属**
+    （缺陷措辞所在分句必须自带栏名含书写别名 `QC批准/日期→QC批准`；
+    签名/签字可在该分句或**紧邻前一分句**；空白归一后再匹配），
+    **不**套 `signature_*` 类型族（R95/A9：不同缺陷不得互吞）。
+    真实数据回放：r12 命中 3 条（p12/31/32）、r13 命中 5 条（p12/29/30/31/32）；
+    p29 r12 因「鉴别项缺失 + QC批准人姓名缺失」是**跨主题复合句**而不命中（fail-open，正确）。
+    **r14 实测暴露首版判据漏判**：p12 原文「工序负责人检查签名栏中，负责人姓名缺失。」
+    把「签名」与「缺失」用逗号分到两个分句，首版「整句三元组」恒不成立；p30 写作
+    「QC 批准人」（带空格）同样漏判。已改为上述「缺陷分句归属」判据；
+    r14 快照回放/真实库副本验证 `deleted==2`（p12、p30 的 LLM 重复被删，规则层留痕不动），
+    预计主清单 190→188（核对集 39 不变）。单测 9 条（3 正向 + 6 反向控制）在
+    [test_r121_doc_level_collapse.py](file:///d:/learn/claudecode/pharma-batch-checker/tests/unit/test_r121_doc_level_collapse.py)；
+    变异 `devlogs/_verify/mutate_b12_p0p2.py` **26/26 CAUGHT**（B12-9 占 8 方向）。
+
+- [x] **B12-10 15 页回归夹具 + 机检（P1）**
+  把 `annot_slm.json` 固化为回归夹具：已确认误报 ⇔ `expect 0`；已确认正确 ⇔ `expect ≥1`。
+  **必须防"假绿"**：① 每条 expect 0 用 `uid` 精确匹配，不用自由文本；
+  ② 加**正负对照**（人为把一条误报重新放回 ⇒ 用例必须红）；
+  ③ 夹具**不得**依赖具体页号/批号硬编码（否则换份记录必失效 —— 泛化验证会当场打脸）。
+  **判据**：`pytest` 单测跑夹具 < 2 s（纯 JSON 比对，不调 LLM）；变异 ≥3 方向全红。
+  **收口（2026-11-06）**：
+  - 夹具 [b12_regression_cases.json](file:///d:/learn/claudecode/pharma-batch-checker/tests/fixtures/b12_regression_cases.json)：
+    55 条唯一 `uid`/`fingerprint`；`expected` 四类
+    （`keep` / `absent_from_main` / `routed_to_manual` / `out_of_scope`），
+    6#1 复合断言例外在前置 `why` 留痕；10#1（跨岗位缺列，注释判 tp 但代码有意抑制）
+    与 5#2（时间格式坏，fail-open）另带 `known_residual`，防止被误读成回归。
+  - [test_b12_regression.py](file:///d:/learn/claudecode/pharma-batch-checker/tests/unit/test_b12_regression.py)
+    32 条（8 条台账一致性 + 24 条合成探针），B12-1..8 每项 ≥1 条反向控制；1.1 s、不调 LLM。
+  - 探针只用**结构化最小事实**描述取真实原文，不硬编码页号/批号结论。
+  - 变异 `devlogs/_verify/mutate_b12_p0p2.py` **18/18 CAUGHT**（每项 3 方向，含反向控制）。
+
+- [ ] **B12-11 泛化验证（P1，用户已定路线：先改善、后导出测试泛化）**
+  15 页是**开发集**，按它调参会过拟合。**做**：用未标注的 16–51 页 + **第二份真实批记录**，
+  在同一配置下只看指标、**不回头调参**。
+  **判据**：主清单误报率（人工抽检 ≥30 条）不高于开发集的 2 倍；若明显更差 ⇒ 说明修复是页号特例。
+  ⚠️ 抽检必须**盲标**（先不看系统结论），否则会被结论锚定。
+
+- [ ] **B12-12 指标与退出条件（P2，阈值待用户裁定）**
+  建议口径：主清单（不含"需人工核对"集合）误报率 **≤15%**（开发集）、**≤25%**（泛化集）；
+  召回不允许因降噪显著下降（已确认正确的 12 条必须**全部仍在**主清单或核对集）。
+  **D-B12-a 已决（2026-11-04）**：`B12-2` 的"无法识别"类**分流到「需人工核对」核对集**，
+  不从系统删除；主清单默认不显示该类，核对集在报告附录与 UI 折叠区保留留痕。
+  - **实测（2026-11-09，用 r12/r13 + 人工标注；本轮 12#1 修复尚未计入）**：
+    开发集 p1–14 共标注 55 条（**12 tp / 43 fp**）。
+    · 主清单误报率**下限**（把未标注条目全部当 tp，最乐观）：
+    r12 `15 fp / 41 main = 36.6%`、r13 `14 fp / 57 main = 24.6%`。
+    · 标注子集在主清单中的精度：r12 `6 tp / 21 = 28.6%`、r13 `4 tp / 18 = 22.2%`。
+    · 已知 fp 已离开主清单：r12 `28/43 = 65.1%`（8 进核对集、20 消失）、
+    r13 `29/43 = 67.4%`。
+    · 召回：tp 中 r12 有 6 条、r13 有 8 条在本页判 absent；逐条全页检索均找到同缺陷的换页/换源表述
+    （`1#3 → p36 规则层跨页批号不一致 0.83`；`3#3/6#4/11#5 → 批号漂移/异常字符类跨页条`；
+    `9#1 → p17「步骤1复核者签名栏为空」`；`13#1/13#3 → p13 同一取样者/复核者姓名条`）；
+    `10#1` 是台账已记的 known_residual（跨岗位缺列，代码有意抑制）——
+    **未见因降噪而无处可寻的已确认正确项**。
+    · **结论：15% 阈值未达成**（最乐观下限也有 24.6%–36.6%）。是放宽阈值、还是把剩余
+    稳定残余（4#2/4#3/14#1 等 LLM 无规则证据的"签名栏为空"）继续降噪，**待用户裁定**。
+  - **r14 复跑（2026-11-09，含 12#1 首版修复，但该版判据在真实文案上未命中）**：
+    总计 `229 / 主清单 190 / 核对集 39`；开发集主清单 60 条，已知 fp 仍留 14 条
+    （`1#1/2#2/2#3/4#2/4#3/5#2/5#5/6#3/7#1/8#6/12#1/13#4/13#5/14#1`），
+    已知 tp 在主清单 7 条；误报率**最乐观下限** `14/60 = 23.3%`、
+    标注子集精度 `7/21 = 33.3%`；已知 fp 已离开主清单 `29/43 = 67.4%`。
+    12#1 被判 FAIL（LLM 同栏 completeness 仍在主清单），与「首版整句三元组漏判」一致。
+    按修正后判据（p12/p30 各删 1 条 LLM 重复）预计：主清单 190→188、开发集 60→59、
+    已知 fp 14→13 ⇒ 下限 `13/59 = 22.0%`、精度 `7/20 = 35.0%`。仍高于 15%。
+    **用户裁定（2026-11-09）**：阈值**放宽到 25%**，不再把"开发集下限 ≤15%"作为
+    放行阻塞；下一阶段转 **B12-11 泛化验证**（第二份真实批记录，盲抽 ≥30 条），
+    剩余稳定残余（4#2/4#3/14#1 等）留作观察项，不阻塞发布。
+
+> **工程纪律（本节所有条目共用）**：每条按「先定位（读原文/查生成点）→ 最小改动 →
+> 单测（含正负对照与 ≥3 变异）→ 定向回归 → 全量 pytest（97% 覆盖率门禁）」执行；
+> **不 commit、不跑 release_gate**（工作树脏，沿用既有约束）；
+> 修复不得引入页号/批号硬编码（泛化验证会直接暴露）。
+
+
+### B13 内部算力接入准备（前端 / 后端 / 数据库 / 接口，2026-11-04）
+
+> **安全约束（硬）**：内网端点、模型名与 API Key 属内部信息，**只允许**经运行时注入
+> —— 设置页写入 `config.json`（已被 `.gitignore` 忽略）或 `INTERNAL_*` 环境变量。
+> 被跟踪的文件（代码 / 文档 / 示例 / TODO / CHANGELOG）只写占位符；日志与审计
+> **不记录密钥**，也**不记录** `/models` 返回的模型清单。提交文中不得出现真实值。
+> 本轮已核验：对真实地址 / 密钥 / 模型名做 `git grep` **0 命中**，`.env` 与
+> `config.json` 均处于 ignored 状态。
+
+**本轮已落地（待用户复核后统一核销，故暂不用 `[x]` 标记）**
+
+- **SSRF 精确白名单**：`core/security.py::allowed_private_hosts` 读
+  `PBC_ALLOWED_PRIVATE_HOSTS`（逗号分隔，支持 `host:port` 与 `[v6]:port`）。
+  未登记主机仍按默认策略拒绝，link-local（云元数据）**登记了也拒**；与全量开关
+  `PBC_ALLOW_PRIVATE_ENDPOINTS=1` 并存，精确白名单优先。单测 13 条。
+- **内置空白占位 provider**：`config.py::BUILTIN_PROVIDERS` 增加 `internal`
+  （只预置名称 + openai 协议；base_url / model / api_key 留空），且不可被设置页移除。
+- **前端**：显示名「内网 · 私有部署」；未配置卡片在 Base URL 下给出放行指引；
+  `settings-state.js` 的 BUILTIN / DISPLAY_NAMES 与后端镜像同步。
+- **接口**：「测试连接」优先 `GET <base_url>/models`（只读、不消耗生成配额），
+  404/405/5xx 回落 chat ping；401/403/超时/连接失败直接判失败并给中文归因，
+  响应带 `probe` 字段标明走了哪条路径。
+- **文档**：`.env.example` 增内部网关段（全占位）；`README.md` / `DEPLOYMENT.md`
+  的私网放行说明改为「精确白名单优先、全局开关兜底」。
+
+- [ ] **B13-1 数据库 / 审计口径复核**：`llm_call_audit` 记录 `provider/protocol/model`，
+  不记 base_url 与密钥；用真实网关跑一次后核对内部 provider 的调用链在库内可追溯
+  且无敏感字段。
+- [ ] **B13-2 真实网关联调**：按运行时注入配置，先跑一次
+  `POST /api/settings/test_provider`（预期 `probe=models`），再跑一份真实批记录端到端；
+  核对 `llm_failed=0` 且 `LLM_CONTEXT_WINDOW` 与模型上下文窗口匹配（私有部署模型
+  常见窗口远小于默认 128000，需显式下调，否则跨页摘要预算推导会越界）。
+  > **部分落地（2026-11-04，待复核）**：`POST /api/settings/test_provider`（运行时
+  > 覆盖、**不落盘**）对真实网关返回 `ok=true / probe=models / 636ms`；
+  > `GET /v1/models` 与 `POST /v1/chat/completions` 直连均通（vLLM 0.21.0）。
+  > **实测口径坑**：该模型**默认开启思考**（响应多出 `reasoning` 字段）——
+  > `chat_template_kwargs={"enable_thinking": false}` 在**裸 HTTP** 必须放**顶层**，
+  > 而 OpenAI SDK 走 `extra_body`；放错层会被静默忽略。关闭思考后同一请求
+  > 691ms → 279ms、completion 24 → 2 tokens（长页的 `max_tokens` 预算因此更安全）。
+  > 真实批记录端到端与上下文窗口核对**仍未做**（不与 B12-9 的两轮复跑并发）。
+- [x] **B13-3 密钥 / 内部标识卫生机检（2026-11-04 落地）**：扩展
+  `tests/unit/test_no_committed_secrets.py`（原 6 条 → 10 条）。
+  ① **内部标识**：私用模型名、内部网关地址、本轮两把内部密钥均以 **SHA-256 指纹**
+  登记（**不写明文** —— 本文件自身被跟踪）；比对做「小写 + 去首尾标点」归一，
+  并按 `:` `/` 拆前缀别名，故 `custom-local:<模型>` 也能命中。
+  ② **阳性 / 阴性对照各一组**：合成串临时登记必须命中、不登记必须不命中；
+  公开模型名与 `192.168.1.20` 必须不命中。③ **反空转**：指纹表非空 +
+  扫描范围必须覆盖 `docs/TODO.md` / `tests/e2e_proc.py`。
+  实测：函数级验证对真实值 4/4 命中（内存构造、不落盘）；全仓 `git ls-files`
+  扫描 **0 命中**；本护栏 10/10 通过。
+  ⚠️ **边界如实声明**：只做整 token 精确比对，抓不到拼接 / Base64 / 转义变形，
+  也抓不到**未登记的新**内部标识；新增内部资产时需补指纹。
+  （原计划的"通用 RFC1918 扫描"未采用：测试里存在固定假值 IP，通用扫描需要
+  可漂移的白名单，而白名单漏报比假阳性更糟 —— 故收窄为"已登记真实值"。）
+
+### B14 内部模型强化 / 机器标注 / 构建与覆盖率（2026-11-04）
+
+> 判据：每条都要有**实测数字**或**可重跑命令**；无法证实的写"未验证"，
+> 不写"应该可以"。安全约束同 B13（真实端点/模型名/密钥不得进入被跟踪文件）。
+
+**已落地（待用户复核后再核销）**
+
+- **B14-1 内部模型全链路（不只是探活）**：`LLMClient(provider="internal")` →
+  `OpenAIAdapter` → 网关 `chat/completions` 与 `chat_json` 两条真实调用链均通过
+  （`ok=true`；`finish_reason`/token 数可读；JSON 解析成功）。证据：
+  `devlogs/_verify/t1_internal_probe.py`（凭据仅走环境变量，输出不含密钥）。
+- **B14-2 双协议口径**：openai 协议可用；anthropic 协议适配器**已修**
+  `base_url` 末尾 `/v1` 被重复拼接成 `/v1/v1/messages` 的 404 问题（单测 3 条）。
+  ⚠️ 当前网关的 `/v1/messages` 对内部主用模型（含带 `custom-local:` 前缀的
+  同一模型）均返回 `not_found_error`（模型在该协议路由下未注册）—— 属**网关侧限制**，
+  非产品缺陷；OpenAI 协议已覆盖生产需求。
+- **B14-3 思考模式开关**：`LLM_ENABLE_THINKING=true|false|auto`（默认 auto =
+  不下发参数）。设置页 `GET /api/settings` 暴露 `llm.enable_thinking`，
+  `POST` 只接受 true/false/auto（其它值进 `errors` 不落盘）。OpenAI 适配器经
+  `extra_body.chat_template_kwargs.enable_thinking` 下发，且**仅对 `internal`
+  provider 生效**（vLLM 私有字段发给公网厂商会 400 —— 对抗审查已加负控）。
+  实测：关思考 12 completion tokens / chat_json 321ms；开思考 46 tokens / 954ms。
+- **B14-4 机器辅助标注**：新增 `scripts/prelabel_annotations.py` ——
+  规则证据预筛（OCR 读不清/N-A 划线/模板缺字段/跨页矩阵）+ LLM 批量判定 +
+  用已有 55 条人工标签做 few-shot 校准；输出 `复核状态`（自动确认/建议采纳/需复核）。
+  实测 225 条：需人工复核 **58** 条（原 225），自动确认 28，建议采纳 139；
+  与人工标签一致率：全体 51.0%，机器"决断项"66.7%。**结论：用于分诊，
+  不能替代抽检**；下一步可加页级上下文/更高 few-shot 数量再校准。
+  安全：凭据不打印；CSV 落盘做公式注入防护（`= + - @` 前置单引号）。
+- **B14-5 构建物新鲜度**：重建前 `scripts/bundle_manifest.py --check` 报
+  「19 个新文件缺失 / 57 个变更」；`build.ps1` 重建后 `dist/pbc-server` 与
+  `dist-electron/.../pbc-server` 的 manifest 校验 **0 差异**，两份 exe 同尺寸。
+- **B14-6 仓库卫生**：`scripts/check_leaked_keys.py` **0 命中**；被跟踪文件
+  480 个、合计 ≈2.77MB（前 12 大文件）；`dist`/`dist-electron`/`output`/
+  `config.json` 均处于 ignored。
+  ⚠️ **修正此前结论**：被跟踪文件里**有 1 个 PDF**（`docs/BatchSentry_发布说明.pdf`，
+  554KB，属发布说明文档），并非"无 PDF 入库"；如不希望入库应单独评估删除。
+  ⚠️ **本轮新发现并已修**：内部主用模型名此前以明文出现在 **4 个被跟踪
+  文件**（`docs/TODO.md`、`docs/ADVERSARIAL_REVIEW_2026-09-29.md`、
+  `tests/e2e_proc.py`、`tests/unit/test_llm_failure_attribution.py`），已全部改为
+  「内部模型」脱敏表述；内网地址与密钥 0 命中。**已落地机检**（见 B13-3），
+  把"内部模型名/内网地址不得进被跟踪文件"从人工纪律变成可回归的护栏。
+- **B14-7 覆盖率 95.55% → 97%**：最终全量 `5378 passed / 3 skipped`，
+  **97.30%**（353/13095 未覆盖，门禁 `--cov-fail-under=97` 实测通过）；
+  `pytest.ini` 门禁由 95 提升到 **97**。新增 119 条针对性测试
+  （mineru/docling/vision + report/upload/review/engine/main），
+  剩余未覆盖均为已论证的不可达防御分支。
+- **B14-8 门禁与文档一致性（P0，2026-11-09）**：
+  ① `requirements-dev.txt` 补 `ruff==0.16.8` —— `release_gate.py` 的
+  `lint_clean` 调用 `python -m ruff`，缺依赖时 CI（只装本清单）**恒定 FAIL**；
+  本地因已装 ruff 而长期掩盖。② 覆盖率单一真值收敛到 `pytest.ini`
+  `--cov-fail-under=97`：`release_gate.py` 三处默认值 95→97、
+  `.github/workflows/ci.yml` `--fail-under 95`→97，README/CONTRIBUTING/
+  ARCHITECTURE/CLAUDE 的 95/90 表述同步。③ 修 CLAUDE 漂移：`v1.1.9`→`v1.2.3`、
+  `tests/e2e_run.py`→`e2e_run.py`、删掉会腐烂的 "1255 passed / 90.01%" 快照。
+  ④ 新增 `tests/unit/test_coverage_gate_consistency.py` **4 条机检**
+  （pytest.ini vs 门禁两处默认值 vs CLI 默认值 vs CI 显式值 vs 三份文档），
+  防止"文档里写一致、代码里四套数"。全量 `5525 passed / 3 skipped`、97.19%（841s）。
+
+- **B12-9 可比差集（补做）**：强制 `paddle` 后端、同一份重建产物跑两轮
+  （`e2e_art1.json` 196 条 / `e2e_art2.json` 240 条）⇒
+  `fp:gone 29 / fp:still 8 / fp:flaky 6`、`tp:kept 2 / tp:lost 8 / tp:flaky 2`、
+  `新增 6`、`uid 重排 48/55`。
+  ⚠️ **结论：两轮间非确定性仍主导差集** —— 未改降噪代码的前提下出现
+  "29 条误报消失"，且 12 条金标 TP 有 8 条未稳定命中 ⇒ **不能把 gone 当已修好**。
+  后续需 ≥5 轮取"每次都出现"的稳定集合，或先消除采样/OCR 抖动。
+- **B14-8 对抗性审查**：① thinking 私有字段外发公网厂商（已修 + 负控）；
+  ② 标注 CSV 公式注入（已修 + 单测）；③ 设置页思考开关任意串落盘（已修 +
+  白名单单测）；④ `core/pipeline/engine.py` 调度失败时协程未 `close()`
+  （已修 +「`cr_frame is None`」断言）。
+- **B14-9 构建物端到端**（重建后产物，非源码树）：
+  产物时间戳 `dist/pbc-server/pbc-server.exe` 20,628,500 B @ 15:41:25、
+  `dist-electron/win-unpacked` 主程序 @ 15:41:44；e2e 于 16:12:24 结束 ⇒
+  **测的就是最终产物**。结果（`devlogs/_verify/e2e_final1.json`）：
+  `status=partial_review`、`ocr_backend_used=paddle`、`total_pages=51`、
+  `pages_analyzed=50`、`failed_pages=[25]`、`total_findings=203`、
+  `review_findings=203`、`wall_s=1733`（≈28.9 min，stage1 231s / stage2 1280s /
+  stage3 179s）、报告正文 83,754 字符。
+  结论：**产物可用且判定链路跑通**（非"0 条 finding"的假绿）；1 页失败待归因
+  （下一轮按 `failed_pages` 单独复查该页 OCR 结果，不与 B12-9 复跑混跑）。
+  ⚠️ 这是一次**单轮**观测：B12-9 已证明单轮计数不可当回归判据，本条只证明
+  "产物能跑完并产出可复核结果"，不证明降噪效果。
+
+- [x] **B14-10 思考开关前端控件（2026-11-05 落地）**：设置页 LLM 分区新增
+  `#llm_enable_thinking` 三态下拉（`auto / true / false`，`name` 同名 ⇒ 由底部
+  「保存全部设置」按 FormData 收集提交，**不新增即时保存通道**）。
+  - **回填**：[static/settings-llm.js](file:///d:/learn/claudecode/pharma-batch-checker/static/settings-llm.js)
+    的 `syncEnableThinking()` 把 GET 的 `llm.enable_thinking`（`bool|None`）映射为
+    `true/false/auto`（`None` 与字段缺失都回填 `auto`），由 `load()` 调用。
+  - **白名单单一真值**：[api/settings/write.py](file:///d:/learn/claudecode/pharma-batch-checker/api/settings/write.py)
+    抽出 `_THINKING_MODES = ("true","false","auto")`，校验与控件选项共用。
+  - **护栏**（`tests/unit/test_settings_js.py`，3 条）：① 三态映射（`None→auto`
+    /`True→true`/`False→false`）；② 字段缺失回填 `auto`（不得落成空值）；
+    ③ 控件 `<option>` 集合 == `_THINKING_MODES` 且带 `name` 属性（防两处漂移 +
+    防 FormData 收集不到）。定向 71 passed；ruff / mypy 均 0。
+- [ ] **B14-11 B13-1 / B13-2 收尾**：真实网关调用后的 `llm_call_audit` 无敏感
+  字段复核；`LLM_CONTEXT_WINDOW` 按私有模型实际窗口显式下调（默认 128000）。
+- [ ] **B12 剩余项**：B12-1 字段存在性由表头决定 → B12-2「未识别≠缺失」
+  → B12-3 LLM 自我否证 → B12-4 N/A/划线 → B12-5 方向/截断 → B12-6/7/8
+  （矩阵分组/子批清洗豁免/规格符号）→ B12-10 回归夹具 → B12-11 泛化
+  → B12-12 指标与退出条件。判据仍按 `annot_slm.json` 的 55 条判定回归。
+
+### B15 静态检查落地（lint / type check，2026-11-05）
+
+> 口径：**不引入新工具链** —— lint 复用仓库既有 ruff，type check 用本机既有
+> mypy 并写入 `pyproject.toml` 固化配置。两条命令可复现，结果均为 0 问题。
+
+```bash
+python -m ruff check .   # → All checks passed!
+python -m mypy           # → Success: no issues found in 95 source files
+```
+
+- **lint（ruff 0.16.8，0 问题）**：沿用既有口径 `line-length=100`、`py311`、
+  `select=["F"]` —— 只查未使用导入/变量、未定义名这类真缺陷；E/W（PEP8 风格）
+  **刻意不启**（历史代码从未遵循，开启会把 diff 淹进格式化噪声）。
+- **type check（mypy 1.19.1，0 问题）**：新增 `[tool.mypy]`，范围收敛到**上线代码**
+  `api` / `core` / `llm` / `db` / `config.py` / `main.py`（95 个源文件，含 B12-1 新增的
+  `core/table_headers.py`；tests 大量
+  动态 fixture / monkeypatch，不属产物）。基线 **152 errors / 43 files** → **0**。
+- **抓到的真实缺陷（声明与实现不符，非标注噪声）**：
+  ① [locks.py](file:///d:/learn/claudecode/pharma-batch-checker/core/pipeline/locks.py) 的 `_pipeline_locks`
+  声明 `dict[str, asyncio.Lock]`，实际存 `{"lock", "refs"}` ⇒ 改 `TypedDict(_LockEntry)`；
+  ② [self_heal.py](file:///d:/learn/claudecode/pharma-batch-checker/core/pipeline/self_heal.py) 的 `_rotation_heal`
+  实际返回 `(采纳角度, 失败原因)` 二元组，声明却是 `dict[int, int]` ⇒ 修签名；
+  ③ [status.py](file:///d:/learn/claudecode/pharma-batch-checker/api/jobs/status.py) 的
+  `_get_job_progress` 有 `return None` 路径，声明却是 `dict` ⇒ 收窄为 `dict | None`；
+  ④ [parsing_spec.py](file:///d:/learn/claudecode/pharma-batch-checker/core/rules/parsing_spec.py) 的
+  `_judge` 在 `between` 分支可能把 `Optional[float]` 送进比较运算（运行期 TypeError）
+  ⇒ 加 **fail-closed** 断言：「判不了合」宁可显式失败，不静默放过一条规格。
+- **两条刻意放宽项（各带理由与守护）**：
+  ① `no_implicit_optional = false` —— FastAPI 路由惯用 `request: Request = None`
+  （默认 None 只为便于测试直接调用）。改成 `Request | None` 会被 FastAPI 当成
+  响应/查询字段校验，**导入即崩**（实测 8 个测试在收集期 ERROR）；框架惯用法优先，
+  新代码仍要求显式 `X | None`。
+  ② `[[tool.mypy.overrides]] module="api.jobs"` 关闭 `has-type` ——
+  [api/jobs/__init__.py](file:///d:/learn/claudecode/pharma-batch-checker/api/jobs/__init__.py)
+  是**有意的循环导入重导出点**（子模块顶层 `from api.jobs import router`，包再回取
+  子模块属性），mypy 在环上无法解析属性类型（实测 has-type ×13）；若改直连
+  `from api.jobs.X import Y`，顶层导入图成环（`test_import_graph_contract.py` 实测
+  变红）且 ruff F401 误报。正确性由运行期结构性测试守护（导出名可解析 / 可导入 /
+  归属正确 / 包不顶层依赖 `api`）。
+- **回归**：B12-1 收口时全量 `5396 passed / 3 skipped`（B14-10 +3 条、B12-1 +11 条），
+  覆盖率 **97.31%**（门禁 97 通过）—— 证明 25+ 处类型修复与表头门控均未改变既有判据；
+  导入图契约 14/14 通过。
+- **2026-11-05 开工前复跑（无代码变更，纯核对）**：`ruff` 0 / `mypy` 95 文件 0 /
+  全量 `5396 passed, 3 skipped in 489.17s` / 覆盖率 **97.31%**（13177 语句，354 未覆盖）
+  ⇒ 与 B12-1 收口时一致，**无回归**。敏感信息守卫 `test_no_committed_secrets.py` 10/10 通过。
+- **2026-11-05 B12-2 收口复跑**：`ruff` 0（全仓）/ `mypy` **95 文件** 0 / 全量
+  `5410 passed, 3 skipped in 464.26s` / 覆盖率 **97.30%**（门禁 97 通过）；敏感信息守卫
+  `test_no_committed_secrets.py` 10/10；B12-2 变异 4/4 CAUGHT。顺带修两条**非 hermetic**
+  配置单测：`INTERNAL_API_KEY` 常驻 `.env` 时会触发内部 provider 自动激活并持久化
+  `LLM_PROVIDER`，使"一个 Key 都没配 ⇒ deepseek"断言随本机配置飘红；隔离后单测不再读写
+  开发者本机 `config.json`（CI 与本机结果一致）。
+- **卫生清理**：删除调试遗留的 `.coverage_*`（7 个）与 `mypy_scope.txt` 快照。
+  ⚠️ `.gitignore` 的 `.coverage.*` **匹配不到** `.coverage_after` 这类下划线命名
+  （模式要求 `.coverage.` 前缀），后续跑覆盖率请用默认 `.coverage` 或把模式补成
+  `.coverage_*`。
+
+## 仓库卫生与对抗性审查（2026-11-09，五路只读）
+
+> 本轮 P0（B14-8）已完成；P1-1…P1-4 已按"先定位 → 再修 → 配单测+变异"落地（见下）。
+> 其余标 ⏳ 的仍待复验/排期。
+> 本批门禁：全量 **5533 passed / 3 skipped / 覆盖率 97.20%**（803s，`pytest.ini` 97 门禁）。
+
+**P1（2026-11-09 已修复）**
+- ✅ **重试配额 TOCTOU（P1-1）**：`api/jobs/actions.py` 在锁内查活跃数、**出锁后**
+  才 `transition_status` ⇒ 并发 retry 可各自读到"未超限"再各自迁移，上限虚设。
+  修：COUNT + 迁移合并进**同一 `db_lock` 临界区**；迁移改用
+  `core.pipeline::_transition_status_unlocked`（`db_lock` 非重入，自锁版会死锁）；
+  PDF 存在性检查一并前移，避免"先写 pending 再 400"的无 task 黑洞。
+  验：`test_retry_quota_check_and_transition_are_atomic`（事件序列钉住
+  "count 与 transition 之间不得出现 release"）；变异 `mutate_p1_retry_atomic.py`
+  2/2 CAUGHT。
+- ✅ **总览打开时跳页无效（P1-2）**：`static/review.js::goPage` 不关总览就
+  `loadPageData` ⇒ 底层页换了、总览面板还在，观感"点了没反应"。
+  修：跳转前 `R.findings.setOverviewOpen(false)`（同页跳转同样给可见反馈）。
+  验：`test_all_findings_overview_js.py::TestJumpFromOverviewClosesIt` —— 真探针
+  加载 review.js 调**生产** `goPage`，断言收起总览是**同步**的；变异 1/1 CAUGHT。
+- ✅ **打印截断（P1-3）**：`h-full` + `overflow-y-auto` 使长报告只打印首屏。
+  修：`@media print` 下 `html/body{height:auto}`、`body{display:block}`、
+  `#main-content{flex:none;overflow:visible}`、隐藏 `header` 与 `.skip-link`。
+  验：`test_report_page.py::TestPrintStyles` 2 条（解析 print 块断言，防回退）。
+- ✅ **报告转义边界（P1-4）**：附录的 `title/document_no/version/label/chapter`
+  未 `esc()` 即进 `Markup` 输出面（KB JSON 被替换/污染 = 注入点）。
+  修：全部走生成端唯一 `esc()`。
+  验：`tests/unit/test_report_kb_escaping.py` 3 条；变异 4/4 CAUGHT（标题/文号/
+  条号/章名各一）。
+- ✅ **审计链可尾部截断**（已复验，**未修**）：`db/audit.py::verify_audit_chain`
+  从 `prev=""` 重算、无外部锚点；`db/schema.sql` 无防删触发器 ⇒ 删掉末尾若干行
+  仍报 `ok=True`。建议保存头部锚点（首行 hash + 行数/尾 hash）并机检，schema
+  增加防删触发器评估。排期待定。
+- ⏳ **单连接裸 commit**：`core/pipeline/engine.py` 重跑重置、通知、设置探测等处
+  未持 `db_lock` 提交，可能把其他协程未完成事务一并提交；需统一入锁。
+- ⏳ **SSE 每 3s 重建清单**：Stage2 期间标注模式可能丢失选中/滚动，需评估"仅
+  当前页首次完成时刷新 + 去抖"，并加回归用例。
+
+**P2（候选）**
+- ⏳ fitz 文档缓存打开/淘汰未持 `_doc_lock`；⏳ OCR 取消只取消 analysis、未
+  await `ocr_task`；⏳ cancel/unarchive 对不存在 id 返 400（其余端点 404）；
+  ⏳ Origin 只比主机名、任意 localhost 端口可跨站触发写接口；⏳ 上传失败仅
+  `unlink` 文件未清 job 目录；⏳ Electron 任意 http(s) `openExternal` 且无权限
+  请求处理器；✅ `templates/review.html` 缩放/翻页为 `h-8 w-8`（32px）、标注开关
+  `px-1.5 py-0.5`（约 19px）低于 44px 触控目标（`review.css` 的 44px 只覆盖
+  卡片与操作区）；⏳ 上传操作 hover-only（键盘/触屏不可见）。
 
 
 
