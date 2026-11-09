@@ -71,7 +71,7 @@ jobs:
       # 那个脚本里，本地与 CI 跑的是同一份代码。
       # 不传 --python：默认取 sys.executable，避免 PATH 上同名解释器的歧义。
       - name: 运行发布门禁
-        run: python scripts/release_gate.py --fail-under 95
+        run: python scripts/release_gate.py --fail-under 97
 
       # 上传门禁报告、junit XML 与 pytest 日志（`always()` 而非 `failure()`）。
       #

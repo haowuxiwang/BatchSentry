@@ -74,7 +74,7 @@ BatchSentry 用 OCR + LLM 半自动化：OCR 还原页面文本 → LLM 提取�
 | `api/` | FastAPI 路由 | 敏感端点守卫 + 业务日志 `[job_id]` 前缀 |
 | `db/` | aiosqlite + WAL | schema v3（jobs.md5 / findings.user_rule_id 等） |
 | `templates/ static/` | Jinja2 SSR + 分离 JS/CSS | 无内联 JS（除 `window.__PBC__` 桥）；对话框用 `PBC.confirmDialog`（禁原生 alert） |
-| `electron/` | 仅启停后端 + 开窗 | 不承载业务逻辑 |
+| `electron/` | 仅启停后端 + 开窗 | `main.js` = 后端生命周期；`splash.js` = 首屏反馈；`windows.js` = 主窗口与导航边界。不承载业务逻辑 |
 | `tests/` | 单元 + 集成 | **config 是进程级单例** — 测试修改后必须还原（test_config/test_health 已互相锁定顺序无关） |
 
 ## 4. 常见坑
@@ -92,7 +92,8 @@ BatchSentry 用 OCR + LLM 半自动化：OCR 还原页面文本 → LLM 提取�
 
 ## 5. 测试策略
 
-- 900+ 测试，目标覆盖率 ≥90%；`pytest.ini` 内建 `--cov=fail-under=90`。
+- 5500+ 测试（截至 2026-11；具体数字以门禁报告为准），目标覆盖率 ≥97%；
+  `pytest.ini` 内建 `--cov-fail-under=97`。
 - 外部依赖（OCR/LLM）全 mock；`tests/unit/test_ocr_clients_mock.py`
   用真实 zip 结构测 MinerU 解析降级路径。
 - 改动后至少跑受影响模块 + 全量（约 2 分钟）确认覆盖率不降。

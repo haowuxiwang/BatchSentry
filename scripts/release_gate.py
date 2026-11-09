@@ -38,7 +38,7 @@
 用法：
   python scripts/release_gate.py                    # 全量
   python scripts/release_gate.py --skip-tests       # 只做结构检查（秒级）
-  python scripts/release_gate.py --fail-under 95 --json
+  python scripts/release_gate.py --fail-under 97 --json
 
 退出码：0 = 无 FAIL；1 = 存在 FAIL。WARN/SKIP 不影响退出码。
 
@@ -100,6 +100,7 @@ COVERAGE_SOURCES = "api,core,llm,db,config,main"
 
 # 打包前置文件（缺一不可）
 PACKAGING_FILES = ("pbc-server.spec", "build.ps1", "package.json", "electron/main.js",
+                   "electron/splash.js", "electron/windows.js",
                    "scripts/bundle_manifest.py")
 
 # ── 生成物根：这些路径**永远**不该出现在版本控制里 ──────────────────────────
@@ -1216,7 +1217,7 @@ def check_lint_clean(python: str | None = None) -> CheckResult:
     )
 
 
-def check_tests_and_coverage(fail_under: int = 95, python: str | None = None,
+def check_tests_and_coverage(fail_under: int = 97, python: str | None = None,
                              timeout: int = 1800) -> CheckResult:
     """单测通过 + 覆盖率达标（走 coverage run，规避沙箱 cov.combine 删除）。
 
@@ -1345,7 +1346,7 @@ def check_tests_and_coverage(fail_under: int = 95, python: str | None = None,
 # ── 编排 ────────────────────────────────────────────────────────────────────
 
 
-def run_all(*, skip_tests: bool = False, fail_under: int = 95,
+def run_all(*, skip_tests: bool = False, fail_under: int = 97,
             python: str | None = None, timeout: int = 1800) -> list[CheckResult]:
     """按序执行全部检查（结构检查在前，重测试在后）。"""
     results = [
@@ -1423,7 +1424,7 @@ def _print_report(report: dict, path: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     _force_utf8_stdio()
     ap = argparse.ArgumentParser(description="v1.1 发布门禁（打包信号）")
-    ap.add_argument("--fail-under", type=int, default=95, help="覆盖率门禁（默认 95）")
+    ap.add_argument("--fail-under", type=int, default=97, help="覆盖率门禁（默认 97）")
     ap.add_argument("--skip-tests", action="store_true", help="跳过单测/覆盖率（秒级结构检查）")
     ap.add_argument("--python", default=None, help="运行单测的解释器（默认当前解释器）")
     ap.add_argument("--timeout", type=int, default=1800, help="单测子进程超时秒数")

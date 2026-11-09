@@ -624,7 +624,7 @@ class TestDumpAndReportSurfacing:
         assert rep["env_only_failures"] == [] and rep["raw_logs"] == []
 
 
-def _fake_gate_run_cmd(*, junit_xml=None, pytest_out="", cov="95.12\n", rc=0):
+def _fake_gate_run_cmd(*, junit_xml=None, pytest_out="", cov="97.12\n", rc=0):
     """伪造 run_cmd：pytest 调用按需写 junitxml；coverage report 返回覆盖率。"""
     def fake(cmd, **kwargs):
         if "pytest" in cmd:

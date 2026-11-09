@@ -52,8 +52,10 @@ Windows 便携版发布在 [GitHub Releases](../../releases)：下载
   请先校验哈希，再运行。
 - **数据出境**：程序本身不收集遥测，也不会在未配置服务时主动出网；但分析依赖
   你配置的 OCR / LLM 服务 —— PDF 页图与页文本会发送到这些服务，使用云端服务
-  即意味着批记录数据离开本机（甚至离开企业）。内网部署请把端点指向企业内网并
-  设置 `PBC_ALLOW_PRIVATE_ENDPOINTS=1`（前置代理另需 `PBC_ALLOWED_HOSTS`）。
+  即意味着批记录数据离开本机（甚至离开企业）。内网部署请把端点指向企业内网，
+  并在 `PBC_ALLOWED_PRIVATE_HOSTS` 中精确登记该主机（`host:port`）；确需访问多台
+  内网服务时才用更宽的 `PBC_ALLOW_PRIVATE_ENDPOINTS=1`（前置代理另需
+  `PBC_ALLOWED_HOSTS`）。
   详见 zip 内 `PORTABLE_README.txt` 的「数据与隐私」。
 - **合规边界**：本工具是辅助复核工具，不替代人工放行；未做计算机化系统验证
   （21 CFR Part 11 / GMP 附录 11），输出不得直接作为放行依据。
@@ -111,7 +113,7 @@ python server.py
 
 # 4. 启动 Electron（可选，桌面应用）
 npm install
-npm run dev
+npm run start:dev
 ```
 
 > 配置通过设置页面管理，持久化到 `config.json`（开发模式在项目根，frozen 模式在 `%APPDATA%/PBC/config.json`）。`.env` 已弃用，仅作为旧版本迁移源。
@@ -182,12 +184,12 @@ python -m pytest tests/
 
 # 打包信号门禁 —— **权威口径**：junitxml 事实源 + 覆盖率门禁
 # （--python 仅在解释器不在 PATH 时才需要，且必须传 Windows 路径）
-python scripts/release_gate.py --fail-under 95
+python scripts/release_gate.py --fail-under 97
 ```
 
 > **为什么这里不再写 `--cov=.`**：覆盖率口径只在 `pytest.ini` 与
 > `scripts/release_gate.py` 里各有一份，且**两者一致**（只统计
-> `api/ core/ llm/ db/ config/ main`，门禁 95%）。命令行再叠一个 `--cov=.` 会算出
+> `api/ core/ llm/ db/ config/ main`，门禁 97%）。命令行再叠一个 `--cov=.` 会算出
 > 一个**更低的、与门禁不同的数字** —— 两套口径比没有口径更糟。
 >
 > 沙箱环境下 `test_main_routes.TestServePdf::test_pdf_non_local_host_returns_403`
@@ -208,7 +210,13 @@ runner 选 **Windows** —— 与本产品的目标平台一致（平台分支�
 - **路径遍历**：`Path(filename).name` 清洗 + `relative_to` 校验
 - **PDF 校验**：magic bytes 检查 `%PDF-` 文件头
 - **本地限制**：`/api/shutdown` 等敏感端点仅允许本地访问
-- **审计日志**：状态转换、LLM 调用、人工复核全部记录
+- **审计日志**：状态转换、LLM 调用、人工复核、任务删除全部记录；删除为**软删除**
+  （`jobs` 行保留并写 `deleted_at`，`audit_log` / `llm_call_audit` 永不随删除销毁），
+  仅分析产物（`page_cache` / `findings`）与可选 PDF 文件被清理
+- **审计防篡改检测**：`audit_log` 每行带 `prev_hash` / `row_hash`（SHA-256 哈希链，
+  写入统一走 `db/audit.insert_audit`）；`GET /api/audit/verify`（仅本机）逐行重算并
+  校验链路连续，返回首个异常行号与原因。**只检出、不自动修复**（自动修复会销毁证据）；
+  这是防篡改**检测**，不等于合规意义上的不可篡改保证
 
 ## 项目结构
 
@@ -297,8 +305,10 @@ runner 选 **Windows** —— 与本产品的目标平台一致（平台分支�
 
 - 本工具是**辅助审查**工具：输出的 findings 只是"值得人工看一眼的线索"，
   **不构成质量放行结论**，不能替代 QA 的最终判断与签字。
-- 本工具**未**按 21 CFR Part 11 / GMP 附录 11 做计算机化系统验证：不提供合规的电子签名、
-  审计追踪不可篡改性保证。把它接进 GMP 体系前，部署方需自行完成验证（IQ/OQ/PQ）与风险评估。
+- 本工具**未**按 21 CFR Part 11 / GMP 附录 11 做计算机化系统验证：不提供合规的电子签名。
+  审计追踪有哈希链**防篡改检测**（`GET /api/audit/verify`），但这只是检出库内被改，
+  **不构成**合规意义上的不可篡改保证（不防整库文件被整体替换，且失败事务回滚会造成
+  断链、需人工确认）。把它接进 GMP 体系前，部署方需自行完成验证（IQ/OQ/PQ）与风险评估。
 - OCR 对手写体存在**已知误读**（例如把越界的 `1.88` 读成合规的 `6.88`）。关键参数的手写读数
   会被强制转人工核对，但这**不**证明其余读数都正确；结论方向以原页为准。
 - 软件按 AGPL-3.0-only "AS IS" 提供，不对因使用本软件造成的质量/合规后果承担责任。

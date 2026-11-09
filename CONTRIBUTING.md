@@ -91,7 +91,7 @@ npm run start:dev
 
 ### 覆盖率门槛
 
-**生产代码覆盖率必须 ≥ 90%**，由 `pytest.ini` 强制。低于此值 CI 应失败。
+**生产代码覆盖率必须 ≥ 97%**，由 `pytest.ini` 强制。低于此值 CI 应失败。
 
 ```powershell
 # 全量测试（需禁用文件日志避免冲突）
@@ -130,7 +130,7 @@ python -m pytest tests/ --cov=. --cov-report=term --timeout=30
 - [ ] 单元测试覆盖核心逻辑分支（成功/失败/边界）
 - [ ] 集成测试覆盖 API 端点（含错误响应）
 - [ ] 异常路径有显式测试（不能只测 happy path）
-- [ ] 覆盖率不下降（运行 `--cov-fail-under=90`）
+- [ ] 覆盖率不下降（运行 `--cov-fail-under=97`）
 - [ ] 新增 CSS class 同步更新 E2E 探测清单
 
 ## 构建与打包
@@ -198,7 +198,7 @@ python -m pytest tests/ --cov=. --cov-report=term --timeout=30
 ### 提交前检查清单
 
 - [ ] 全量测试通过：`python -m pytest tests/ --timeout=30`
-- [ ] 覆盖率 ≥ 90%：`--cov-fail-under=90`
+- [ ] 覆盖率 ≥ 97%：`--cov-fail-under=97`
 - [ ] 无 lint 错误（推荐 `ruff check .`）
 - [ ] `.env` 未被提交（`.gitignore` 已忽略）
 - [ ] 无调试日志残留（`print()` / `breakpoint()`）
