@@ -248,6 +248,7 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
     from core.pipeline import (
         _is_cancelled as _run_is_cancelled,
         _update_ocr_progress as _run_update_ocr_progress,
+        db_lock as _run_db_lock,
     )
     db = await get_db()
     pipeline_start = time.time()
@@ -257,8 +258,11 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
         # （重试场景下避免界面与报告残留上一轮的"任务失败"表面）。retry 端点
         # 也会清除，此处为兜底，覆盖直接调用 launch_pipeline 的路径（如未来
         # 新增的 API）。旧值有内容时留一条审计 —— 清掉的东西必须可追溯。
-        stale = await reset_run_state(db, job_id)
-        await db.commit()
+        # F2：UPDATE + commit 必须在同一 db_lock 内 —— 否则本协程的 commit
+        # 会把其他协程未完成的事务一起提交（单连接共享隐式事务）。
+        async with _run_db_lock:
+            stale = await reset_run_state(db, job_id)
+            await db.commit()
         if stale:
             await _audit_log(db, job_id, "pipeline_reset",
                              format_reset_detail(stale))
@@ -359,13 +363,15 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
             if sliced_total <= 0:
                 err_msg = f"OCR 返回 0 页（backend={ocr_backend}, sliced）— 上游服务未返回任何页面内容"
                 logger.error(f"[{job_id}] {err_msg}")
-                await db.execute(
-                    "UPDATE jobs SET error_message = ?, finished_at = datetime('now','localtime'), "
-                    "stage1_ms = ? WHERE id = ?",
-                    (err_msg, stage1_ms, job_id),
-                )
+                async with _run_db_lock:
+                    await db.execute(
+                        "UPDATE jobs SET error_message = ?, "
+                        "finished_at = datetime('now','localtime'), "
+                        "stage1_ms = ? WHERE id = ?",
+                        (err_msg, stage1_ms, job_id),
+                    )
+                    await db.commit()
                 await transition_status(db, job_id, "error", "OCR 返回 0 页")
-                await db.commit()
                 await _audit_log(db, job_id, "stage1_empty", err_msg)
                 return
             # 取消检查（分片函数每片回调后已检查，此处兜底）
@@ -432,12 +438,13 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
             else:
                 # 其他非预期状态 → error（直接 UPDATE，与 recover_stuck_jobs 同模式）
                 force_msg = f"任务处理失败: 状态转换异常 {e}"
-                await db.execute(
-                    "UPDATE jobs SET status = 'error', error_message = ?, "
-                    "finished_at = datetime('now','localtime') WHERE id = ?",
-                    (force_msg, job_id),
-                )
-                await db.commit()
+                async with _run_db_lock:
+                    await db.execute(
+                        "UPDATE jobs SET status = 'error', error_message = ?, "
+                        "finished_at = datetime('now','localtime') WHERE id = ?",
+                        (force_msg, job_id),
+                    )
+                    await db.commit()
                 # GMP 审计链：强制置 error 属关键状态变更，必须留痕
                 await _audit_log(
                     db, job_id, "status_forced_error", force_msg[:200]
@@ -467,11 +474,12 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
         try:
             await transition_status(db, job_id, "error", f"任务处理失败: {redact_urls(str(e))[:100]}")
             # transition_status 只更新 status 字段，还需显式写入 error_message + finished_at
-            await db.execute(
-                "UPDATE jobs SET error_message = ?, finished_at = datetime('now','localtime') WHERE id = ?",
-                (error_msg, job_id),
-            )
-            await db.commit()
+            async with _run_db_lock:
+                await db.execute(
+                    "UPDATE jobs SET error_message = ?, finished_at = datetime('now','localtime') WHERE id = ?",
+                    (error_msg, job_id),
+                )
+                await db.commit()
             # 飞书通知（旁路，失败不影响主流程）
             try:
                 from core.notify import notify_job
@@ -484,11 +492,12 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
             # 导致 job 卡在非终态。记日志但不抛出。
             logger.warning(f"[{job_id}] {ie}")
             try:
-                await db.execute(
-                    "UPDATE jobs SET error_message = ?, finished_at = datetime('now','localtime') WHERE id = ?",
-                    (error_msg, job_id),
-                )
-                await db.commit()
+                async with _run_db_lock:
+                    await db.execute(
+                        "UPDATE jobs SET error_message = ?, finished_at = datetime('now','localtime') WHERE id = ?",
+                        (error_msg, job_id),
+                    )
+                    await db.commit()
             except Exception as audit_err:
                 logger.error(
                     f"[{job_id}] Failed to update error_message after InvalidTransition: {audit_err}",

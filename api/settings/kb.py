@@ -99,13 +99,15 @@ async def update_kb_sources(req: KbSourceUpdate, request: Request):
     try:
         from db.client import get_db
         from db.audit import insert_audit
+        from core.pipeline import db_lock
 
         db = await get_db()
-        await insert_audit(
-            db, "system", "kb_sources_update",
-            detail=f"disabled={sorted(set(req.disabled))}",
-        )
-        await db.commit()
+        async with db_lock:
+            await insert_audit(
+                db, "system", "kb_sources_update",
+                detail=f"disabled={sorted(set(req.disabled))}",
+            )
+            await db.commit()
     except Exception as e:  # 审计写失败不阻断设置保存
         logger.warning(f"Failed to write kb_sources audit log: {e}")
 

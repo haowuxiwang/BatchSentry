@@ -146,11 +146,13 @@ async def update_user_rules(req: UserRulesUpdate, request: Request):
         # 更新，8-13 后无一条 user_rules_update 记录即为实证）。
         try:
             db = await get_db()
-            await insert_audit(
-                db, "system", "user_rules_update_failed",
-                detail="; ".join(errors)[:500],
-            )
-            await db.commit()
+            from core.pipeline import db_lock
+            async with db_lock:
+                await insert_audit(
+                    db, "system", "user_rules_update_failed",
+                    detail="; ".join(errors)[:500],
+                )
+                await db.commit()
         except Exception as e:
             logger.warning(f"Failed to write user_rules failure audit log: {e}")
         raise HTTPException(400, detail={"errors": errors})
@@ -161,11 +163,13 @@ async def update_user_rules(req: UserRulesUpdate, request: Request):
 
     try:
         db = await get_db()
-        await insert_audit(
-            db, "system", "user_rules_update",
-            detail=f"{len(cleaned)} rules (active={sum(1 for r in cleaned if r['active'])})",
-        )
-        await db.commit()
+        from core.pipeline import db_lock
+        async with db_lock:
+            await insert_audit(
+                db, "system", "user_rules_update",
+                detail=f"{len(cleaned)} rules (active={sum(1 for r in cleaned if r['active'])})",
+            )
+            await db.commit()
     except Exception as e:
         logger.warning(f"Failed to write user_rules audit log: {e}")
 

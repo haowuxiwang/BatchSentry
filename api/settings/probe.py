@@ -38,8 +38,10 @@ async def _audit_llm_test(provider: str, action: str, detail: str) -> None:
     """审计：provider 测试结果写 audit_log（job_id='system'，与 feishu_test 同模式）。"""
     try:
         db = await get_db()
-        await insert_audit(db, "system", action, detail=detail)
-        await db.commit()
+        from core.pipeline import db_lock
+        async with db_lock:
+            await insert_audit(db, "system", action, detail=detail)
+            await db.commit()
     except Exception as e:
         logger.warning(f"[settings] audit write failed ({action}): {e}")
 
@@ -287,12 +289,14 @@ async def test_feishu(req: TestFeishuRequest, request: Request):
                     break
         try:
             from db.client import get_db
+            from core.pipeline import db_lock
             db = await get_db()
-            await insert_audit(
-                db, "system", "feishu_test",
-                detail=f"mode=app_bot ok={ok} {detail}",
-            )
-            await db.commit()
+            async with db_lock:
+                await insert_audit(
+                    db, "system", "feishu_test",
+                    detail=f"mode=app_bot ok={ok} {detail}",
+                )
+                await db.commit()
         except Exception:
             pass
         if ok:
@@ -318,12 +322,14 @@ async def test_feishu(req: TestFeishuRequest, request: Request):
     ok, detail = await _asyncio.to_thread(_post_sync, url, payload, secret)
     try:
         from db.client import get_db
+        from core.pipeline import db_lock
         db = await get_db()
-        await insert_audit(
-            db, "system", "feishu_test",
-            detail=f"mode=webhook ok={ok} {detail}",
-        )
-        await db.commit()
+        async with db_lock:
+            await insert_audit(
+                db, "system", "feishu_test",
+                detail=f"mode=webhook ok={ok} {detail}",
+            )
+            await db.commit()
     except Exception:
         pass
     if ok:

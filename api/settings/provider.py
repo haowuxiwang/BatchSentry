@@ -84,11 +84,13 @@ async def set_active_provider(req: SetActiveRequest, request: Request):
     # 审计链，须留痕）。只记名称，不记任何凭据。
     try:
         db = await get_db()
-        await insert_audit(
-            db, "system", "provider_switch",
-            detail=f"active_provider={name}",
-        )
-        await db.commit()
+        from core.pipeline import db_lock
+        async with db_lock:
+            await insert_audit(
+                db, "system", "provider_switch",
+                detail=f"active_provider={name}",
+            )
+            await db.commit()
     except Exception as e:
         logger.warning(f"Failed to write provider_switch audit log: {e}")
 

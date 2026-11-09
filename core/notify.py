@@ -502,13 +502,15 @@ async def _notify_job_locked(job_id: str, status: str, cfg: dict) -> None:
             ok, detail = await asyncio.to_thread(
                 _post_sync, cfg["webhook_url"], payload, cfg["secret"]
             )
-        from db.client import get_db as _db
-        audit_db = await _db()
-        await insert_audit(
-            audit_db, job_id, "feishu_notify",
-            detail=f"status={status} ok={ok} {detail}",
-        )
-        await audit_db.commit()
+        from core.pipeline import db_lock as _db_lock
+        # 通知的网络 I/O 已在锁外（见 watchdog.round-21 教训）；这里只有
+        # 一行审计 + commit，入锁是为了不把其他协程的未完成事务一起提交。
+        async with _db_lock:
+            await insert_audit(
+                db, job_id, "feishu_notify",
+                detail=f"status={status} ok={ok} {detail}",
+            )
+            await db.commit()
         if ok:
             logger.info(f"[{job_id}] Feishu notify sent (status={status})")
         else:

@@ -530,11 +530,13 @@ async def update_settings(req: SettingsUpdate, request: Request):
     # detail 只记字段名列表，不记录任何值（密钥类字段尤其不能落库）。
     try:
         db = await get_db()
-        await insert_audit(
-            db, "system", "settings_update",
-            detail="fields=" + ",".join(sorted(env_updates.keys())),
-        )
-        await db.commit()
+        from core.pipeline import db_lock
+        async with db_lock:
+            await insert_audit(
+                db, "system", "settings_update",
+                detail="fields=" + ",".join(sorted(env_updates.keys())),
+            )
+            await db.commit()
     except Exception as e:
         logger.warning(f"Failed to write settings_update audit log: {e}")
 

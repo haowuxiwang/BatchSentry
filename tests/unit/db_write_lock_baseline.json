@@ -1,19 +1,9 @@
 {
   "_note": "已知债务快照，**不是**「已审计安全」清单；由 `python scripts/scan_unlocked_db_writes.py --baseline` 生成。",
   "writes": {
-    "api/report.py|_audit_report_export|commit|": 1,
-    "api/settings/kb.py|update_kb_sources|commit|": 1,
-    "api/settings/probe.py|_audit_llm_test|commit|": 1,
-    "api/settings/probe.py|test_feishu|commit|": 2,
-    "api/settings/provider.py|set_active_provider|commit|": 1,
-    "api/settings/rules.py|update_user_rules|commit|": 2,
-    "api/settings/write.py|update_settings|commit|": 1,
     "core/kb/store.py|ensure_db_seeded|commit|": 1,
     "core/kb/store.py|ensure_db_seeded|executemany|INSERT INTO kb_entries (entry_id, source_id, cha": 1,
     "core/kb/store.py|ensure_db_seeded|execute|DELETE FROM kb_entries": 1,
-    "core/pipeline/engine.py|_run_pipeline_impl|commit|": 5,
-    "core/pipeline/engine.py|_run_pipeline_impl|execute|UPDATE jobs SET error_message = ?, finished_at =": 3,
-    "core/pipeline/engine.py|_run_pipeline_impl|execute|UPDATE jobs SET status = 'error', error_message ": 1,
     "core/pipeline/engine.py|_run_sliced_stage1_2|commit|": 1,
     "core/pipeline/engine.py|_run_sliced_stage1_2|execute|UPDATE jobs SET ocr_backend_used = ? WHERE id = ": 1,
     "core/pipeline/engine.py|reset_run_state|execute|UPDATE jobs SET error_message = NULL, finished_a": 1,
@@ -64,6 +54,8 @@
     "db/client.py|_migrate_v18|commit|": 1,
     "db/client.py|_migrate_v18|execute|ALTER TABLE findings ADD COLUMN evidence_strengt": 1,
     "db/client.py|_migrate_v18|execute|PRAGMA table_info(findings)": 1,
+    "db/client.py|_migrate_v19|commit|": 1,
+    "db/client.py|_migrate_v19|execute|INSERT OR IGNORE INTO audit_anchor (id, head_has": 2,
     "db/client.py|_migrate_v1|commit|": 1,
     "db/client.py|_migrate_v1|execute|ALTER TABLE findings ADD COLUMN source TEXT DEFA": 1,
     "db/client.py|_migrate_v1|execute|ALTER TABLE jobs ADD COLUMN": 1,
@@ -110,6 +102,8 @@
   "unknown": {
     "api/jobs/__init__.py|_count_active_jobs|execute|": 1,
     "core/pipeline/stage3.py|_run_stage3_cross_analysis|execute|": 1,
+    "db/audit.py|insert_audit|execute|": 2,
+    "db/client.py|_migrate_v19|execute|": 1,
     "db/client.py|init_schema|executescript|": 1
   }
 }

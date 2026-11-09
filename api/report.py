@@ -39,10 +39,14 @@ async def _audit_report_export(job_id: str, fmt: str, size: int) -> None:
     """
     try:
         db = await get_db()
-        await insert_audit(
-            db, job_id, "report_export", detail=f"format={fmt} size={size}",
-        )
-        await db.commit()
+        # 单连接上裸 commit 会把**其他协程**未完成事务一并提交（F2）：
+        # 审计只写一行，代价很小，必须与写入同处 db_lock 内。
+        from core.pipeline import db_lock
+        async with db_lock:
+            await insert_audit(
+                db, job_id, "report_export", detail=f"format={fmt} size={size}",
+            )
+            await db.commit()
     except Exception as e:
         logger.warning(f"Failed to write report_export audit log: {e}")
 
