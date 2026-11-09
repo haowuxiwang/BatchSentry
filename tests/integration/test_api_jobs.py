@@ -121,6 +121,72 @@ class TestDeleteJob:
         r = await client_with_data.delete("/api/jobs/nonexistent-id")
         assert r.status_code == 404
 
+    @pytest.mark.asyncio
+    async def test_delete_is_soft_and_keeps_audit(self, client_with_data, test_db):
+        """0-18：删除 = 软删除 jobs 行 + 审计两表永不销毁。
+
+        GMP 11.10(e)：记录销毁这一动作本身必须可追溯，且被删记录**自己**的
+        轨迹不得销毁。分析产物（page_cache/findings）仍物理删除（数据最小化）。
+        """
+        await test_db.execute(
+            "INSERT INTO audit_log (job_id, action, detail) "
+            "VALUES (?, 'finding_confirmed', '历史裁决')",
+            ("test-job-api",),
+        )
+        await test_db.execute(
+            "INSERT INTO llm_call_audit (job_id, page, stage, provider, protocol, model) "
+            "VALUES (?, 1, 'page_analysis', 'p', 'openai', 'm')",
+            ("test-job-api",),
+        )
+        await test_db.commit()
+
+        r = await client_with_data.delete("/api/jobs/test-job-api?keep_pdf=true")
+        assert r.status_code == 200
+
+        # jobs 行保留 + deleted_at 落值（软删除）
+        cur = await test_db.execute(
+            "SELECT deleted_at FROM jobs WHERE id = ?", ("test-job-api",))
+        row = await cur.fetchone()
+        assert row is not None, "jobs 行必须保留（软删除，不得物理删除）"
+        assert row["deleted_at"], "deleted_at 必须写入时间戳"
+
+        # 审计两表留存：历史动作 + 本次删除动作自身
+        cur = await test_db.execute(
+            "SELECT action FROM audit_log WHERE job_id = ?", ("test-job-api",))
+        actions = [r["action"] for r in await cur.fetchall()]
+        assert "finding_confirmed" in actions, "被删记录自己的轨迹不得销毁"
+        assert "job_deleted" in actions, "删除动作本身必须留痕"
+        cur = await test_db.execute(
+            "SELECT COUNT(*) FROM llm_call_audit WHERE job_id = ?", ("test-job-api",))
+        assert (await cur.fetchone())[0] == 1, "LLM 调用审计不得随删除销毁"
+
+        # 分析产物物理删除（数据最小化）
+        cur = await test_db.execute(
+            "SELECT COUNT(*) FROM page_cache WHERE job_id = ?", ("test-job-api",))
+        assert (await cur.fetchone())[0] == 0
+        cur = await test_db.execute(
+            "SELECT COUNT(*) FROM findings WHERE job_id = ?", ("test-job-api",))
+        assert (await cur.fetchone())[0] == 0
+
+        # 用户可见读端点：详情 404、列表/统计不出现
+        assert (await client_with_data.get(
+            "/api/jobs/test-job-api")).status_code == 404
+        listing = (await client_with_data.get("/api/jobs")).json()
+        assert all(j["id"] != "test-job-api" for j in listing["jobs"])
+        stats = (await client_with_data.get("/api/jobs/stats/overview")).json()
+        assert stats["jobs"]["total"] == 0
+
+        # 重复删除 → 404（不是"删了又删仍 200"）
+        assert (await client_with_data.delete(
+            "/api/jobs/test-job-api")).status_code == 404
+
+        # 审计端点不 join jobs ⇒ 删除后仍可取回（GMP 审计留存的关键）
+        audit = (await client_with_data.get("/api/jobs/test-job-api/audit")).json()
+        assert audit["count"] >= 2
+        llm_audit = (await client_with_data.get(
+            "/api/jobs/test-job-api/llm_audit")).json()
+        assert llm_audit["count"] == 1
+
 
 class TestPageData:
     """GET /api/jobs/{id}/pages/{page}。"""
@@ -197,6 +263,76 @@ class TestCancelRetry:
              patch("api.jobs._ACTIVE_STATUSES", _ACTIVE_STATUSES):
             r = await client_with_data.post("/api/jobs/test-job-api/retry")
         assert r.status_code == 409
+
+    @pytest.mark.asyncio
+    async def test_retry_quota_check_and_transition_are_atomic(
+        self, client_with_data, test_db, tmp_path,
+    ):
+        """P1-1：配额 COUNT 与 pending 迁移必须落在**同一个** db_lock 临界区。
+
+        只钉"超限时 409"不够（旧实现同样能给出 409）。旧实现的窗口是：
+        锁内只 COUNT、**出锁后**才 transition ⇒ 两个并发 retry 可以各自读到
+        "未超限"再各自迁移，上限形同虚设（与 upload B2-7 同源的 TOCTOU）。
+
+        这里用**事件序列**观察真实顺序（不依赖调度时序）：
+            新实现：acquire → count → transition → release
+            旧实现：acquire → count → release …… transition（另一个临界区）
+        ⇒ 只要 count 与 transition 之间出现 release，即判红。
+        """
+        import fitz
+
+        from core.pipeline import db_lock as real_lock
+        from core.pipeline import _transition_status_unlocked as real_transition
+        from api.jobs import _count_active_jobs as real_count
+
+        doc = fitz.open()
+        doc.new_page().insert_text((50, 50), "retry atomicity")
+        pdf_path = tmp_path / "retry-atomic.pdf"
+        doc.save(str(pdf_path))
+        doc.close()
+        await test_db.execute(
+            "INSERT INTO jobs (id, filename, pdf_path, status) "
+            "VALUES (?, ?, ?, 'error')",
+            ("retry-atomic", "retry-atomic.pdf", str(pdf_path)),
+        )
+        await test_db.commit()
+
+        events = []
+
+        class _RecordingLock:
+            """包住真实锁（保留互斥语义），只记录进出顺序。"""
+
+            async def __aenter__(self):
+                await real_lock.acquire()
+                events.append("acquire")
+                return self
+
+            async def __aexit__(self, *exc_info):
+                events.append("release")
+                real_lock.release()
+
+        async def _count_spy(db, statuses):
+            events.append("count")
+            return await real_count(db, statuses)
+
+        async def _transition_spy(db, job_id, new_status, detail=""):
+            events.append("transition")
+            return await real_transition(db, job_id, new_status, detail)
+
+        with patch("api.jobs.db_lock", _RecordingLock()), \
+                patch("api.jobs._count_active_jobs", _count_spy), \
+                patch("core.pipeline._transition_status_unlocked", _transition_spy), \
+                patch("api.jobs.launch_pipeline"):
+            r = await client_with_data.post("/api/jobs/retry-atomic/retry")
+
+        assert r.status_code == 200, r.text
+        assert "count" in events and "transition" in events, events
+        i_count = events.index("count")
+        i_trans = events.index("transition")
+        assert i_trans > i_count, events
+        assert "release" not in events[i_count:i_trans + 1], (
+            f"配额检查与状态迁移之间释放了 db_lock（TOCTOU 窗口）：{events}"
+        )
 
 
 class TestHealthEndpoint:

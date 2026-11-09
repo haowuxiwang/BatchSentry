@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 
 from config import config
 from db.client import get_db
+from db.audit import insert_audit
 from api.jobs import router
 from api.jobs.page_image import _invalidate_pdf_doc
 
@@ -39,7 +40,7 @@ async def retry_job(job_id: str, request: Request = None):
     """Retry a failed or cancelled job from where it left off."""
     # Runtime resolution — tests monkeypatch api.jobs.{Path,
     # _ACTIVE_STATUSES, _MAX_CONCURRENT_JOBS, db_lock, launch_pipeline,
-    # transition_status, InvalidTransitionError}.
+    # InvalidTransitionError}.
     from api.jobs import (
         Path,
         _ACTIVE_STATUSES,
@@ -48,14 +49,14 @@ async def retry_job(job_id: str, request: Request = None):
         _count_active_jobs,
         db_lock,
         launch_pipeline,
-        transition_status,
     )
     # cr-18: CSRF 守卫（retry 会真实启动 pipeline 消耗 OCR/LLM 配额）。
     from core.security import is_local_request
     if request is not None and not is_local_request(request):
         raise HTTPException(403, "Forbidden (non-local request)")
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     job = await cursor.fetchone()
     if not job:
         raise HTTPException(404, "任务不存在")
@@ -63,27 +64,32 @@ async def retry_job(job_id: str, request: Request = None):
     # Concurrency guard: retry must respect MAX_CONCURRENT_JOBS like upload.
     # Without this, mass-retrying failed jobs spawns unbounded pipelines,
     # defeating the memory protection (OCR results held in RAM per job).
-    db_active = await get_db()
-    async with db_lock:
-        active_count = await _count_active_jobs(db_active, _ACTIVE_STATUSES)
-        if active_count >= _MAX_CONCURRENT_JOBS:
-            raise HTTPException(
-                409,
-                f"已有 {active_count} 个任务在处理中，上限为 {_MAX_CONCURRENT_JOBS}。请等待完成或取消后再试。",
-            )
-
-    if not job["pdf_path"] or not Path(job["pdf_path"]).exists():
-        raise HTTPException(400, "PDF 文件不存在于磁盘")
-
+    #
+    # P1-1（对抗审查）：配额 COUNT 与 `pending` 迁移必须在**同一临界区**内
+    # 完成。旧实现在锁内只做 COUNT、出锁后才 transition —— 两个并发 retry
+    # 可以各自读到"未超限"再各自迁移，上限形同虚设（与 upload B2-7 同源
+    # 的 TOCTOU）。迁移改用 `_transition_status_unlocked`：`transition_status`
+    # **自取** `db_lock`，而该锁**非重入**，已持锁时调它必然永久挂住。
+    # PDF 存在性检查一并挪入：它必须在迁移**之前**判定 —— 否则缺 PDF 的
+    # job 会先被写成 `pending` 再 400，留下"无 task 的无终态黑洞"。
     try:
-        await transition_status(db, job_id, "pending", f"从 {job['status']} 重试")
+        from core.pipeline import _transition_status_unlocked
+        async with db_lock:
+            active_count = await _count_active_jobs(db, _ACTIVE_STATUSES)
+            if active_count >= _MAX_CONCURRENT_JOBS:
+                raise HTTPException(
+                    409,
+                    f"已有 {active_count} 个任务在处理中，上限为 {_MAX_CONCURRENT_JOBS}。请等待完成或取消后再试。",
+                )
+            if not job["pdf_path"] or not Path(job["pdf_path"]).exists():
+                raise HTTPException(400, "PDF 文件不存在于磁盘")
+            await _transition_status_unlocked(
+                db, job_id, "pending", f"从 {job['status']} 重试")
 
         # 0-55（对抗审查 F2-3.2）：从「清错误信息」到「commit」必须**整体**在
         # db_lock 内 —— 一次 commit 只保证"这一次提交原子"，**不**保证"中间没有
         # 别人的提交插进来"。aiosqlite 是单连接，并发协程共用它；不持锁时可能出现
         # 「归档已插入、删除还没执行」的**持久化**中间态（GMP 追溯最怕的那类）。
-        # ⚠️ 不能把上面的 transition_status 一起包进来：它**自取** db_lock，而
-        # db_lock **非重入** ⇒ 包进去会永久挂住。顺序必须是「先 transition → 再进锁」。
         # ⚠️ 锁内不得调 `_audit_log()`（同样自取锁）：审计只能用裸 INSERT。
         async with db_lock:
             # 清除上次的 error_message，避免 review 页面残留旧的错误提示
@@ -105,10 +111,9 @@ async def retry_job(job_id: str, request: Request = None):
             from core.pipeline.engine import format_reset_detail, reset_run_state
             stale = await reset_run_state(db, job_id)
             if stale:
-                await db.execute(
-                    "INSERT INTO audit_log (job_id, action, detail, created_at) "
-                    "VALUES (?, 'retry_reset', ?, datetime('now','localtime'))",
-                    (job_id, format_reset_detail(stale)),
+                await insert_audit(
+                    db, job_id, "retry_reset",
+                    detail=format_reset_detail(stale),
                 )
             # P1-6: review → pending = 全量重新分析。review 是完整终态，其分析
             # 产物（findings + structured_json）代表上一次完整结果 — 用户重试
@@ -158,10 +163,10 @@ async def retry_job(job_id: str, request: Request = None):
                 # 只有固定文案时，事后无法回答"清空前有几条被确认过、驳回理由是什么"。
                 dist_txt = ("、".join(f"{k}={v}" for k, v in sorted(dist.items()))
                             if dist else "无")
-                await db.execute(
-                    "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, 'analysis_reset', ?, datetime(\'now\',\'localtime\'))",
-                    (job_id, f"从 review 重试：归档并清空 findings {total} 条（{dist_txt}）"
-                             f"与结构化分析（全量重新分析，保留 OCR 缓存）"),
+                await insert_audit(
+                    db, job_id, "analysis_reset",
+                    detail=(f"从 review 重试：归档并清空 findings {total} 条（{dist_txt}）"
+                            f"与结构化分析（全量重新分析，保留 OCR 缓存）"),
                 )
             await db.commit()
         logger.info(f"[{job_id}] Retry requested from status={job['status']}")
@@ -202,7 +207,8 @@ async def archive_job(job_id: str, keep_pdf: bool = True, request: Request = Non
     # （pipeline 正持有，会继续向 DB 写入并尝试状态转换）若被归档，pipeline
     # 末尾的 transition 会撞 InvalidTransitionError 并把 job 强改 error —
     # 状态错乱且用户困惑。与 delete_job 的 _ACTIVE_STATUSES 拒绝对齐。
-    cursor = await db.execute("SELECT status FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT status FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     row = await cursor.fetchone()
     if not row:
         raise HTTPException(404, "任务不存在")
@@ -223,7 +229,10 @@ async def archive_job(job_id: str, keep_pdf: bool = True, request: Request = Non
 
     # 可选：归档时删除 PDF 释放磁盘（数据库记录保留）
     if not keep_pdf:
-        cursor = await db.execute("SELECT pdf_path FROM jobs WHERE id = ?", (job_id,))
+        cursor = await db.execute(
+            "SELECT pdf_path FROM jobs WHERE id = ? AND deleted_at IS NULL",
+            (job_id,),
+        )
         row = await cursor.fetchone()
         if row and row["pdf_path"]:
             pdf = Path(row["pdf_path"])
@@ -267,7 +276,8 @@ async def unarchive_job(job_id: str, request: Request = None):
     # 对抗审查(cr-9): 归档时 keep_pdf=False 会删除 PDF，恢复后 review 页
     # PDF 预览 404、retry 报"PDF file not found"。无 PDF 的 job 允许恢复
     # 查看 findings（数据仍完整），但给出明确提示由前端展示。
-    cursor = await db.execute("SELECT pdf_path FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT pdf_path FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
     row = await cursor.fetchone()
     pdf_missing = bool(row and (not row["pdf_path"] or not Path(row["pdf_path"]).exists()))
     try:
@@ -280,9 +290,11 @@ async def unarchive_job(job_id: str, request: Request = None):
 
 @router.delete("/{job_id}")
 async def delete_job(job_id: str, keep_pdf: bool = False, request: Request = None):
-    """彻底删除 job — 删除数据库记录 + PDF 文件。
+    """删除 job — **软删除** jobs 行 + 物理删除分析产物与 PDF 文件（0-18）。
 
-    生产环境清理必需，避免数据无限累积。
+    生产环境清理必需，避免数据无限累积；但 GMP 要求"删除"这一动作本身与
+    既有的审计追踪都必须留得住，所以这里**不**销毁 `audit_log` /
+    `llm_call_audit`（用户拍板：软删除 + 审计行永不删）。
 
     Args:
         keep_pdf: True 时保留 PDF 原文件（用于审计），False 时一并删除
@@ -300,7 +312,11 @@ async def delete_job(job_id: str, keep_pdf: bool = False, request: Request = Non
     import shutil
 
     db = await get_db()
-    cursor = await db.execute("SELECT pdf_path, status, filename FROM jobs WHERE id = ?", (job_id,))
+    cursor = await db.execute(
+        "SELECT pdf_path, status, filename FROM jobs "
+        "WHERE id = ? AND deleted_at IS NULL",
+        (job_id,),
+    )
     row = await cursor.fetchone()
     if not row:
         raise HTTPException(404, "任务不存在")
@@ -326,21 +342,26 @@ async def delete_job(job_id: str, keep_pdf: bool = False, request: Request = Non
     # 同一锁，防止 aiosqlite 单连接上的事务边界被穿插（一个 commit 可能
     # 提前提交另一方的未完成写入）。
     async with db_lock:
-        # Record deletion in a separate audit row (survives cascade delete)
-        # GMP traceability: record destruction must itself be traceable
-        await db.execute(
-            "INSERT INTO audit_log (job_id, action, detail, created_at) VALUES (?, ?, ?, datetime('now','localtime'))",
-            ("_system", "job_deleted", f"job_id={job_id} filename={row['filename']} status={row['status']} keep_pdf={keep_pdf}"),
+        # GMP 可追溯：删除动作本身必须留痕。job_id 用**真实** id（行已软删除，
+        # 审计端点仍按 job_id 取回），如此该 job 自己的链条上也能看到"已删除"。
+        await insert_audit(
+            db, job_id, "job_deleted",
+            detail=f"filename={row['filename']} status={row['status']} keep_pdf={keep_pdf} soft_delete=True",
         )
         logger.info(f"[{job_id}] Delete requested: filename={row['filename']} keep_pdf={keep_pdf}")
 
-        # 删除数据库记录（级联删除 page_cache, findings, audit_log, llm_call_audit）
+        # 0-18：软删除 jobs 行（保留以便审计可回溯），审计两表**不删**；
+        # 分析产物（page_cache / findings）仍物理删除 —— 用户已表示不再需要
+        # 该次分析结果，保留即数据最小化原则的反面。极端场景下要复核附件，
+        # 有 keep_pdf 与 audit_log 留痕。
         try:
             await db.execute("DELETE FROM page_cache WHERE job_id = ?", (job_id,))
             await db.execute("DELETE FROM findings WHERE job_id = ?", (job_id,))
-            await db.execute("DELETE FROM audit_log WHERE job_id = ?", (job_id,))
-            await db.execute("DELETE FROM llm_call_audit WHERE job_id = ?", (job_id,))
-            await db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+            await db.execute(
+                "UPDATE jobs SET deleted_at = datetime('now','localtime') "
+                "WHERE id = ?",
+                (job_id,),
+            )
             await db.commit()
         except Exception:
             await db.rollback()
