@@ -31,7 +31,9 @@
       "output": "dist-electron"
     },
     "files": [
-      "electron/main.js"
+      "electron/main.js",
+      "electron/splash.js",
+      "electron/windows.js"
     ],
     "extraResources": [
       {

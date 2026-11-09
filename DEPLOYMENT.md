@@ -234,7 +234,7 @@ Remove-Item Env:\PBC_E2E_UNPACKED
 1. 先跑 `python scripts/clean_dist.py` 确认只剩一个完整产物（`dist-electron/`），
    再把它的 `win-unpacked/` 整个文件夹压缩成 zip
 2. 把 `PORTABLE_README.txt` 放到 zip 根目录一并交付（它是用户解压后第一份会读的文档；
-   **它不在 Electron 包内**，`build.files` 只打包 `electron/main.js`，所以必须手工附带）
+   **它不在 Electron 包内**，`build.files` 只打包 `electron/*.js`，所以必须手工附带）
 3. 用户解压后双击 `BatchSentry.exe` 即可运行
 4. 首次运行可能被 Windows SmartScreen 或杀软拦下（**未做代码签名**，属预期）：
    提示用户选"仍要运行"，或把解压目录加入杀软白名单
@@ -389,11 +389,17 @@ curl -X POST http://127.0.0.1:58765/api/settings \
 1. **模型/OCR 指向内网端点**：`DEEPSEEK_BASE_URL` / `SILICONFLOW_BASE_URL` /
    `MINERU_BASE_URL` / `PADDLE_OCR_API_URL` 全部可由环境变量或设置页覆盖；
    例如内网 vLLM `http://10.0.0.8:8000/v1`、本机 Ollama `http://127.0.0.1:11434/v1`。
-2. **显式放行私网端点**：`PBC_ALLOW_PRIVATE_ENDPOINTS=1`（默认关）。默认拒绝私网/环回
-   是 SSRF 纵深（`core/security.validate_external_url`）；开启后放行私网/环回，但
-   **link-local（169.254/16、fe80::/10）任何模式都拒**（云元数据端点）。HTTPS 强制
-   与协议白名单不变。⚠️ 开启即意味着"服务端会带着 token 访问该地址"，只应在受控内网
-   的机器上开启。
+2. **显式放行私网端点**（二选一，**优先用精确白名单**）：
+   - `PBC_ALLOWED_PRIVATE_HOSTS=10.0.0.8:8000`（推荐）：逗号分隔，**精确匹配**
+     主机，可写 `host:port` 限定端口（IPv6 用 `[fd00::1]:8000`）。只放行登记的
+     那一台，其余私网/环回仍按默认策略拒绝 —— 最小权限。
+   - `PBC_ALLOW_PRIVATE_ENDPOINTS=1`：**全量**放行私网/环回，口径更宽，仅在
+     确需访问多台内网服务时使用。
+
+   默认拒绝私网/环回是 SSRF 纵深（`core/security.validate_external_url`）；两种
+   放行方式都**不**放行 **link-local（169.254/16、fe80::/10）**（云元数据端点，
+   任何模式都拒）。HTTPS 强制与协议白名单不变。⚠️ 放行即意味着"服务端会带着
+   token 访问该地址"，只应在受控内网的机器上开启。
 3. **多用户访问走前置代理**：若需要多人同时使用，必须在前端放反向代理/网关做
    **SSO + 鉴权 + 审计**（本程序不提供账号体系），且后端仍绑定内网回环/受控网段；
    直接 `APP_HOST=0.0.0.0` 暴露等于把无鉴权的 API 交给整个内网。
@@ -562,4 +568,13 @@ sqlite3 data/pharma.db "PRAGMA wal_checkpoint(TRUNCATE)"
 3. **CORS**：仅允许 `127.0.0.1:8000/58765`，禁止远程访问
 4. **PDF 上传**：magic bytes 校验（`%PDF-` 头）+ 200MB 体积 / 200 页上限 + 路径遍历防护
 5. **本地访问限制**：`/api/shutdown` 等敏感端点仅允许本地访问
-6. **审计日志**：所有状态转换和人工操作均记录，不可篡改
+6. **审计日志**：所有状态转换和人工操作均记录；`audit_log` 带 SHA-256 哈希链
+   （`prev_hash` / `row_hash`），可用 `GET /api/audit/verify`（仅本机）校验是否被改动。
+
+   ```powershell
+   # 校验审计链（返回 ok / rows / first_bad_id / reason）
+   Invoke-RestMethod http://127.0.0.1:58765/api/audit/verify
+   ```
+
+   这是**防篡改检测**（能定位首个被改/断链行），**不是**合规意义上的不可篡改保证：
+   不防整库文件被整体替换，失败事务回滚也会造成断链（不会自动修复，需人工确认后留档说明）。

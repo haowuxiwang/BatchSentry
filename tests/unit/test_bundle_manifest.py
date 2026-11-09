@@ -242,7 +242,7 @@ class TestAsarReader:
             read_asar_member(asar, "electron/nope.js")
 
     def test_real_asar_matches_source_for_electron_main(self):
-        """对**真实产物**（存在时）：asar 里的 `electron/main.js` 必须与源码一致。
+        """对**真实产物**（存在时）：asar 里的 `electron/*.js` 必须与源码一致。
 
         ⚠️ 目标必须是**最新的**那份产物，不能写死 `dist-electron/`（Round 54 实测）：
         外部句柄占住 `resources/app.asar` 时，`build.ps1` 会自愈到
@@ -252,6 +252,10 @@ class TestAsarReader:
         因为它永远追不上最新一次构建）。
         解析**复用** `test_distribution_parity` 的判定（含"忽略目录 mtime"那处实测坑），
         不在这里复刻第二份 —— 两份实现必然漂移。
+
+        ⚠️ **比对的是 `build.files` 里的每一个成员，不是只有入口**：Round 138 把
+        `main.js` 拆成 `main/splash/windows` 后，只比对 `main.js` 会让"改了
+        `splash.js` 却没重建产物"静默通过 —— 用户看到的仍是旧首屏。
         """
         from tests.unit.test_distribution_parity import _label, _newest_artifact
 
@@ -265,10 +269,17 @@ class TestAsarReader:
         want = read_app_version(_ROOT)
         assert got == want, (
             f"{_label(art)} 的 app.asar 内版本 {got!r} != 源码 APP_VERSION {want!r}")
-        src = (_ROOT / "electron" / "main.js").read_bytes()
-        assert read_asar_member(asar, "electron/main.js") == src, (
-            f"{_label(art)} 内 app.asar 的 electron/main.js 与源码不一致"
-            f"（打包物陈旧或打包时拷漏）")
+        pkg = json.loads((_ROOT / "package.json").read_text(encoding="utf-8"))
+        members = list(pkg["build"]["files"])
+        assert members, "package.json 的 build.files 为空 —— 产物里不会有任何 Electron 代码"
+        stale = [
+            m for m in members
+            if read_asar_member(asar, m) != (_ROOT / m).read_bytes()
+        ]
+        assert not stale, (
+            f"{_label(art)} 内 app.asar 的 {stale} 与源码不一致"
+            f"（打包物陈旧或打包时拷漏）—— 改任何一个入包模块都必须与产物重建同批"
+        )
 
     def test_asar_path_lookup_is_sibling_of_embedded_server(self, tmp_path):
         wu = tmp_path / "win-unpacked" / "resources"

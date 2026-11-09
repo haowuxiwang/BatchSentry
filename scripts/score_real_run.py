@@ -15,6 +15,9 @@
   从旧一轮输出抄来的条目只能记 `criterion: false`（回归钉），否则就是拿系统验证系统。
 - `expect.min` / `expect.max` 判漏报与重复（GMP 复核队列里两种都伤人）。
 - `severity_max` 判"过度定性"（把需核对写成 critical）。
+- `match.uid`（`"<page>#<页内序号>"`）是**优先**匹配：声明即只按 uid 判，
+  不再看 `text_all`/`text_any`。标注表「关键词」列是人工解释而不是定位串，
+  拿它做文本匹配会让 `expect 0` 恒成立（B12-0 实测，假通过）。
 - 顶层 `forbid_text` 是全文档禁用措辞（指控性文案），任一命中即失败。
 
 用法：
@@ -25,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 
@@ -51,7 +55,48 @@ def _text_of(f: dict) -> str:
     return f"{f.get('description') or ''} {f.get('ocr_text') or ''}".lower()
 
 
-def _matches(f: dict, m: dict) -> bool:
+def assign_uids(findings: list[dict]) -> list[str]:
+    """逐条给出 `finding_uid = "<page>#<页内序号>"`（返回列表与输入同序）。
+
+    页内序号按 `(page, id)` 升序编号 —— 与标注表导出的排序键完全一致，
+    因此 `annot_slm.xlsx` 的「页号 + 序号」两列合起来就是 uid，可人工核对。
+
+    ⚠️ 边界（B12-0 实测）：uid 在**同一份产物内**稳定，**跨运行不稳定** ——
+    序号是页内相对位置，某页少一条/多一条会让后续条目整体重排。跨运行比对
+    请用 `finding_fingerprint`（内容键），不要把 uid 当跨运行主键。
+    """
+    order = sorted(range(len(findings)),
+                   key=lambda i: (int(findings[i].get("page") or 0),
+                                  int(findings[i].get("id") or 0), i))
+    uids = [""] * len(findings)
+    counters: dict[int, int] = {}
+    for i in order:
+        page = int(findings[i].get("page") or 0)
+        counters[page] = counters.get(page, 0) + 1
+        uids[i] = f"{page}#{counters[page]}"
+    return uids
+
+
+def finding_fingerprint(f: dict) -> str:
+    """内容指纹：`page|source|type|归一化描述` 的 sha1 前 12 位（跨运行可用）。
+
+    与 uid 的分工：uid 是**行号**（人类可核对），指纹是**内容**（机器可比对）。
+    代价是改文案就换指纹 —— 因此降噪若只改措辞不改结论，回归会判「已消失」，
+    必须有正负对照（把旧条目原样注入）才判得动。
+    """
+    text = " ".join(str(f.get("description") or "").split()).lower()
+    raw = f"{int(f.get('page') or 0)}|{f.get('source') or ''}|{f.get('type') or ''}|{text}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _matches(f: dict, m: dict, uid: str | None = None) -> bool:
+    want_uid = m.get("uid")
+    if want_uid:
+        # uid 是**结构化**标识：声明了就只按它判，不再拿自由文本兜底。
+        # 原因（B12-0 实测）：标注表「关键词」列被人工写成了解释性文字
+        # （"因为这个批记录把清洗记录与清洗指令合并…"），拿它做 text_all
+        # 会让 `expect 0` 恒成立 —— 那不是修好了，是根本没测。
+        return uid == want_uid
     page = m.get("page")
     if page is not None and f.get("page") != page:
         return False
@@ -73,9 +118,11 @@ def _matches(f: dict, m: dict) -> bool:
 
 def evaluate(findings: list[dict], gold: dict) -> dict:
     """纯函数：逐 label 判定 + 全局禁用措辞命中。"""
+    uids = assign_uids(findings)
     results = []
     for label in gold.get("labels") or []:
-        hit = [f for f in findings if _matches(f, label.get("match") or {})]
+        hit = [f for f, u in zip(findings, uids)
+               if _matches(f, label.get("match") or {}, u)]
         exp = label.get("expect") or {}
         lo, hi = exp.get("min", 0), exp.get("max")
         problems: list[str] = []

@@ -100,6 +100,73 @@ def test_text_and_negative_filters():
     assert not ev.evaluate([_f(desc="存在逻辑错误（不作为偏差结论）")], gold)["ok"]
 
 
+def _two_same_page():
+    return [
+        dict(_f(page=8, desc="日期读数异常（目标）"), id=1),
+        dict(_f(page=8, desc="日期读数异常（另一条）"), id=2),
+    ]
+
+
+def test_assign_uids_is_page_scoped_and_follows_export_order():
+    """uid = `<page>#<页内序号>`；序号按 (page,id) 升序 —— 与标注表导出同口径。
+
+    变异方向：改成全局计数器（不按页分组）⇒ 本用例必须红。
+    """
+    fs = [{"page": 3, "id": 30}, {"page": 1, "id": 12},
+          {"page": 3, "id": 31}, {"page": 1, "id": 10}]
+    assert ev.assign_uids(fs) == ["3#1", "1#2", "3#2", "1#1"]
+
+
+def test_uid_match_is_exact_and_beats_free_text():
+    """uid 声明后只按 uid 判：既不漏目标，也不被「关键词」式的自由文本挡回。
+
+    变异方向：去掉 uid 分支 ⇒ 同页两条都被命中（len=2 而非 1）⇒ 红。
+    """
+    fs = _two_same_page()
+    uids = ev.assign_uids(fs)
+    hits = [f for f, u in zip(fs, uids) if ev._matches(f, {"uid": "8#2"}, u)]
+    assert len(hits) == 1 and hits[0]["id"] == 2
+    # 负控：改一位数字就不命中（同一页没有 8#9）
+    assert not [f for f, u in zip(fs, uids) if ev._matches(f, {"uid": "8#9"}, u)]
+    # 优先性：uid 命中时，附带的自由文本条件不得把它挡回去
+    assert len([f for f, u in zip(fs, uids)
+                if ev._matches(f, {"uid": "8#1", "text_all": ["不可能出现"]}, u)]) == 1
+
+
+def test_uid_expect_zero_is_red_while_target_still_present():
+    """`expect 0` 的 uid 标签必须真的测到东西：目标还在 ⇒ 红；消失 ⇒ 绿。"""
+    gold = {"labels": [{
+        "id": "FP", "criterion": True, "evidence": "manual", "description": "误报",
+        "match": {"uid": "8#2"}, "expect": {"min": 0, "max": 0},
+    }]}
+    fs = _two_same_page()
+    assert not ev.evaluate(fs, gold)["ok"], "目标还在却判绿 = 假通过"
+    assert ev.evaluate(fs[:1], gold)["ok"]
+
+
+def test_non_criterion_label_does_not_gate():
+    """钉住既有语义：`ok` 只由 criterion 标签决定 ⇒ 误报回归**必须**标 criterion。
+
+    B12-0 实测：merge 曾把误报写成 criterion:false，`expect 0` 因此从不判红。
+    """
+    pin = {"labels": [{
+        "id": "PIN", "criterion": False, "evidence": "pin", "description": "误报钉",
+        "match": {"uid": "8#2"}, "expect": {"min": 0, "max": 0},
+    }]}
+    rep = ev.evaluate(_two_same_page(), pin)
+    assert rep["ok"], "criterion:false 的标签按既有语义不参与 ok"
+    assert not rep["labels"][0]["pass"], "但标签自身仍应判出「重复」违规"
+
+
+def test_fingerprint_is_content_key_and_type_sensitive():
+    """指纹是跨运行内容键：空白归一后同文同键；类型/页号变了必须换键。"""
+    a = _f(desc="同一条  描述")
+    b = _f(desc="同一条 描述")
+    assert ev.finding_fingerprint(a) == ev.finding_fingerprint(b)
+    assert ev.finding_fingerprint(a) != ev.finding_fingerprint(dict(a, type="other_type"))
+    assert ev.finding_fingerprint(a) != ev.finding_fingerprint(dict(a, page=9))
+
+
 def test_main_fails_closed_on_empty_inputs(tmp_path, capsys):
     gold_p = tmp_path / "gold.json"
     gold_p.write_text(json.dumps(GOLD), encoding="utf-8")

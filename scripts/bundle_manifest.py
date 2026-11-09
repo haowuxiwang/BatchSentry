@@ -25,7 +25,7 @@
 | 处置 | 文件 | 产物内可读 | 门禁怎么验 |
 | --- | --- | --- | --- |
 | `internal` | `static/**`、`templates/**`、`db/schema.sql`、`core/kb/data/*.json` | ✅ `_internal/<rel>` 直接可读 | 清单 hash == 工作树 hash == **产物字节** hash |
-| `asar` | `electron/main.js` | ✅ `app.asar` 成员可 seek 读出 | 同上（走 :func:`read_asar_member`） |
+| `asar` | `electron/*.js` | ✅ `app.asar` 成员可 seek 读出 | 同上（走 :func:`read_asar_member`） |
 | `pyz` | `main.py`/`server.py`/`config.py`/`logging_config.py`/`api|core|db|models|llm/**/*.py` | ❌ 编译进 `pbc-server.exe` 内的 PYZ，**产物里没有对应字节** | 只能验「工作树 hash == 清单 hash」 |
 
 **盲区（如实声明，不假装覆盖）**：`pyz` 那层无法从产物字节反查 ⇒ 本清单能发现
@@ -92,7 +92,7 @@ BUNDLE_SOURCES: tuple[tuple[str, str], ...] = (
     ("db/**/*.py", D_PYZ),
     ("models/**/*.py", D_PYZ),
     ("llm/**/*.py", D_PYZ),
-    ("electron/main.js", D_ASAR),
+    ("electron/*.js", D_ASAR),
 )
 
 #: 后端产物入口（也是 electron `extraResources` 拷进 `resources/pbc-server/` 的那份）

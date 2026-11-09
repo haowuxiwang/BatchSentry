@@ -13,14 +13,20 @@
  *   3. spawn pbc-server.exe + poll /health until ready (bounded by READY_TIMEOUT_MS)
  *   4. splash → main window, load the app URL
  *   5. on quit: POST /api/shutdown (后端自行优雅退出) → 等端口释放 → 超时才 taskkill /T /F
+ *
+ * 视图层已拆出（TODO 0-86）：splash 窗口见 `splash.js`，主窗口见 `windows.js`。
+ * 本文件只保留**后端生命周期**（启动 / 健康检查 / 看门狗 / 优雅关闭）。
  */
 
-const { app, BrowserWindow, shell, dialog, Menu } = require("electron");
+const { app, BrowserWindow, dialog, Menu } = require("electron");
 const { spawn, execSync } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const net = require("net");
+
+const { createSplashWindow, setSplashStatus } = require("./splash");
+const { createWindow, getMainWindow } = require("./windows");
 
 // Phase 8: remove the default Electron menu bar (File/Edit/View/Window/Help).
 // BatchSentry is a single-window app — the menu bar adds visual clutter with
@@ -130,8 +136,6 @@ const WATCHDOG_RETRY_DELAY_MS = 2000;
 let pythonProcess = null;
 let reusedPid = null; // 对抗审查 P2-K：复用的孤儿 pbc-server.exe PID（退出时需清理）
 let spawnError = null; // 对抗审查 P2-L：spawn error 事件记录，waitForServer 立即失败
-let mainWindow = null;
-let splashWindow = null;
 let isShuttingDown = false;
 let watchdogTimer = null;
 let watchdogFailures = 0;
@@ -146,9 +150,10 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+    const win = getMainWindow();
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
     }
   });
 }
@@ -396,8 +401,9 @@ function startWatchdog() {
         await waitForServer();
         console.log("[BatchSentry] Watchdog: backend restarted successfully");
         watchdogFailures = 0;
-        if (mainWindow) {
-          mainWindow.webContents.reload();
+        const win = getMainWindow();
+        if (win) {
+          win.webContents.reload();
         }
       } catch (err) {
         // 端口仍被占/重启失败 — 停止看门狗，让用户通过窗口错误提示得知
@@ -453,230 +459,6 @@ function findPortPid(port) {
     } catch {
       resolve(null);
     }
-  });
-}
-
-/**
- * Create the splash window shown while the Python server boots.
- *
- * Uses a data: URL so it works in both dev and packaged mode without
- * needing a separate splash.html file. Minimal HTML, no external deps.
- * Phase 8: progress callback updates the status text in real time.
- */
-function createSplashWindow() {
-  splashWindow = new BrowserWindow({
-    width: 480,
-    height: 320,
-    frame: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    center: true,
-    show: true,
-    backgroundColor: "#ffffff",
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      // R78 第十八批：Electron 官方安全清单第 4 项「Enable process sandboxing」。
-      // Electron ≥20 默认即 true —— 这里**显式**写出，使"沙箱开着"成为
-      // 机检锁定的不变式，防未来改动静默关掉（`nodeIntegration: true` 会
-      // 连带关闭沙箱，而 `sandbox: false` 是静默的）。渲染层是纯网页、
-      // 不使用任何 Electron API（无 preload / contextBridge），故零行为变更。
-      sandbox: true,
-    },
-  });
-
-  // Inline splash HTML — minimalist BatchSentry branding + spinner + status
-  splashWindow.loadURL(
-    "data:text/html;charset=utf-8," +
-      encodeURIComponent(`<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
-      "Microsoft YaHei", "微软雅黑", system-ui, sans-serif;
-    background: #ffffff;
-    color: #0a0a0a;
-    height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 24px;
-    user-select: none;
-    -webkit-app-region: no-drag;
-  }
-  h1 {
-    font-size: 22px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
-  .spinner {
-    /* 2026-08/2026-08-20: 旋转 spinner 在软件渲染（无 GPU 的 VM/远程桌
-       面，帧率 16-40fps）下，无论 steps(8) 离散步进还是线性旋转，都会
-       出现明显的"顿挫/跳帧"观感（每帧跳过 >1 步）。改为无位移的呼吸
-       光点：仅有 opacity 变化，低帧下视觉连续，不再有位置跳变。 */
-    display: flex;
-    gap: 6px;
-    align-items: center;
-  }
-  .spinner i {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #0a0a0a;
-    opacity: 0.25;
-    animation: breath 1.0s ease-in-out infinite;
-  }
-  .spinner i:nth-child(2) { animation-delay: 0.2s; }
-  .spinner i:nth-child(3) { animation-delay: 0.4s; }
-  @keyframes breath {
-    0%, 100% { opacity: 0.25; transform: scale(1); }
-    50% { opacity: 1; transform: scale(1.25); }
-  }
-  #status {
-    font-size: 13px;
-    color: #71717a;
-    font-weight: 400;
-    text-align: center;
-    min-height: 18px;
-  }
-</style>
-</head>
-<body>
-  <h1 id="brand"></h1>
-  <div class="spinner"><i></i><i></i><i></i></div>
-  <p id="status"></p>
-  <script>
-    // 对抗审查（分发实证 #1）：首帧曾直接渲染中文文本，软件渲染环境下
-    // DirectWrite 的 CJK 回退字体（雅黑）尚未就绪 → 先画出方框（tofu），
-    // 数秒后字体可用才恢复正常 —— 观感即"先方框、后动画/文字"。
-    // 修复：spinner 圆点是纯形状不依赖字形，立即呈现；文本等 fonts.ready
-    // （300ms 兜底）再填充，首帧永远是干净的 白底+呼吸点。
-    (function () {
-      var fill = function () {
-        document.getElementById("brand").textContent = "BatchSentry";
-        document.getElementById("status").textContent = "正在初始化…";
-      };
-      if (document.fonts && document.fonts.ready) {
-        var done = false;
-        var go = function () { if (!done) { done = true; fill(); } };
-        document.fonts.ready.then(go);
-        setTimeout(go, 300);
-      } else {
-        fill();
-      }
-    })();
-  </script>
-</body>
-</html>`),
-  );
-
-  splashWindow.on("closed", () => {
-    splashWindow = null;
-  });
-}
-
-/**
- * Update splash status text (Phase 8).
- * Safe to call before splashWindow exists or after it's destroyed.
- */
-function setSplashStatus(text) {
-  if (!splashWindow || splashWindow.isDestroyed()) return;
-  try {
-    splashWindow.webContents.executeJavaScript(
-      `document.getElementById('status').textContent = ${JSON.stringify(text)};`,
-      true,
-    );
-  } catch {
-    // splash may be mid-load; ignore
-  }
-}
-
-/**
- * Create the main application window.
- */
-function createWindow() {
-  // Icon path — only set if file exists (avoid crash when icon.ico missing)
-  const iconPath = path.join(__dirname, "icon.ico");
-  const windowOptions = {
-    width: 1440,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 700,
-    backgroundColor: "#ffffff",
-    title: "BatchSentry — GMP 批生产记录合规检查",
-    show: false, // 隐藏直到内容加载完成，避免白屏
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      // R78 第十八批：Electron 官方安全清单第 4 项「Enable process sandboxing」。
-      // Electron ≥20 默认即 true —— 这里**显式**写出，使"沙箱开着"成为
-      // 机检锁定的不变式，防未来改动静默关掉（`nodeIntegration: true` 会
-      // 连带关闭沙箱，而 `sandbox: false` 是静默的）。渲染层是纯网页、
-      // 不使用任何 Electron API（无 preload / contextBridge），故零行为变更。
-      sandbox: true,
-    },
-  };
-  try {
-    const fs = require("fs");
-    if (fs.existsSync(iconPath)) {
-      windowOptions.icon = iconPath;
-    }
-  } catch {
-    // ignore — electron-builder will use default icon in packaged mode
-  }
-
-  mainWindow = new BrowserWindow(windowOptions);
-
-  // Load the app
-  mainWindow.loadURL(`http://${SERVER_HOST}:${SERVER_PORT}/`);
-
-  // 内容加载完成后才显示主窗口 + 销毁 splash
-  mainWindow.webContents.once("did-finish-load", () => {
-    if (splashWindow && !splashWindow.isDestroyed()) {
-      splashWindow.close();
-      splashWindow = null;
-    }
-    mainWindow.show();
-  });
-
-  // Open external links (PDFs, links with target=_blank) in the default browser.
-  // 对抗审查 P2-N：原实现对非 http(s) 协议一律 allow —— 页面里任何
-  // window.open("file:///...") / target=_blank 会开新 BrowserWindow 加载
-  // 本地文件（file:// 窗口可读任意本地路径）。收紧：仅 http(s) 交给系统
-  // 浏览器，其余（file:/javascript:/data: 等）一律 deny。
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http://") || url.startsWith("https://")) {
-      shell.openExternal(url);
-    }
-    return { action: "deny" };
-  });
-
-  // Block same-window navigation away from the local server. setWindowOpenHandler
-  // only covers window.open — without this guard, window.location = "https://..."
-  // (or any injected <a> click) would navigate the trusted app window to an
-  // attacker-controlled page (credential phishing against GMP users).
-  mainWindow.webContents.on("will-navigate", (event, url) => {
-    const allowedPrefixes = [
-      `http://${SERVER_HOST}:${SERVER_PORT}/`,
-      `http://localhost:${SERVER_PORT}/`,
-    ];
-    if (!allowedPrefixes.some((prefix) => url.startsWith(prefix))) {
-      event.preventDefault();
-    }
-  });
-
-  // DevTools in dev mode only
-  if (!app.isPackaged) {
-    mainWindow.webContents.openDevTools({ mode: "detach" });
-  }
-
-  mainWindow.on("closed", () => {
-    mainWindow = null;
   });
 }
 
@@ -737,7 +519,7 @@ app.whenReady().then(async () => {
     await waitForServer();
     setSplashStatus("正在打开主窗口…");
     // 3. 创建主窗口（splash 会在主窗口加载完成后销毁）
-    createWindow();
+    createWindow({ host: SERVER_HOST, port: SERVER_PORT });
     // robustness-G1: 主窗口就绪后启动后端看门狗
     startWatchdog();
   } catch (err) {
@@ -759,7 +541,7 @@ app.on("window-all-closed", () => {
 
 app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
+    createWindow({ host: SERVER_HOST, port: SERVER_PORT });
   }
 });
 

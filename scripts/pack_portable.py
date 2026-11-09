@@ -7,7 +7,7 @@
     win-unpacked/            ← 解压后双击 BatchSentry.exe 即用
     PORTABLE_README.txt      ← 用户解压后第一份会读的文档
 
-⚠️ README **不在** Electron 包内（``build.files`` 只打包 ``electron/main.js``）
+⚠️ README **不在** Electron 包内（``build.files`` 只打包 ``electron/*.js``）
 ⇒ 必须由本脚本附带。手敲 ``Compress-Archive`` 极易漏掉它，而漏掉是**静默**的
 （用户解压后没有第一份文档，交付者不会收到任何报错）。
 
