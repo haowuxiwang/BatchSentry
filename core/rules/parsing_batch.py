@@ -30,9 +30,14 @@ _BATCH_SEP_RE = re.compile(r"[\s\u3000·°.,;]+")
 _BATCH_SYMBOL_RE = re.compile(r"[^0-9A-Za-z\-]+")
 
 
-def _normalize_batch_no(raw: str) -> str:
+def _normalize_batch_no(raw: str | None) -> str:
     """Normalize a batch number string: strip separators, map full-width
-    glyphs and OCR digit confusions, uppercase. Returns "" when empty."""
+    glyphs and OCR digit confusions, uppercase. Returns "" when empty.
+
+    形参允许 ``None``：调用方普遍写 ``(page_info or {}).get("batch_no")``，
+    缺字段时就是 ``None``。实现一直用 ``str(raw or "")`` 兼容它 —— 标注同步，
+    否则 mypy 会把这条**安全的**调用判成 ``arg-type`` 错误（type check 入闸后
+    首个必须清掉的债）。"""
     s = html.unescape(str(raw or "")).strip()
     if not s:
         return ""

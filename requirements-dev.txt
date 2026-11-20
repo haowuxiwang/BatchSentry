@@ -10,6 +10,9 @@ coverage==7.13.3
 # scripts/release_gate.py 的 lint_clean 检查调用 `python -m ruff`：缺它时门禁
 # 恒定 FAIL（本地常已装 ruff 掩盖问题，CI 只装本清单 ⇒ 必红）。
 ruff==0.16.8
+# scripts/release_gate.py 的 types_clean 检查调用 `python -m mypy`（配置在
+# pyproject.toml [tool.mypy]）：缺它时门禁恒定 FAIL，理由同 ruff。
+mypy==1.19.1
 
 # scripts/ 工具链的测试依赖：`tests/unit/test_anchor_orientation_tool.py` 用
 # `pytest.importorskip("numpy")` 测 `scripts/verify_anchor_orientation.py`。

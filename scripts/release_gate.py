@@ -1217,6 +1217,56 @@ def check_lint_clean(python: str | None = None) -> CheckResult:
     )
 
 
+def check_types_clean(python: str | None = None) -> CheckResult:
+    """类型检查零错误（mypy，配置在 `pyproject.toml [tool.mypy]`）。
+
+    ## 为什么需要进门禁（2026-11-20）
+
+    与 `lint_clean` 同一个病、晚了一轮：`pyproject.toml` 里 `[tool.mypy]` 写得很
+    认真（覆盖 `api/core/llm/db` + 入口，还逐条记录了 `no_implicit_optional` 与
+    `api.jobs` 的豁免理由），但**没有任何强制点** —— 于是没人跑，也就没人知道
+    它已经红了。本轮实测：96 个源文件里积了 **1 个 `arg-type`**
+    （`llm_guard_checks.py` 把可空的 `batch_no` 传给 `_normalize_batch_no`）。
+    运行期因为实现里 `str(raw or "")` 兜住了，但它把"这里可能没有批号"的事实
+    从类型层面抹掉了，而下一次改动若删掉那层兜底就是真崩。
+
+    ## 判据
+
+    - `rc == 0` ⇒ PASS（detail 带检查文件数）；
+    - 有错误 ⇒ FAIL，带**条数 + 首条**（与 lint 同口径，不糊屏）；
+    - **mypy 不可用 ⇒ FAIL**（"没装工具"≠"检查通过"）。
+
+    ## 代价
+
+    本机实测约 40s（96 文件），属"秒级结构检查"上限可接受范围；它排在
+    `tests_coverage` 之前，因此 `--skip-tests` 的提交前快检也覆盖类型。
+    """
+    t0 = _ms()
+    exe = python or sys.executable
+    rc, out = run_cmd([exe, "-m", "mypy"])
+    if "No module named mypy" in out or "No module named 'mypy'" in out:
+        return CheckResult(
+            "types_clean", FAIL,
+            "未安装 mypy（requirements-dev.txt 已声明）⇒ 无法验证，按失败处理",
+            _ms() - t0,
+        )
+    # 成功行是 "Success: no issues found in 96 source files"，失败行是
+    # "Found 1 error in 1 file (checked 96 source files)" —— 两种都要能抓到。
+    checked = re.search(r"(\d+) source files?", out)
+    scope = f"{checked.group(1)} 文件" if checked else "范围见 pyproject"
+    if rc == 0:
+        return CheckResult(
+            "types_clean", PASS, f"mypy 零错误（{scope}）", _ms() - t0,
+        )
+    hits = [ln.strip() for ln in out.splitlines() if ": error:" in ln]
+    first = hits[0][:140] if hits else (out.strip().splitlines() or ["?"])[-1][:140]
+    return CheckResult(
+        "types_clean", FAIL,
+        f"{len(hits) or '若干'} 条类型错误（首条：{first}）",
+        _ms() - t0,
+    )
+
+
 def check_tests_and_coverage(fail_under: int = 97, python: str | None = None,
                              timeout: int = 1800) -> CheckResult:
     """单测通过 + 覆盖率达标（走 coverage run，规避沙箱 cov.combine 删除）。
@@ -1357,6 +1407,9 @@ def run_all(*, skip_tests: bool = False, fail_under: int = 97,
         check_no_pii_in_tracked_files(python),
         # B7-2：静态检查必须有强制点。放在结构检查里（秒级），不占测试预算。
         check_lint_clean(python),
+        # 2026-11-20：类型检查同理 —— mypy 配置齐全却无人跑，积了 1 个 arg-type。
+        # 与 lint_clean 并列，同属"静态契约"，同样在 --skip-tests 快检里覆盖。
+        check_types_clean(python),
         check_dist_variants(),
         check_artifact_freshness(),
         check_packaging_files(),

@@ -130,10 +130,11 @@ CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=100000 \
 
 # Release gate (packaging signal) — offline; THE authoritative check
 # structure checks + tests + coverage; writes devlogs/gate_report_<ts>.json
-# 13 items = 12 structural + tests_coverage, listed in `run_all()` order:
+# 14 items = 13 structural + tests_coverage, listed in `run_all()` order:
 #   worktree_clean / no_build_outputs / no_pii_in_tracked_files / lint_clean /
-#   dist_variants / artifact_freshness / packaging_files / rules_wired /
-#   kb_corpus / kb_packaging / dependency_vulns / runtime_eol / tests_coverage
+#   types_clean / dist_variants / artifact_freshness / packaging_files /
+#   rules_wired / kb_corpus / kb_packaging / dependency_vulns / runtime_eol /
+#   tests_coverage
 # ⚠️ 本清单必须与 `scripts/release_gate.py::run_all()` 逐项一致 —— 机检见
 #    `tests/unit/test_gate_inventory_doc.py`。此前这里写成 "9 items"，把
 #    `dependency_vulns` 与 `runtime_eol`（B11-2 加的供应链/运行时检查）漏了，

@@ -259,6 +259,46 @@ class TestLintCleanCheck:
         assert r.status == rg.FAIL
 
 
+class TestTypesCleanCheck:
+    """2026-11-20：`check_types_clean` 的四条分支都要有判别力。
+
+    与 `TestLintCleanCheck` 同构 —— 门禁项的"接线"由 `TestOrchestration` 的
+    名字清单断言兜底，这里只钉行为：通过 / 有错 / 工具缺失 / 解析不出。
+    """
+
+    def test_clean_mypy_passes_with_scope(self, monkeypatch):
+        out = "Success: no issues found in 96 source files\n"
+        monkeypatch.setattr(rg, "run_cmd", lambda *a, **k: (0, out))
+        r = rg.check_types_clean()
+        assert r.name == "types_clean"
+        assert r.status == rg.PASS
+        assert "96" in r.detail, "detail 应带检查范围，否则看不出覆盖了多少代码"
+
+    def test_errors_fail_and_name_the_first_hit(self, monkeypatch):
+        out = (
+            "core/rules/llm_guard_checks.py:494: error: Argument 1 to "
+            '"_normalize_batch_no" has incompatible type "Any | None"; '
+            'expected "str"  [arg-type]\n'
+            "Found 1 error in 1 file (checked 96 source files)\n"
+        )
+        monkeypatch.setattr(rg, "run_cmd", lambda *a, **k: (1, out))
+        r = rg.check_types_clean()
+        assert r.status == rg.FAIL
+        assert "1" in r.detail
+        assert "llm_guard_checks.py" in r.detail and "arg-type" in r.detail
+
+    def test_missing_mypy_is_fail_not_skip(self, monkeypatch):
+        monkeypatch.setattr(rg, "run_cmd", lambda *a, **k: (1, "No module named mypy"))
+        r = rg.check_types_clean()
+        assert r.status == rg.FAIL
+        assert "mypy" in r.detail
+
+    def test_unparsable_failure_output_does_not_pass(self, monkeypatch):
+        monkeypatch.setattr(rg, "run_cmd", lambda *a, **k: (1, "boom"))
+        r = rg.check_types_clean()
+        assert r.status == rg.FAIL
+
+
 class TestNoPiiInTrackedFiles:
     """0-68：真实数据泄漏的结构判据（`.gitignore` 里的具体文件名）。
 
@@ -397,8 +437,10 @@ class TestOrchestration:
         # 契约变更（2026-10-28，0-68）：新增 no_pii_in_tracked_files（真实数据泄漏）。
         # 它必须紧挨 no_build_outputs —— 两者是"仓库卫生"的两半，且这条正好覆盖
         # 那条检查覆盖不到的事：PDF 从未入库，而真实文件名曾写在 .gitignore 里。
+        # 契约变更（2026-11-20）：新增 types_clean（mypy）。与 lint_clean 同属
+        # "静态契约"：配置齐全却无人跑，积了 1 个 arg-type；紧挨 lint 便于一眼看全。
         assert names == ["worktree_clean", "no_build_outputs", "no_pii_in_tracked_files",
-                         "lint_clean", "dist_variants",
+                         "lint_clean", "types_clean", "dist_variants",
                          "artifact_freshness", "packaging_files", "rules_wired",
                          "kb_corpus", "kb_packaging", "dependency_vulns",
                          "runtime_eol", "tests_coverage"]
