@@ -125,6 +125,17 @@ async def _generate_report_md_cached(job_id: str) -> str:
     # 缓存 key 的 status_hash 已含 (id,status) 对，裁决变化自动失效）
     from api.review import _review_stats_from_rows
     review_stats = _review_stats_from_rows(findings)
+    # p19 配套：复核耗时（审计时间戳聚合，纯函数 core.review_timing）
+    from core.review_timing import summarize_review_timing
+    cursor = await db.execute(
+        "SELECT created_at FROM audit_log WHERE job_id = ? "
+        "AND action = 'finding_update' ORDER BY created_at",
+        (job_id,),
+    )
+    review_timing = summarize_review_timing(
+        [r["created_at"] for r in await cursor.fetchall()],
+        uploaded_at=job["created_at"],
+    )
     # 对抗审查 P1：零 findings ≠ 全部合规。OCR 全空页/分析缺失时 job 照样
     # 终态 review，旧报告输出"✅ 无需人工复核"= 静默合规通过假象。
     # 报告头部与汇总必须声明 OCR 覆盖情况，供复核者判定可信度。
@@ -187,6 +198,7 @@ async def _generate_report_md_cached(job_id: str) -> str:
             unanalyzed_pages,
             failed_pages,
             review_stats,
+            review_timing,
         ):
             h.update(repr(part).encode("utf-8", "replace"))
             h.update(b"\x1f")
@@ -205,6 +217,7 @@ async def _generate_report_md_cached(job_id: str) -> str:
                             empty_pages=empty_pages,
                             unanalyzed_pages=unanalyzed_pages,
                             review_stats=review_stats,
+                            review_timing=review_timing,
                             failed_pages=failed_pages)
 
     # 写入缓存，清理超出的项
@@ -265,6 +278,17 @@ async def download_report_json(job_id: str, request: Request = None):
     # round-23 C：复核反馈统计随 JSON 报告导出（下游做规则阈值调优分析）
     from api.review import _review_stats_from_rows
     review_stats = _review_stats_from_rows(findings)
+    # 复核耗时：与 Markdown 报告同一口径（audit_log 时间戳 + 上传时刻）
+    from core.review_timing import summarize_review_timing
+    cursor = await db.execute(
+        "SELECT created_at FROM audit_log WHERE job_id = ? "
+        "AND action = 'finding_update' ORDER BY created_at",
+        (job_id,),
+    )
+    review_timing = summarize_review_timing(
+        [r["created_at"] for r in await cursor.fetchall()],
+        uploaded_at=job["created_at"],
+    )
     logger.info(f"[{job_id}] Report.json generated: {len(findings)} findings, {len(exemptions)} exemptions")
     # #148：GMP 导出件必须自带"这份报告覆盖了什么、缺了什么"。原先 job 块只有
     # status/页数/耗时 ⇒ 下游拿到一份 status=partial_review 的报告，无从知道
@@ -308,6 +332,7 @@ async def download_report_json(job_id: str, request: Request = None):
         "manual_check_count": manual_check_count,
         "ocr_exemptions": exemptions,
         "review_stats": review_stats,
+        "review_timing": review_timing,
     }
 
 
@@ -402,6 +427,47 @@ def _append_review_stats_section(lines: list[str], stats: dict, esc) -> None:
     lines.append("")
 
 
+def _append_review_timing_section(
+    lines: list[str], timing: dict | None, stats: dict, esc,
+) -> None:
+    """复核耗时（p19 配套）：用审计时间戳量化"人工复核到底花了多久"。
+
+    只展示**可核对**的数字（事件来自 `audit_log`，时间戳不可由前端伪造）；
+    没有决策事件时整节省略 —— 不输出"0 分钟"这种会被误读成"已复核"的字。
+    """
+    if not timing or not timing.get("batches"):
+        return
+    from core.review_timing import format_duration
+
+    lines.append("")
+    lines.append("### 复核耗时（由审计时间戳聚合）")
+    lines.append("")
+    if timing.get("first_decision_lag_s") is not None:
+        lines.append(
+            f"- **首条决策距上传**: {format_duration(timing['first_decision_lag_s'])}"
+            "（含 OCR/分析等待，属端到端可见性）"
+        )
+    lines.append(
+        f"- **决策事件**: {timing['decisions']} 次，"
+        f"分 {timing['batches']} 批（同一秒的批量裁决计 1 批；"
+        f"已裁决 {stats.get('adjudicated', 0)} 条）"
+    )
+    if timing.get("review_span_s") is not None:
+        lines.append(
+            f"- **复核有效时长**: {format_duration(timing['review_span_s'])}"
+            "（首批决策 → 末批决策）"
+        )
+    if timing.get("median_batch_gap_s") is not None:
+        lines.append(
+            f"- **批间中位间隔**: {format_duration(timing['median_batch_gap_s'])}"
+        )
+    if timing.get("per_decision_s") is not None:
+        lines.append(
+            f"- **平均每条决策**: {format_duration(timing['per_decision_s'])}"
+            "（含组级批量裁决；用于对比人工逐条翻页核对）"
+        )
+
+
 def _job_field(job, key):
     """从 job 行取字段，缺失时返回 None。
 
@@ -432,6 +498,7 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
                        empty_pages: int = 0,
                        unanalyzed_pages: int = 0,
                        review_stats: dict | None = None,
+                       review_timing: dict | None = None,
                        failed_pages: list[int] | None = None) -> str:
     """Build Markdown report from findings.
 
@@ -625,6 +692,7 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
     # 无反馈数据，不输出空节）
     if review_stats and review_stats.get("total"):
         _append_review_stats_section(lines, review_stats, esc)
+        _append_review_timing_section(lines, review_timing, review_stats, esc)
 
     # Summary
     pending = len([f for f in findings if f["status"] == "pending"])
