@@ -374,10 +374,11 @@ def _apply_corroboration(findings: list[dict], readings: list[SpecReading]) -> N
             extra=item.detail, where=parts.get("where") or "",
         )
         new["evidence_strength"] = "unreadable"
-        try:
-            findings[findings.index(old)] = new
-        except ValueError:
-            continue
+        # 按**对象身份**替换：同页可能有两行内容完全相同的越界（dict 相等），
+        # 用 list.index 会改错对象、把另一条等价结论留在主清单。
+        idx = next((i for i, x in enumerate(findings) if x is old), None)
+        if idx is not None:
+            findings[idx] = new
 
 
 # Edge margin for out-of-spec softening: when the measured value deviates from
