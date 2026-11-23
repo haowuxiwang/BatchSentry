@@ -953,6 +953,60 @@ def tier_counts(findings: list[dict]) -> dict[str, int]:
     return counts
 
 
+# ── P0-2 同页同类型聚合（呈现层降噪）────────────────────────────────────────
+#: 严重度排序（数值小 = 更严）。未知值按 `info` 处理 —— 与前端
+#: `severityZh.get(x, x)` 的"未知不升级"口径一致。
+_SEVERITY_RANK: dict[str, int] = {"critical": 0, "warning": 1, "info": 2}
+_SEVERITY_NAME: tuple[str, ...] = ("critical", "warning", "info")
+
+
+def _severity_rank(sev: object) -> int:
+    return _SEVERITY_RANK.get(str(sev or "").strip().lower(), 2)
+
+
+def group_findings(items: list[dict]) -> list[dict]:
+    """把「同一页 + 同一 type」的 findings 聚合为组，顺序稳定。
+
+    返回 `[{"page", "type", "severity", "items"}]`：
+
+    - 组按**首次出现**排序，组内保持输入顺序；
+    - `severity` 取组内**最高**（critical > warning > info，未知按 info）。
+      不能取组首条：`order=confidence` 分支的输入按置信度排序而非严重度，
+      取首条会把 critical 藏进 info 组（GMP 假阴性）；
+    - 单条条目单独成组 —— 呈现层据此退回普通卡片（不改变任何卡片的语义）。
+
+    这是**呈现层聚合**：不合并、不删除、不改写任何 finding 的字段与状态；
+    组级批量裁决仍逐条落库（每条各有自己的审计记录）。
+
+    缺 `page` 或 `type` 的条目**各自成组**（不与其他缺键条目合并）：
+    缺键合并会把无关条目并进同组，组级批量裁决会误伤。
+    非 dict 条目被跳过（与 `tier_counts` 的容错口径一致；上游只喂 dict）。
+    """
+    groups: dict[tuple[object, object], dict] = {}
+    for idx, f in enumerate(items):
+        if not isinstance(f, dict):
+            continue
+        page, ftype = f.get("page"), f.get("type")
+        key: tuple[object, object] = (
+            (page, ftype) if page is not None and ftype else ("__singleton__", idx)
+        )
+        group = groups.get(key)
+        if group is None:
+            groups[key] = {
+                "page": page,
+                "type": ftype,
+                # 归一成已知枚举：未知值在 summary 上会原样显示英文
+                #（前端映射取不到就回落原文），归一为 info 才是"不升级"。
+                "severity": _SEVERITY_NAME[_severity_rank(f.get("severity"))],
+                "items": [f],
+            }
+            continue
+        group["items"].append(f)
+        if _severity_rank(f.get("severity")) < _severity_rank(group["severity"]):
+            group["severity"] = _SEVERITY_NAME[_severity_rank(f.get("severity"))]
+    return list(groups.values())
+
+
 # ── 置信度评分（T2.4 迁出 api/review.py）─────────────────────────────────────
 _CONF_BASE = 0.85
 _CONF_LLM_GEN_PENALTY = 0.15   # llm_cross/llm_fallback/user_rule（自然语言生成）

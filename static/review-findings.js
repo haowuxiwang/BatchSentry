@@ -100,14 +100,39 @@
     // 默认收起，键盘选中到里面的卡片时用户看不到 —— 标注模式下一律展开。
     const manual = document.getElementById("manual-check-list");
     if (manual && annotationMode) manual.open = true;
+    // P0-2：同页同类型聚合组同理 —— 键盘选中项若在收起的 <details> 里，
+    // 复核员看不到自己正在裁决哪一条。标注模式一律展开；退出标注不强制收起
+    //（用户手动展开的状态要保留）。
+    if (annotationMode) {
+      list.querySelectorAll("details.finding-group").forEach((d) => {
+        d.open = true;
+      });
+    }
     list.querySelectorAll(".finding-card").forEach((card) => {
       card.classList.toggle(
         "hidden",
         annotationMode && cardStatus(card) !== "pending",
       );
     });
+    syncGroupSummaries();
     applyAnnotationSelection();
     syncAnnotationStatus();
+  }
+
+  /** 组 summary 的待办数随裁决就地更新（不刷新页面，不重排列表）。 */
+  function syncGroupSummaries() {
+    const list = findingsListEl();
+    if (!list) return;
+    list.querySelectorAll("details.finding-group").forEach((group) => {
+      const pending = group.querySelectorAll(
+        '.finding-card[data-status="pending"]',
+      ).length;
+      const el = group.querySelector(".finding-group-pending");
+      if (el) el.textContent = pending ? `· ${pending} 条待复核` : "· 已全部处理";
+      // 已无待办时收起批量按钮（留着也能点，但点了只会得到"没有待复核条目"）
+      const actions = group.querySelector(".finding-group-actions");
+      if (actions) actions.style.display = pending ? "" : "none";
+    });
   }
 
   // 头部计数与提示状态。计数**只报本页已渲染的卡片**（与清单同一口径，
@@ -328,12 +353,18 @@
     );
   }
 
-  // 渲染 findings 列表
-  // total：后端返回的**当前过滤集**总数（本页问题总数）。截断提示要报真实
-  // 缺口就离不开它，故为可选第三参（旧调用点缺省时降级为不报数字）。
-  function renderFindings(findings, hasMore, total) {
-    const list = document.getElementById("findings-list");
-    if (!list) return;
+  // ── P0-2 同页同类型聚合（呈现层降噪）────────────────────────────────────
+  //
+  // 复核页的主要噪声不是"误报多"，而是**粒度碎 + 同页重复**：同一页的
+  // completeness / param_out_of_spec 各报七八条，逐条肉眼扫视的边际信息趋近于零。
+  // 聚合只改**呈现**：组内的 finding 一条不少（各自的 id / data-status / 审计
+  // 记录都保留），summary 上给组级批量裁决 —— 节省的是"重复点击与重复阅读"，
+  // 不是"把条目藏起来"。分组规则由后端 `core.finding_quality.group_findings`
+  // 单一实现，AJAX 响应只回传骨架（page/type/severity/finding_ids），前端不
+  // 另写一套分组键 —— 双端分组口径漂移会让 SSR 首屏与翻页后的清单结构不同。
+
+  /** 单张主清单卡片（SSR `finding_card` 宏的 JS 同源实现）。 */
+  function mainCardHtml(f, i) {
     // 映射走共享件（R63 P2）：severity/source/type/status 的中文与
     // SSR 模板由机检锁定逐值一致（tests/unit/test_findings_map_js.py）。
     const severityZh = FM.SEVERITY_ZH;
@@ -342,25 +373,6 @@
     const statusZh = FM.FINDING_STATUS_ZH;
     const zhOrUnknown = FM.zhOrUnknown;
     const esc = FM.esc;
-    // B12-2：主清单 / 需人工核对 两路（后端已打 needs_manual_check）
-    const manual = findings.filter((f) => f && f.needs_manual_check);
-    const main = findings.filter((f) => !(f && f.needs_manual_check));
-
-    if (main.length === 0 && manual.length === 0) {
-      // #136：空 findings 的**原因**必须区分，三种情况视觉上不能相同：
-      //   - 分析失败（_parse_error）→ "未能分析，清单为空不代表无问题"
-      //   - 空页（_ocr_empty）      → "无 OCR 内容，未执行分析"
-      //   - 其余                     → "本页无问题"（确实检查过）
-      // 只按 `findings.length === 0` 判断会把失败页伪装成合规页（GMP 假阴性）。
-      list.innerHTML = emptyFindingsNote();
-      updateTierCounts(findings);
-      // 新页/空页也要把标注模式的计数与选中位收敛到当前 DOM
-      applyAnnotationFilter();
-      return;
-    }
-
-    list.innerHTML = main
-      .map((f, i) => {
         const sevDot =
           f.severity === "critical"
             ? "bg-destructive"
@@ -500,8 +512,116 @@
                         </div>
                     </div>
                 </div>`;
-      })
-      .join("")
+  }
+
+  /** 把后端分组骨架还原成组（骨架只带 finding_ids，避免载荷翻倍）。
+   *
+   * **绝不丢条目**：骨架未覆盖的条目各自成组 —— 正常情况必然全覆盖（骨架按
+   * 后端返回的**最终切片**计算），这里是防御式兜底：一旦分页/排序口径变化，
+   * 少渲染一张卡就是 GMP 漏检。
+   */
+  function groupMainCards(main, meta) {
+    if (!Array.isArray(meta) || !meta.length) {
+      return main.map((f) => ({ type: f && f.type, severity: f && f.severity, items: [f] }));
+    }
+    const byId = new Map();
+    for (const f of main) {
+      if (f && f.id !== undefined && f.id !== null) byId.set(Number(f.id), f);
+    }
+    const used = new Set();
+    const out = [];
+    for (const g of meta) {
+      const ids = g && Array.isArray(g.finding_ids) ? g.finding_ids : [];
+      const items = ids.map((id) => byId.get(Number(id))).filter(Boolean);
+      if (!items.length) continue;
+      items.forEach((f) => used.add(Number(f.id)));
+      out.push({ type: g.type, severity: g.severity, items });
+    }
+    for (const f of main) {
+      if (!f) continue;
+      if (f.id !== undefined && used.has(Number(f.id))) continue;
+      out.push({ type: f.type, severity: f.severity, items: [f] });
+    }
+    return out;
+  }
+
+  /** 聚合组标记：summary 报「类型 / 条数 / 严重度 / 待办数」+ 组级批量裁决。
+   *
+   * 严重度取后端给的组级最高值（critical 不会藏在 info 组的折叠区里）；
+   * 批量按钮只在还有待复核条目时出现，且只响应点击（不绑快捷键，防误触）。
+   */
+  function groupHtml(g, startIndex, cardHtml) {
+    const severityZh = FM.SEVERITY_ZH;
+    const typeZh = FM.TYPE_ZH;
+    const esc = FM.esc;
+    const zhOrUnknown = FM.zhOrUnknown;
+    const sev = g.severity || (g.items[0] && g.items[0].severity) || "info";
+    const dot =
+      sev === "critical" ? "bg-destructive" : sev === "warning" ? "bg-warning" : "bg-info";
+    const pending = g.items.filter(
+      (f) => ((f && f.status) || "pending") === "pending",
+    ).length;
+    const actions = pending
+      ? `<span class="finding-group-actions ml-auto flex items-center gap-2" onclick="event.preventDefault(); event.stopPropagation()">` +
+        `<button type="button" onclick="decideGroup(event, this, 'confirmed')" class="btn-press focus-ring text-meta font-medium text-foreground hover:text-muted-foreground">全部确认</button>` +
+        `<span class="text-muted-foreground/30">·</span>` +
+        `<button type="button" onclick="decideGroup(event, this, 'rejected')" class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground">全部驳回</button>` +
+        `</span>`
+      : "";
+    return (
+      `<details class="finding-group border-b border-border">` +
+      `<summary class="flex items-center gap-2 py-2.5 px-1 cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">` +
+      `<span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>` +
+      `<span class="text-foreground">${esc(zhOrUnknown(typeZh, g.type))}</span>` +
+      `<span class="tabular-nums">· ${g.items.length} 条</span>` +
+      `<span class="text-meta uppercase tracking-wider">${esc(zhOrUnknown(severityZh, sev))}</span>` +
+      `<span class="text-meta finding-group-pending tabular-nums">` +
+      (pending ? `· ${pending} 条待复核` : `· 已全部处理`) +
+      `</span>` +
+      actions +
+      `</summary>` +
+      `<div class="pl-2">` +
+      g.items.map((f, i) => cardHtml(f, startIndex + i)).join("") +
+      `</div></details>`
+    );
+  }
+
+  // 渲染 findings 列表
+  // total：后端返回的**当前过滤集**总数（本页问题总数）。截断提示要报真实
+  // 缺口就离不开它，故为可选第三参（旧调用点缺省时降级为不报数字）。
+  // groups：后端同页同类型聚合骨架（P0-2）；缺省/为空时退回"一条一卡"。
+  function renderFindings(findings, hasMore, total, groups) {
+    const list = document.getElementById("findings-list");
+    if (!list) return;
+    // B12-2：主清单 / 需人工核对 两路（后端已打 needs_manual_check）
+    const manual = findings.filter((f) => f && f.needs_manual_check);
+    const main = findings.filter((f) => !(f && f.needs_manual_check));
+
+    if (main.length === 0 && manual.length === 0) {
+      // #136：空 findings 的**原因**必须区分，三种情况视觉上不能相同：
+      //   - 分析失败（_parse_error）→ "未能分析，清单为空不代表无问题"
+      //   - 空页（_ocr_empty）      → "无 OCR 内容，未执行分析"
+      //   - 其余                     → "本页无问题"（确实检查过）
+      // 只按 `findings.length === 0` 判断会把失败页伪装成合规页（GMP 假阴性）。
+      list.innerHTML = emptyFindingsNote();
+      updateTierCounts(findings);
+      // 新页/空页也要把标注模式的计数与选中位收敛到当前 DOM
+      applyAnnotationFilter();
+      return;
+    }
+
+    let html = "";
+    let cardIndex = 0;
+    for (const g of groupMainCards(main, groups)) {
+      if (g.items.length === 1) {
+        html += mainCardHtml(g.items[0], cardIndex);
+        cardIndex += 1;
+      } else {
+        html += groupHtml(g, cardIndex, mainCardHtml);
+        cardIndex += g.items.length;
+      }
+    }
+    list.innerHTML = html
       // P2-3: has_more 时追加提示 — 后端 limit（复核页现固定传 200）之外
       // 的部分被截断；静默截断会让复核者误以为本页全部问题就是这些（GMP 漏检）。
       // 对抗审查：has_more 按当前过滤集（页/状态）统计，不再被全局总数误触发。
@@ -540,7 +660,6 @@
   function updateFinding(e, findingId, status) {
     if (actionInFlight) return;
     actionInFlight = true;
-    const jobId = R.state.jobId;
     log("updateFinding() called", { findingId, status });
     const btn = e && e.currentTarget ? e.currentTarget : null;
     R.setButtonLoading(btn, true);
@@ -551,24 +670,7 @@
         .querySelectorAll(".action-btns button")
         .forEach((b) => (b.disabled = true));
     }
-    const url = "/api/jobs/" + jobId + "/findings/" + findingId;
-    const body = "status=" + status;
-    log("updateFinding — fetch", { url, method: "POST", body });
-    fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: body,
-    })
-      .then((r) => {
-        log("updateFinding — response", { status: r.status, ok: r.ok });
-        if (!r.ok) {
-          return r.text().then((txt) => {
-            log.err("updateFinding — HTTP error body", txt);
-            throw new Error("HTTP " + r.status);
-          });
-        }
-        return r.json();
-      })
+    postStatus(findingId, status)
       .then((data) => {
         log("updateFinding — success", data);
         const el = document.getElementById("finding-" + findingId);
@@ -610,6 +712,95 @@
       .finally(() => {
         actionInFlight = false;
       });
+  }
+
+  /** 提交单条裁决（唯一写入口：单条裁决与组级批量都走它）。 */
+  function postStatus(findingId, status) {
+    const url = "/api/jobs/" + R.state.jobId + "/findings/" + findingId;
+    const body = "status=" + status;
+    log("postStatus — fetch", { url, method: "POST", body });
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body,
+    }).then((r) => {
+      log("postStatus — response", { status: r.status, ok: r.ok });
+      if (!r.ok) {
+        return r.text().then((txt) => {
+          log.err("postStatus — HTTP error body", txt);
+          throw new Error("HTTP " + r.status);
+        });
+      }
+      return r.json();
+    });
+  }
+
+  /** 组级批量裁决：逐条 POST（每条各有审计记录），就地更新 DOM。
+   *
+   * 只处理 `data-status="pending"` 的卡片 —— 已裁决条目不再重复提交（否则
+   * 审计里会出现重复的 finding_update 记录）。任一请求失败即中止：**已成功的
+   * 保留、剩余不动**，并明确告知成功/剩余条数（静默"部分成功"会让复核员
+   * 以为整组已处理）。
+   */
+  async function decideGroup(e, btn, status) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (actionInFlight) return;
+    if (btn && btn.disabled) return;
+    const group = btn && btn.closest ? btn.closest("details.finding-group") : null;
+    if (!group) return;
+    const cards = Array.from(
+      group.querySelectorAll('.finding-card[data-status="pending"]'),
+    );
+    if (!cards.length) {
+      window.PBC.showToast("本组已无待复核条目", "info");
+      return;
+    }
+    actionInFlight = true;
+    const buttons = Array.from(
+      group.querySelectorAll(".finding-group-actions button"),
+    );
+    buttons.forEach((b) => (b.disabled = true));
+    let ok = 0;
+    let failed = false;
+    for (const card of cards) {
+      const m = String(card.id || "").match(/^finding-(\d+)$/);
+      if (!m) continue;
+      try {
+        await postStatus(Number(m[1]), status);
+        card.dataset.status = status;
+        card.classList.add(status);
+        card
+          .querySelectorAll(".action-btns button")
+          .forEach((b) => (b.disabled = true));
+        ok += 1;
+      } catch (err) {
+        log.err("decideGroup — failed", err);
+        failed = true;
+        break;
+      }
+    }
+    actionInFlight = false;
+    buttons.forEach((b) => (b.disabled = false));
+    const label = status === "confirmed" ? "确认" : "驳回";
+    if (failed) {
+      window.PBC.showToast(
+        `批量${label}中断：成功 ${ok} 条，剩余条目未处理`,
+        "err",
+      );
+    } else {
+      window.PBC.showToast(`已批量${label} ${ok} 条`, "info");
+    }
+    // 标注模式：就地重过滤（不刷新，选中位与阅读位置都保留）；
+    // 普通模式：整页刷新一次取回权威计数（此前每条裁决刷新一次）。
+    if (annotationMode) {
+      applyAnnotationFilter();
+      return;
+    }
+    syncGroupSummaries();
+    if (typeof location !== "undefined" && location.reload) location.reload();
   }
 
   async function correctFinding(e, findingId) {
@@ -920,6 +1111,8 @@
     emptyFindingsNote: emptyFindingsNote,
     updateFinding: updateFinding,
     correctFinding: correctFinding,
+    // P0-2：组级批量裁决（逐条落库；单飞守卫与单条裁决共用）
+    decideGroup: decideGroup,
     // 标注模式（人工标注提效）：开关、选中位、键盘映射
     annotations: {
       init: initAnnotations,
@@ -942,4 +1135,5 @@
   // 暴露到全局（onclick 处理器需要）
   global.updateFinding = updateFinding;
   global.correctFinding = correctFinding;
+  global.decideGroup = decideGroup;
 })(typeof window !== "undefined" ? window : globalThis);

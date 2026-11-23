@@ -498,6 +498,20 @@ async def list_findings(
 
     tier_count = tier_counts(findings)
 
+    # P0-2：同页同 type 聚合骨架（与 SSR 共用 core.group_findings）。
+    # 只回传 `finding_ids` 而不是完整 items —— 同一条 finding 在响应里出现
+    # 两遍会把载荷翻倍（本页最多 200 条），而前端手里已有 findings 本体。
+    from core.finding_quality import group_findings
+    finding_groups = [
+        {
+            "page": g["page"],
+            "type": g["type"],
+            "severity": g["severity"],
+            "finding_ids": [f.get("id") for f in g["items"]],
+        }
+        for g in group_findings(findings)
+    ]
+
     return {
         "findings": findings,
         "count": len(findings),
@@ -507,6 +521,8 @@ async def list_findings(
         "offset": offset,
         "has_more": (offset + limit) < total,
         "tier_counts": tier_count,
+        # P0-2：同页同类型聚合骨架（顺序 = findings 首次出现顺序）
+        "finding_groups": finding_groups,
         # B12-2：当前过滤集内「需人工核对」的条数（与主清单独立计数）
         "manual_check_count": manual_check_count,
     }

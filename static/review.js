@@ -122,6 +122,8 @@
         findingsData.findings || [],
         findingsData.has_more,
         findingsData.total,
+        // P0-2：后端同页同类型聚合骨架（缺省时前端退回一条一卡）
+        findingsData.finding_groups,
       );
 
       // P0-2：抑制台账随页切换（与 findings 同源同页，避免"问题清单已换页、
@@ -178,7 +180,12 @@
       if (token !== state.pageLoadToken || page !== state.currentPage) return;
       R.pageinfo.updatePageLevelUI(pageData, findings, measurementsData);
       // 重新渲染 findings 列表（total 用于截断提示的真实数字）
-      R.findings.renderFindings(findings, findingsData.has_more, findingsData.total);
+      R.findings.renderFindings(
+        findings,
+        findingsData.has_more,
+        findingsData.total,
+        findingsData.finding_groups,
+      );
       log("refreshCurrentPageFindings — updated", {
         page,
         findings: findings.length,

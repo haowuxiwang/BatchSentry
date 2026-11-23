@@ -61,6 +61,9 @@ _AUDITED: tuple[tuple[str, str, str], ...] = (
     ("review-findings.js", "= html;",
      "html = rows.map(overviewRow).join(\"\")；overviewRow 对所有不可信字段 esc()，"
      "page 先 Number() 归一（属性里不放未净化值）"),
+    ("review-findings.js", "= html\n      // P2-3",
+     "主清单 html 由 mainCardHtml/groupHtml 逐字段 esc() 拼装（type 走映射后再 esc），"
+     "追加段只有字面量与数字；manualCheckHtml 同样逐字段转义"),
     ("review-findings.js", "= list.innerHTML + html;",
      "同上：增量追加同一份已转义的 html"),
     ("review-findings.js", "跨页总览加载失败（",

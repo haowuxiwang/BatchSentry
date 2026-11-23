@@ -529,15 +529,17 @@
                 </details>
                 {% endif %}
                 <div id="findings-list" class="border-t border-border{% if critical_count > 0 %} findings-list-critical{% endif %}">
-                    {% if findings %}
-                        {% for f in findings %}
+                    {# P0-2：单卡片宏。首屏主清单与「同页同类型聚合组」的组内条目
+                       共用这一份标记 —— 复制两份必然漂移（历史上 SSR/AJAX 就是这样
+                       各自长出一套文案）。`idx` 只用于 stagger-in 动画序号。 #}
+                    {% macro finding_card(f, idx) %}
                         {% set sev_dot = 'bg-destructive' if f.severity == 'critical' else ('bg-warning' if f.severity == 'warning' else 'bg-info') %}
                         <div id="finding-{{ f.id }}"
                              class="finding-card tier-{{ f.tier or 'rule' }} stagger-in hover-lift border-b border-border last:border-b-0 {% if f.status == 'confirmed' %}opacity-50{% elif f.status == 'rejected' %}opacity-40{% endif %} py-2.5 px-1"
                              data-tier="{{ f.tier or 'rule' }}"
                              data-status="{{ f.status or 'pending' }}"
                              data-ocr="{{ f.ocr_text | e }}"
-                             style="--i: {{ loop.index0 }}">
+                             style="--i: {{ idx }}">
                             <div class="flex items-start gap-2">
                                 <span class="w-1.5 h-1.5 rounded-full {{ sev_dot }} mt-[7px] shrink-0"></span>
                                 <div class="flex-1 min-w-0">
@@ -623,6 +625,39 @@
                                 </div>
                             </div>
                         </div>
+                    {% endmacro %}
+                    {% if findings %}
+                        {% for g in finding_groups %}
+                        {% if g['items'] | length > 1 %}
+                        {% set g_pending = g['items'] | selectattr('status', 'equalto', 'pending') | list | length %}
+                        {% set g_dot = 'bg-destructive' if g.severity == 'critical' else ('bg-warning' if g.severity == 'warning' else 'bg-info') %}
+                        {# P0-2 同页同类型聚合：summary 一眼可见「哪类问题 / 几条 / 几条待办」，
+                           展开后逐条呈现 —— 条目一条不少，批量裁决仍逐条落库（各有审计）。
+                           severity 取组内**最高**（后端 group_findings 保证），不会把 critical
+                           藏进 info 组的折叠区里。 #}
+                        <details class="finding-group border-b border-border">
+                            <summary class="flex items-center gap-2 py-2.5 px-1 cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">
+                                <span class="w-1.5 h-1.5 rounded-full {{ g_dot }} shrink-0"></span>
+                                <span class="text-foreground">{{ type_zh.get(g.type, g.type) }}</span>
+                                <span class="tabular-nums">· {{ g['items'] | length }} 条</span>
+                                <span class="text-meta uppercase tracking-wider">{{ severity_zh.get(g.severity, g.severity) }}</span>
+                                <span class="text-meta finding-group-pending tabular-nums">{% if g_pending %}· {{ g_pending }} 条待复核{% else %}· 已全部处理{% endif %}</span>
+                                {% if g_pending %}
+                                {# 批量裁决按钮只响应点击（不绑快捷键），且必须阻断 summary 的展开切换 #}
+                                <span class="finding-group-actions ml-auto flex items-center gap-2" onclick="event.preventDefault(); event.stopPropagation()">
+                                    <button type="button" onclick="decideGroup(event, this, 'confirmed')" class="btn-press focus-ring text-meta font-medium text-foreground hover:text-muted-foreground">全部确认</button>
+                                    <span class="text-muted-foreground/30">·</span>
+                                    <button type="button" onclick="decideGroup(event, this, 'rejected')" class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground">全部驳回</button>
+                                </span>
+                                {% endif %}
+                            </summary>
+                            <div class="pl-2">
+                                {% for f in g['items'] %}{{ finding_card(f, loop.index0) }}{% endfor %}
+                            </div>
+                        </details>
+                        {% else %}
+                        {{ finding_card(g['items'][0], loop.index0) }}
+                        {% endif %}
                         {% endfor %}
                     {% endif %}
                     {# B12-2「未识别到 ≠ 缺失」：证据不足的条目与主清单分流。

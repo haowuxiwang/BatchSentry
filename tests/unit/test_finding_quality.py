@@ -99,3 +99,86 @@ class TestCanonicalTypeZhInvariant:
     def test_zh_lookup_no_english_fallback_for_canonical(self):
         for t in fq.CANONICAL_TYPES:
             assert zh_finding_type(t) != t
+
+
+def _mk(fid: int, page: int, ftype: str, severity: str = "info") -> dict:
+    return {"id": fid, "page": page, "type": ftype, "severity": severity}
+
+
+class TestGroupFindings:
+    """P0-2 同页同类型聚合：只改呈现，不改条目集合。"""
+
+    def test_empty(self):
+        assert fq.group_findings([]) == []
+
+    def test_same_page_same_type_merges(self):
+        items = [_mk(1, 8, "completeness"), _mk(2, 8, "completeness")]
+        groups = fq.group_findings(items)
+        assert len(groups) == 1
+        assert groups[0]["page"] == 8 and groups[0]["type"] == "completeness"
+        assert [f["id"] for f in groups[0]["items"]] == [1, 2]
+
+    def test_different_page_or_type_not_merged(self):
+        items = [
+            _mk(1, 8, "completeness"),
+            _mk(2, 9, "completeness"),
+            _mk(3, 8, "param_out_of_spec"),
+        ]
+        assert len(fq.group_findings(items)) == 3
+
+    def test_group_order_follows_first_appearance(self):
+        items = [
+            _mk(1, 3, "param_out_of_spec"),
+            _mk(2, 3, "completeness"),
+            _mk(3, 3, "param_out_of_spec"),
+        ]
+        groups = fq.group_findings(items)
+        assert [g["type"] for g in groups] == ["param_out_of_spec", "completeness"]
+        assert [f["id"] for f in groups[0]["items"]] == [1, 3]
+
+    def test_group_severity_is_max_not_first(self):
+        """按置信度排序的输入里，critical 可能不在组首 —— 组级色点不能漏。"""
+        items = [
+            _mk(1, 5, "completeness", "info"),
+            _mk(2, 5, "completeness", "critical"),
+        ]
+        assert fq.group_findings(items)[0]["severity"] == "critical"
+
+    def test_unknown_severity_does_not_escalate(self):
+        items = [
+            _mk(1, 5, "completeness", "weird"),
+            _mk(2, 5, "completeness", "info"),
+        ]
+        assert fq.group_findings(items)[0]["severity"] == "info"
+
+    def test_items_conserved(self):
+        """分组只改结构：所有输入条目必须原样出现在某个组里（防假删）。
+
+        注意：聚合会**重排**（组按首次出现排序、组内保序），故只能比较
+        多重集合，不能比较扁平后的列表顺序。
+        """
+        items = [
+            {"id": i, "page": i % 3, "type": f"t{i % 2}", "severity": "info"}
+            for i in range(20)
+        ]
+        groups = fq.group_findings(items)
+        flat = [f for g in groups for f in g["items"]]
+        assert sorted(f["id"] for f in flat) == sorted(f["id"] for f in items)
+
+    def test_missing_keys_not_merged_with_each_other(self):
+        """缺 page/type 的条目各自成组 —— 否则批量裁决会误伤无关条目。"""
+        items = [
+            {"id": 1, "type": "completeness", "severity": "info"},
+            {"id": 2, "type": "completeness", "severity": "info"},
+            {"id": 3, "page": 1, "severity": "info"},
+            {"id": 4, "page": 1, "severity": "info"},
+        ]
+        groups = fq.group_findings(items)
+        assert len(groups) == 4
+        assert all(len(g["items"]) == 1 for g in groups)
+
+    def test_non_dict_skipped(self):
+        assert fq.group_findings([None, "x", _mk(1, 1, "completeness")]) == [
+            {"page": 1, "type": "completeness", "severity": "info",
+             "items": [_mk(1, 1, "completeness")]}
+        ]

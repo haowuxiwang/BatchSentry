@@ -938,8 +938,11 @@ async def review_page(job_id: str, request: Request, page: int = 1):
     tier_count = tier_counts(findings)
     # B12-2：证据不足（未识别到签名/勾选）的条目与主清单分流。SSR 必须与
     # AJAX/报告用同一 core 判据 —— 否则首屏会把"没读到"当"记录缺失"展示。
-    from core.finding_quality import split_manual_check
+    from core.finding_quality import group_findings, split_manual_check
     findings, manual_findings = split_manual_check(findings)
+    # P0-2：同页同类型聚合（呈现层降噪）。组内条目一个不少 —— 单条组在模板里
+    # 仍渲染成普通卡片；批量裁决仍逐条落库（每条各有审计记录）。
+    finding_groups = group_findings(findings)
     cursor = await db.execute(
         "SELECT type, COUNT(*) AS cnt FROM findings WHERE job_id = ? GROUP BY type",
         (job_id,),
@@ -969,6 +972,8 @@ async def review_page(job_id: str, request: Request, page: int = 1):
         "ocr_raw_html": raw_html,
         "ocr_diagnostics": ocr_diagnostics,
         "findings": findings,
+        # P0-2：同页同类型聚合组（顺序 = findings 首次出现顺序）
+        "finding_groups": finding_groups,
         # B12-2：只进「需人工核对」折叠区（不删除；独立计数）
         "manual_findings": manual_findings,
         "manual_check_count": len(manual_findings),

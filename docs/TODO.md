@@ -3821,6 +3821,35 @@ Electron 产物重建**同批**做，不能提前。另记：`180s` 仍**复述�
 > 修复不得引入页号/批号硬编码（泛化验证会直接暴露）。
 
 
+### B12-13 同页同类型聚合 + 组级批量裁决（P0-2，2026-11-23）
+
+> 目标：**不动判据**、只动呈现与操作路径。复核成本 = 逐条阅读 + 逐条点击；
+> 同页同类型条目（尤其 completeness / spec_unverifiable）边际信息趋近于零，
+> 却各占一次点击。聚合压缩的是"重复阅读与重复点击"，不是"重复判断"。
+
+- **r14 回放（51 页，离线，真实产物）**：229 findings = 主清单 190 + 核对集 39；
+  主清单聚成 **121 组**（89 组单条保持原样、32 组多条目、69 行冗余折叠 36%）。
+  最密组：`p8 spec_unverifiable ×9`、`p45 param_out_of_spec ×7`、
+  `p6/p44 completeness ×6`。组级 severity 分布 `warning 76 / info 44 / critical 1`。
+- **实现**：`core.finding_quality.group_findings`（纯函数、单源）—— 组按首次出现
+  排序、组内保序，**severity 取组内最高**（`order=confidence` 分支下组首可能是
+  info，取首条会把 critical 藏进折叠区）；缺 page/type 的条目各自成组，避免
+  批量裁决误伤无关条目。SSR 用 `templates/review.html::finding_card` 宏 +
+  `<details class="finding-group">`；AJAX 只回传骨架
+  `{page,type,severity,finding_ids}`（同一条目不在响应里出现两遍），前端按 id
+  还原，并对**骨架未覆盖**的条目兜底成单卡（绝不静默丢卡 = GMP 漏检）。
+- **批量裁决**：组 summary 上「全部确认 / 全部驳回」，只响应点击（不绑快捷键）；
+  逐条 POST（每条仍各有一条 audit 记录），只处理 pending 卡片；任一失败即中止并
+  报"成功 N 条、剩余未处理"。普通模式整组只刷新一次；标注模式就地重过滤并保留
+  选中位（组在标注模式自动展开，避免键盘选中项不可见）。
+- **测试**：`test_finding_quality.py::TestGroupFindings`（分组语义/守恒）、
+  `test_finding_groups_js.py`（渲染、兜底、批量、失败中止）、
+  `test_finding_groups_surface.py`（SSR+AJAX 结构守恒、骨架形状）。
+  变异：关掉聚合 → Python 3 条红；前端按"组内只渲染首条"退化 → JS 2 条红
+  （含 `cardCount 2 != 3`，即漏卡）。
+- ⚠️ **口径**：这是**呈现层降噪**，不改变主清单条目集合、不降低误报率
+  （B12-12 的精度/召回指标不变）；省时来自"点数 × 阅读次数"下降。
+
 ### B13 内部算力接入准备（前端 / 后端 / 数据库 / 接口，2026-11-04）
 
 > **安全约束（硬）**：内网端点、模型名与 API Key 属内部信息，**只允许**经运行时注入
