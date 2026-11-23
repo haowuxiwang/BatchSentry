@@ -35,7 +35,7 @@ from core.rules.parsing import (
     value_shape_reason,
 )
 from core.rules.rule_spec import _judge_cell, _judge_param
-from core.rules.spec_guard import _triple_state, drop_unfounded_spec_findings
+from core.rules.spec_guard import _base_state, _triple_state, drop_unfounded_spec_findings
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -338,10 +338,14 @@ class TestTripleStateContract:
         assert _triple_state(spec, actual) == state
 
     def test_uses_same_predicates_as_rule_spec(self):
-        src = inspect.getsource(_triple_state)
+        # 判据已抽到 `_base_state`（`_triple_state` 只在其上叠加"手写形近
+        # 误读"这一条），故同源检查必须指向真正承载谓词的函数 —— 否则
+        # 函数一拆分，护栏就变成"检查一个空壳"，形同虚设。
+        src = inspect.getsource(_base_state)
         for fn in ("value_shape_reason", "spec_shape_reason",
                    "bound_plausibility_reason"):
-            assert fn in src, f"_triple_state 未复用 {fn} ⇒ 判据已分叉"
+            assert fn in src, f"_base_state 未复用 {fn} ⇒ 判据已分叉"
+        assert "_base_state(" in inspect.getsource(_triple_state)
 
 
 # ---------------------------------------------------------------------------

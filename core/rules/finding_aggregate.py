@@ -74,6 +74,15 @@ CAUSE_SPEC_NOT_A_LIMIT = "spec_not_a_limit"
 #: Paddle 400dpi 裁切、MinerU 三读全为 6.88，而原页是 1.88 ⇒ 越界被判合格）。
 #: 两引擎**同错**意味着"双读一致"不构成证据，所以唯一诚实的处置是交人工。
 CAUSE_KEY_PARAM_UNVERIFIED = "key_param_unverified"
+#: p19 佐证逻辑（2026-11-23）：**同页同名同规格的多数读数在规格内**，唯独
+#: 被判定越界的这一点是少数派。实测 p26「温度（0~5°C）」12:10 读成 45.6，
+#: 其余 6 个时刻为 3.9~4.8 ⇒ 单点越界不足以支撑"超差"结论。
+#: 注意这不是"多数投票决定真值"，而是"单点读数本身不可信" ⇒ 只能交人工。
+CAUSE_CORROBORATION_CONFLICT = "corroboration_conflict"
+#: 手写值中**一个**数字按常见形近误读替换后即落回规格（实测 p19 手写
+#: 99.0% 被 OCR 读成 49.0%，4/9 混淆）。同样只能交人工：替换后合规不等于
+#: 原值就是替换值，只说明"这个读数的越界结论不可信"。
+CAUSE_OCR_DIGIT_CONFUSION = "ocr_digit_confusion"
 
 #: 「规格无法核定」的根因全集 —— `expected_type()` 的唯一判据来源。
 #: 不在集合内的 cause（printed/edge_margin/hard）才是真正的「超差」断言。
@@ -87,6 +96,8 @@ UNVERIFIABLE_CAUSES = frozenset({
     CAUSE_RATIO_IMPLAUSIBLE,
     CAUSE_SPEC_NOT_A_LIMIT,
     CAUSE_KEY_PARAM_UNVERIFIED,
+    CAUSE_CORROBORATION_CONFLICT,
+    CAUSE_OCR_DIGIT_CONFUSION,
 })
 
 KIND_PARAM = "param"
@@ -244,6 +255,16 @@ _UNVERIFIABLE_BODY: dict[str, str] = {
     CAUSE_KEY_PARAM_UNVERIFIED: (
         "记录值「{raw}」来自手写，且该行在原页标为关键参数（▲/★）；手写数字的"
         "OCR 读数未经复核，即使落在规格 {spec} 内也不能据此放行，请对照原页核对原值"
+    ),
+    CAUSE_CORROBORATION_CONFLICT: (
+        "同页同名参数另有 {extra} 读数都落在同一规格 {spec} 内，而本条实测"
+        "「{raw}」越界；单点读数与同页多数读数矛盾，难以排除 OCR 误读，"
+        "无法据此断言超差，请核对原页该读数"
+    ),
+    CAUSE_OCR_DIGIT_CONFUSION: (
+        "实测「{raw}」与规格 {spec} 相差较大，但把其中一个数字按常见 OCR 形近"
+        "误读替换为「{extra}」即落在规格内；无法断定是记录超差还是识别错误，"
+        "请核对原页数字（尤其 4/9、5/6、1/7 的笔迹）"
     ),
 }
 

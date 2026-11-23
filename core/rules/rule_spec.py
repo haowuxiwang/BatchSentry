@@ -20,6 +20,7 @@ from core.rules.parsing import (
 from core.rules.finding_aggregate import (
     AGG_CAUSE,
     AGG_CAUSE_KEY_MARKER_LOST,
+    AGG_PARTS,
     CAUSE_DECIMAL_LOSS,
     CAUSE_EDGE_MARGIN,
     CAUSE_HARD,
@@ -35,6 +36,7 @@ from core.rules.finding_aggregate import (
     expected_type,
     make_oos_finding,
 )
+from core.rules.spec_corroboration import SpecReading, uncorroborated
 
 logger = logging.getLogger(__name__)
 
@@ -128,18 +130,25 @@ def _check_param_out_of_spec(pages: list[dict], llm_queue: list[dict]) -> list[d
         # 关键参数标记只在**原文**里（结构化参数没有这一列），故整页取一次。
         page_text = page.get("raw_html") or ""
         marker_lost: list[dict] = []
+        # 同页佐证（p19）：本页所有可判定读数 —— 判定后据此把「单点越界、
+        # 但同页证据不支持」的结论改判为"无法核定"（见 spec_corroboration）。
+        readings: list[SpecReading] = []
         for step in page["steps"]:
             step_no = step.get("step_no", "?")
             # single-value parameters
             for p in step.get("parameters", []) or []:
                 _judge_param(p, pno, step_no, p.get("name", ""), findings, llm_queue,
-                             page_text=page_text, marker_lost=marker_lost)
+                             page_text=page_text, marker_lost=marker_lost,
+                             readings=readings)
             # matrix cells
             for m_idx, m in enumerate(step.get("measurements", []) or []):
                 t = m.get("time", "")
                 for col, val in (m.get("values") or {}).items():
                     _judge_cell(val, pno, step_no, col, t, findings, llm_queue,
-                                page_text=page_text, marker_lost=marker_lost)
+                                page_text=page_text, marker_lost=marker_lost,
+                                readings=readings)
+        if readings:
+            _apply_corroboration(findings, readings)
         if marker_lost:
             findings.append(_marker_lost_finding(pno, marker_lost))
     return findings
@@ -147,7 +156,8 @@ def _check_param_out_of_spec(pages: list[dict], llm_queue: list[dict]) -> list[d
 
 def _judge_param(p: dict, page: int, step_no, name: str,
                  findings: list[dict], llm_queue: list[dict],
-                 page_text: str = "", marker_lost: Optional[list] = None) -> Optional[bool]:
+                 page_text: str = "", marker_lost: Optional[list] = None,
+                 readings: Optional[list] = None) -> Optional[bool]:
     """单值参数判定 —— 只是 :func:`_judge_value` 的取字段壳（判定逻辑唯一）。"""
     res = _judge_value(
         page=page, step_no=step_no, name=name,
@@ -155,7 +165,7 @@ def _judge_param(p: dict, page: int, step_no, name: str,
         unit=p.get("unit") or "", kind=KIND_PARAM, where="",
         value_source=p.get("value_source"),
         findings=findings, llm_queue=llm_queue, page_text=page_text,
-        marker_lost=marker_lost,
+        marker_lost=marker_lost, readings=readings,
     )
     if res is not None:
         p["in_spec"] = res
@@ -164,7 +174,8 @@ def _judge_param(p: dict, page: int, step_no, name: str,
 
 def _judge_cell(val: dict, page: int, step_no, col: str, t: str,
                 findings: list[dict], llm_queue: list[dict],
-                page_text: str = "", marker_lost: Optional[list] = None) -> Optional[bool]:
+                page_text: str = "", marker_lost: Optional[list] = None,
+                readings: Optional[list] = None) -> Optional[bool]:
     """矩阵单元格判定 —— 同上，只是 ``where`` 带时间点。"""
     res = _judge_value(
         page=page, step_no=step_no, name=col,
@@ -172,7 +183,7 @@ def _judge_cell(val: dict, page: int, step_no, col: str, t: str,
         unit=val.get("unit") or "", kind=KIND_CELL, where=t,
         value_source=val.get("value_source"),
         findings=findings, llm_queue=llm_queue, page_text=page_text,
-        marker_lost=marker_lost,
+        marker_lost=marker_lost, readings=readings,
     )
     if res is not None:
         val["in_spec"] = res
@@ -183,7 +194,8 @@ def _judge_value(*, page: int, step_no, name: str, spec, actual, unit: str,
                  kind: str, where: str, value_source,
                  findings: list[dict], llm_queue: list[dict],
                  page_text: str = "",
-                 marker_lost: Optional[list] = None) -> Optional[bool]:
+                 marker_lost: Optional[list] = None,
+                 readings: Optional[list] = None) -> Optional[bool]:
     """参数/单元格的**唯一**判定实现。
 
     返回 ``True``（合规）/ ``False``（超差）/ ``None``（不可判，已分流）。
@@ -299,6 +311,12 @@ def _judge_value(*, page: int, step_no, name: str, spec, actual, unit: str,
             marker_lost.append({
                 "name": name, "raw": actual, "unit": unit or "", "spec": spec,
             })
+        if readings is not None:
+            readings.append(SpecReading(
+                page=page, name=str(name), spec=str(spec or ""),
+                raw=str(actual), value_source=str(value_source or ""),
+                in_spec=True,
+            ))
         return True
 
     # ③ 越界可信度 —— 这个"越界"本身可信吗？（CR-12 ①②）
@@ -317,13 +335,49 @@ def _judge_value(*, page: int, step_no, name: str, spec, actual, unit: str,
 
     severity, hint, cause = _grade_out_of_spec(
         bounds, compare_num, spec, value_source, str(actual))
-    findings.append(make_oos_finding(
+    f = make_oos_finding(
         page=page, type_=expected_type(cause), severity=severity,
         kind=kind, subject=name, cause=cause,
         desc_value=actual_num, raw_value=actual,
         unit=unit or "", spec=spec, suffix=f"{note}{hint}", where=where,
-    ))
+    )
+    findings.append(f)
+    # 越界结论挂到读数上：判定结束后由 `_apply_corroboration` 复核同页证据。
+    if readings is not None and f["type"] == "param_out_of_spec":
+        readings.append(SpecReading(
+            page=page, name=str(name), spec=str(spec or ""), raw=str(actual),
+            value_source=str(value_source or ""), in_spec=False, finding=f,
+        ))
     return False
+
+
+def _apply_corroboration(findings: list[dict], readings: list[SpecReading]) -> None:
+    """同页佐证（p19）：把"单点越界、同页证据不支持"的结论改判为不可核定。
+
+    只改**结论通道与类型**（param_out_of_spec → spec_unverifiable + info +
+    evidence_strength=unreadable ⇒ 读侧自动进核对集），不删除条目、不改读数：
+    复核者仍能看到原值与原文，只是不再把它当确定性超差。
+    """
+    for item in uncorroborated(readings):
+        old = item.reading.finding
+        if not isinstance(old, dict) or old.get("type") != "param_out_of_spec":
+            continue
+        parts = old.get(AGG_PARTS) or {}
+        new = make_oos_finding(
+            page=old["page"], type_=expected_type(item.cause), severity="info",
+            kind=parts.get("kind") or KIND_PARAM,
+            subject=parts.get("subject") or item.reading.name,
+            cause=item.cause,
+            desc_value=parts.get("desc_value"),
+            raw_value=parts.get("raw_value"),
+            unit=parts.get("unit") or "", spec=parts.get("spec"),
+            extra=item.detail, where=parts.get("where") or "",
+        )
+        new["evidence_strength"] = "unreadable"
+        try:
+            findings[findings.index(old)] = new
+        except ValueError:
+            continue
 
 
 # Edge margin for out-of-spec softening: when the measured value deviates from

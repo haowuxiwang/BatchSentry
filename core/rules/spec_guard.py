@@ -41,6 +41,13 @@ from core.rules.parsing import (
     spec_shape_reason,
     value_shape_reason,
 )
+from core.rules.spec_corroboration import (
+    SpecReading,
+    confusable_in_spec,
+    corroboration_keys,
+    reading_key,
+    uncorroborated,
+)
 
 # LLM 自报超差结论可能使用的 type 字面量（含规范化的别名）。
 _SPEC_TYPES = frozenset({
@@ -67,56 +74,61 @@ def _base_name(name: str) -> str:
     return name.split("(")[0].split("（")[0].strip()
 
 
-def index_specs(structured: dict) -> list[tuple[str, str, str]]:
-    """从结构化页数据抽出 ``(名称, spec, actual)`` 三元组全集。
+def iter_spec_entries(structured: dict) -> list[tuple[str, str, str, str]]:
+    """从结构化页数据抽出 ``(名称, spec, actual, value_source)`` 全集。
 
-    覆盖 ``steps[].parameters[]``（单值参数）与 ``steps[].measurements[].values``
-    （矩阵单元格）；测量列名同时给出原始名与去括号基名，便于与 LLM 文案比对。
+    只给**原始列名**（不加基名别名）：同页佐证按"真实的同名参数"分组，
+    别名展开由 :func:`index_specs_with_source` 负责。
     """
-    out: list[tuple[str, str, str]] = []
+    out: list[tuple[str, str, str, str]] = []
 
-    def _add(name, spec, actual):
+    def _add(name, spec, actual, source):
         spec, actual = str(spec or ""), str(actual or "")
         if not spec and not actual:
             return
-        for nm in {str(name or "").strip(), _base_name(str(name or ""))}:
-            if nm:
-                out.append((nm, spec, actual))
+        nm = str(name or "").strip()
+        if nm:
+            out.append((nm, spec, actual, str(source or "")))
 
     for step in structured.get("steps", []) or []:
         if not isinstance(step, dict):
             continue
         for p in step.get("parameters", []) or []:
             if isinstance(p, dict):
-                _add(p.get("name"), p.get("spec_range"), p.get("value"))
+                _add(p.get("name"), p.get("spec_range"), p.get("value"),
+                     p.get("value_source"))
         for m in step.get("measurements", []) or []:
             if not isinstance(m, dict):
                 continue
             for col, val in (m.get("values") or {}).items():
                 if isinstance(val, dict):
-                    _add(col, val.get("spec"), val.get("actual"))
+                    _add(col, val.get("spec"), val.get("actual"),
+                         val.get("value_source"))
     return out
 
 
-def _triple_state(spec: str, actual: str) -> str:
-    """返回 ``"in"`` / ``"unverifiable"`` / ``"out"`` / ``"unknown"``。
+def index_specs_with_source(structured: dict) -> list[tuple[str, str, str, str]]:
+    """``(名称, spec, actual, value_source)``，名称同时给出原始名与去括号基名。"""
+    out: list[tuple[str, str, str, str]] = []
+    for name, spec, actual, source in iter_spec_entries(structured):
+        for nm in {name, _base_name(name)}:
+            if nm:
+                out.append((nm, spec, actual, source))
+    return out
 
-    * ``in``：规则层判为合规（LLM 结论为误报）；
-    * ``unverifiable``：**规则层对同一三元组会独立发一条 ``spec_unverifiable``**
-      —— 系统已知这个比较不成立（值槽是时刻、规格只写目标值、限值为 0、
-      检测限高于限值、整数读数差 5 倍以上、疑似丢小数点、单位不可换算、
-      符号约定存疑）。LLM 在此断言"超差"没有任何规则层支撑，且会与那条
-      ``spec_unverifiable`` 直接冲突（同一三元组两种结论）⇒ 可一并剔除
-      （CR-13）。**关键前提是"规则层会说出来"**：人工仍能看到该条，只是
-      看到的是"无法核定"而非"超差"—— 这不是静默丢弃。
-    * ``out``：规则层独立佐证为真超差 → 保留；
-    * ``unknown``：定位不到可比对的判据（规格解析不出且无形状级证据、
-      或实测值非数值）→ **不得**据此剔除（fail-closed）。
 
-    ⚠️ 状态集合必须与 :func:`core.rules.rule_spec._judge_value` 的三段判据
-    **同源**（此处直接调用同一组谓词）—— 两处各写一套判据，就会出现
-    "规则层说不可判、复核层说可判"的漂移，而这正是 M8 的成因。
+def index_specs(structured: dict) -> list[tuple[str, str, str]]:
+    """从结构化页数据抽出 ``(名称, spec, actual)`` 三元组全集（旧契约）。
+
+    覆盖 ``steps[].parameters[]``（单值参数）与 ``steps[].measurements[].values``
+    （矩阵单元格）；测量列名同时给出原始名与去括号基名，便于与 LLM 文案比对。
+    来源（手写/印刷）由 :func:`index_specs_with_source` 提供。
     """
+    return [(n, s, a) for n, s, a, _src in index_specs_with_source(structured)]
+
+
+def _base_state(spec: str, actual: str) -> str:
+    """``_triple_state`` 的**基础**判定（不含同页佐证），返回四态字符串。"""
     bounds = _parse_spec(spec)
     if bounds is None:
         # 规则层走的是同一个 spec_shape_reason：命中 ⇒ 它会发 spec_unverifiable。
@@ -136,6 +148,33 @@ def _triple_state(spec: str, actual: str) -> str:
     if bound_plausibility_reason(bounds, num, actual) is not None:
         return "unverifiable"
     return "out"
+
+
+def _triple_state(spec: str, actual: str, value_source: str = "") -> str:
+    """返回 ``"in"`` / ``"unverifiable"`` / ``"out"`` / ``"unknown"``。
+
+    * ``in``：规则层判为合规（LLM 结论为误报）；
+    * ``unverifiable``：**规则层对同一三元组会独立发一条 ``spec_unverifiable``**
+      —— 系统已知这个比较不成立（值槽是时刻、规格只写目标值、限值为 0、
+      检测限高于限值、整数读数差 5 倍以上、疑似丢小数点、单位不可换算、
+      符号约定存疑、**手写单字符形近误读可落回规格**）。LLM 在此断言"超差"
+      没有任何规则层支撑，且会与那条 ``spec_unverifiable`` 直接冲突（同一三元组
+      两种结论）⇒ 可一并剔除（CR-13）。**关键前提是"规则层会说出来"**：人工
+      仍能看到该条，只是看到的是"无法核定"而非"超差"—— 这不是静默丢弃。
+    * ``out``：规则层独立佐证为真超差 → 保留；
+    * ``unknown``：定位不到可比对的判据（规格解析不出且无形状级证据、
+      或实测值非数值）→ **不得**据此剔除（fail-closed）。
+
+    ⚠️ 状态集合必须与 :func:`core.rules.rule_spec._judge_value` 的三段判据
+    **同源**（此处直接调用同一组谓词）—— 两处各写一套判据，就会出现
+    "规则层说不可判、复核层说可判"的漂移，而这正是 M8 的成因。
+    """
+    state = _base_state(spec, actual)
+    if state == "out" and value_source == "handwritten" \
+            and confusable_in_spec(actual, spec) is not None:
+        # p19：手写 99.0 被读成 49.0 ⇒ 规则层会改判 spec_unverifiable。
+        return "unverifiable"
+    return state
 
 
 def drop_unfounded_spec_findings(
@@ -161,7 +200,19 @@ def drop_unfounded_spec_findings(
     * 命中三元组中存在被判**超差**者：保留（真实偏差，规则层已独立佐证）；
     * 定位不到任何三元组，或命中三元组状态为 ``unknown``：保留（fail-closed）。
     """
-    index = index_specs(structured)
+    index = index_specs_with_source(structured)
+    # 同页佐证：把「多数读数在规格内 / 单字符形近误读可落回规格」的越界点
+    # 也归入 unverifiable —— 规则层对同一条会发 spec_unverifiable，故 LLM
+    # 的"超差"断言没有规则层支撑（与 CR-13 同一口径，抑制留痕可回退）。
+    readings = [
+        SpecReading(
+            page=0, name=n, spec=s, raw=a, value_source=src,
+            in_spec=(True if _base_state(s, a) == "in"
+                     else False if _base_state(s, a) == "out" else None),
+        )
+        for n, s, a, src in iter_spec_entries(structured)
+    ]
+    corroborated = corroboration_keys(uncorroborated(readings))
     kept: list = []
     suppressed: list[dict] = []
     _DROP_SAFE = {"in", "unverifiable"}
@@ -182,8 +233,8 @@ def drop_unfounded_spec_findings(
         text = f"{f.get('description', '')} {f.get('ocr_text', '')}"
         ntext = _norm(text)
         matched = [
-            (name, spec, actual)
-            for name, spec, actual in index
+            (name, spec, actual, src)
+            for name, spec, actual, src in index
             if name and (name in text or _norm(name) in ntext)
         ]
         if not matched:
@@ -194,7 +245,12 @@ def drop_unfounded_spec_findings(
         precise = [t for t in matched if str(t[2]) and str(t[2]) in text]
         if precise:
             matched = precise
-        pairs = [(n, s, a, _triple_state(s, a)) for n, s, a in matched]
+        pairs = []
+        for n, s, a, src in matched:
+            st = _triple_state(s, a, src)
+            if st == "out" and reading_key(n, s, a) in corroborated:
+                st = "unverifiable"
+            pairs.append((n, s, a, st))
         states = {st for *_, st in pairs}
         if states and states <= _DROP_SAFE:
             suppressed.append({
