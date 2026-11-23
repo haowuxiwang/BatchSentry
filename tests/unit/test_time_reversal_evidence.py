@@ -269,3 +269,37 @@ class TestRealP48Shape:
         assert "重叠" in f["description"]
         assert "手写" in f["description"]
         assert f["page"] == 48
+
+
+class TestEmptyClockFieldIsUnreadable:
+    """2026-11-23：`start=`/`end=` 字段在、值为空 ⇒ 核对集，不判记录缺失。
+
+    实测 r14 p21「start=09:34 end=」被当作"时间格式无法解析"留在主清单，
+    人工标注为误报 —— OCR 没识别到结束时刻，不等于记录没写。
+    """
+
+    def _unparseable(self, findings):
+        return [f for f in findings
+                if f["type"] == "completeness" and "时间" in f["description"]]
+
+    def test_empty_end_is_routed_to_manual(self):
+        pages = _pages([(21, [_step(2, start="09:34")], {"production_date": "2025-01-20"})])
+        got = self._unparseable(_check_time_reversal_cross_page(pages))
+        assert got, "空 end 必须留痕（不许静默丢弃）"
+        assert "时间记录不完整" in got[0]["description"]
+        assert "end=" in got[0]["ocr_text"]
+        assert got[0]["evidence_strength"] == "unreadable"
+
+    def test_broken_literal_without_empty_field_stays_main(self):
+        """反向控制：字面量确实坏了（非空）仍是主清单提示，不误降核对集。"""
+        pages = _pages([(21, [_step(2, start="半页", end="十点")],
+                             {"production_date": "2025-01-20"})])
+        got = self._unparseable(_check_time_reversal_cross_page(pages))
+        assert got
+        assert got[0]["evidence_strength"] is None
+        assert "时间格式无法解析" in got[0]["description"]
+
+    def test_complete_times_emit_nothing(self):
+        pages = _pages([(21, [_step(2, start="09:34", end="10:12")],
+                             {"production_date": "2025-01-20"})])
+        assert self._unparseable(_check_time_reversal_cross_page(pages)) == []

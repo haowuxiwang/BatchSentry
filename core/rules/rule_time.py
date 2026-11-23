@@ -19,6 +19,14 @@ from core.rules.base import group_by_record_type
 
 logger = logging.getLogger(__name__)
 
+#: 时刻串里"字段存在但值为空"：`end=` / `end=)` / `end= ;` / `start=,`。
+#: 这**不是格式错**（格式是对的，少的是 OCR 识别到的值），按 B12-2 口径
+#: 只能进核对集 —— 实测 r14 p21「start=09:34 end=」被当成记录缺失进主清单，
+#: 人工标注为误报。
+_EMPTY_CLOCK_FIELD_RE = re.compile(
+    r"\b(?:start|end)\s*=\s*(?=$|[\s;,)\]}\u3000])", re.IGNORECASE
+)
+
 
 # ---------------------------------------------------------------------------
 # 判据证据分级（R1a / R1b 共用）
@@ -226,8 +234,8 @@ def _check_time_reversal_cross_page_in_group(pages: list[dict]) -> list[dict]:
     ordered = []
     vote = build_year_vote(pages)
     year_resolutions: list[str] = []
-    unparseable_times: list[tuple[int, str, str, str, bool]] = []
-    # (page, step_no, operation, raw_time, 是否只是"缺锚点"而非格式错)
+    unparseable_times: list[tuple[int, str, str, str, bool, bool]] = []
+    # (page, step_no, operation, raw_time, 是否只是"缺锚点"，是否只是"字段空值")
     for page in pages:
         pno = page["page"]
         # CR-5：锚点缺失时回落到签名日期众数（10 页语料 production_date 全空）。
@@ -251,10 +259,23 @@ def _check_time_reversal_cross_page_in_group(pages: list[dict]) -> list[dict]:
                     _clock_needs_anchor(raw_start, t_start, fb_date)
                     or _clock_needs_anchor(raw_end, t_end, fb_date)
                 )
+                # "字段在、值为空"与"字面量坏了"必须区分：前者是 OCR 没识别
+                # 到值（进核对集），后者是格式问题（沿用原文案留主清单）。
+                # 若**另一个**非空字段本身就解析失败，仍按格式错处理 ——
+                # 否则 "start=坏时间 end=" 会被误报成"没识别到"。
+                broken_nonempty = (
+                    (bool(str(raw_start).strip()) and not t_start)
+                    or (bool(str(raw_end).strip()) and not t_end)
+                )
+                only_missing = bool(
+                    _EMPTY_CLOCK_FIELD_RE.search(
+                        f"start={raw_start} end={raw_end}"
+                    )
+                ) and not broken_nonempty
                 unparseable_times.append((pno, str(step.get("step_no", "?")),
                                           (step.get("operation") or "")[:40],
                                           f"start={raw_start} end={raw_end}",
-                                          needs_anchor))
+                                          needs_anchor, only_missing))
             if t_start and t_end:
                 ordered.append({
                     "page": page["page"],
@@ -370,8 +391,14 @@ def _check_time_reversal_cross_page_in_group(pages: list[dict]) -> list[dict]:
             "source": "rule",
         })
     # Flag unparseable time strings for human review (OCR quality issue)
-    for pno, step_no, op, raw, needs_anchor in unparseable_times:
-        if needs_anchor:
+    for pno, step_no, op, raw, needs_anchor, only_missing in unparseable_times:
+        # 同一入口的第三种"不可判"：字段在、值没被 OCR 取到。
+        if only_missing:
+            desc = (
+                f"第{pno}页 工序{step_no} {op} 时间记录不完整（{raw}），"
+                f"疑似 OCR 未识别到该时刻，无法核对时间顺序，请对照原页核对"
+            )
+        elif needs_anchor:
             # CR-5：格式是好的，缺的是"这一天是哪天"。说"格式错"会把复核员
             # 引去查 OCR 而白跑；这里如实说是**没核对**。
             desc = (
@@ -395,7 +422,10 @@ def _check_time_reversal_cross_page_in_group(pages: list[dict]) -> list[dict]:
             # 锚点，不是"发现了缺陷"）。实测 `0c5cfb00` p8 的方向/版面问题
             # 使页眉生产日期没被识别 —— 用户裁定该条为误报。按"不可读 ⇒
             # 核对集"分流，不进主清单（主清单只放可复核的确定性结论）。
-            "evidence_strength": "unreadable" if needs_anchor else None,
+            # 2026-11-23：`only_missing`（end=/start= 空值）同属"没识别到"。
+            "evidence_strength": (
+                "unreadable" if (needs_anchor or only_missing) else None
+            ),
         })
     if year_resolutions:
         logger.info(

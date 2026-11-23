@@ -911,17 +911,35 @@ EVIDENCE_STRENGTH_UNREADABLE = "unreadable"
 #: 确认空白（有同角色具名签署作证）⇒ 仍进主问题清单。
 EVIDENCE_STRENGTH_ABSENT = "absent"
 
+#: 类型本身即"无法断定"⇒ 一律只进核对集（与来源、写入期字段无关）。
+#: `signature_unreadable` 不是"记录缺陷"，而是"笔迹辨认不可靠、无法排除
+#: 同一人复核"；把它摆在主清单等于把"看不清"当成确定性结论。
+MANUAL_ONLY_TYPES: frozenset[str] = frozenset({"signature_unreadable"})
+
 
 def needs_manual_check(finding: dict) -> bool:
-    """该条是否只应出现在「需人工核对」集合（B12-2）。
+    """该条是否只应出现在「需人工核对」集合（B12-2 / 2026-11-23 扩展）。
 
-    **结构化字段判定**：只看 `evidence_strength`，绝不匹配描述关键词 ——
-    同一句话改个标点就不该换通道。缺字段/未知值一律 False（保守留在主清单）。
+    **结构化字段判定**：只看 `evidence_strength` 与 `type`，绝不匹配描述关键词 ——
+    同一句话改个标点就不该换通道。
+
+    两条判据：
+
+    1. `evidence_strength == "unreadable"` —— 写入期就声明了"不可读"；
+    2. **类型本身即不可判**（`MANUAL_ONLY_TYPES`）—— `signature_unreadable`
+       的语义就是"签名辨认不可靠、无法排除同一人复核"，它不是一条可断定的
+       记录缺陷。历史数据（r14 及更早、`evidence_strength` 列存在之前）里
+       该类型字段为空，只按字段分流会把它留在主清单（实测 p26 两条）；
+       类型级判定对新旧数据同时生效。
+
+    缺字段/未知值一律 False（保守留在主清单）。
     """
     if not isinstance(finding, dict):
         return False
-    return str(finding.get("evidence_strength") or "").strip().lower() == \
-        EVIDENCE_STRENGTH_UNREADABLE
+    if str(finding.get("evidence_strength") or "").strip().lower() == \
+            EVIDENCE_STRENGTH_UNREADABLE:
+        return True
+    return normalize_finding_type(finding.get("type")) in MANUAL_ONLY_TYPES
 
 
 def split_manual_check(findings: list[dict]) -> tuple[list[dict], list[dict]]:

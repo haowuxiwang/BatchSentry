@@ -233,6 +233,8 @@ class TestSelfReview:
         assert _types(fs) == ["signature_unreadable"]
         assert fs[0]["severity"] == "info"
         assert "核对原页笔迹" in fs[0]["description"]
+        # 写库即声明"不可读"：读侧类型级分流对历史行兜底，新行靠字段自描述
+        assert fs[0]["evidence_strength"] == "unreadable"
 
     def test_signature_medium_confidence_is_unreadable(self):
         """medium 也不够：只有两侧都显式 high 才允许 critical（单一真值：high）。"""

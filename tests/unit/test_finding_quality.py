@@ -105,6 +105,32 @@ def _mk(fid: int, page: int, ftype: str, severity: str = "info") -> dict:
     return {"id": fid, "page": page, "type": ftype, "severity": severity}
 
 
+class TestManualTypeRouting:
+    """2026-11-23：`signature_unreadable` 类型级全量分流（含历史数据）。"""
+
+    def test_signature_unreadable_routes_without_flag(self):
+        """字段为空也要分流 —— r14 及更早的数据没有 evidence_strength 列。"""
+        f = {"id": 1, "type": "signature_unreadable", "evidence_strength": None}
+        main, manual = fq.split_manual_check([f])
+        assert main == [] and manual == [f]
+
+    def test_other_types_stay_main(self):
+        rows = [
+            {"id": 1, "type": "completeness"},
+            {"id": 2, "type": "param_out_of_spec"},
+            {"id": 3, "type": "signature_time_anomaly"},
+        ]
+        main, manual = fq.split_manual_check(rows)
+        assert manual == [] and main == rows
+
+    def test_unreadable_flag_still_routes_any_type(self):
+        f = {"id": 1, "type": "completeness", "evidence_strength": "unreadable"}
+        assert fq.needs_manual_check(f)
+
+    def test_unknown_type_falls_back_to_main(self):
+        assert not fq.needs_manual_check({"id": 1, "type": "something_new"})
+
+
 class TestGroupFindings:
     """P0-2 同页同类型聚合：只改呈现，不改条目集合。"""
 

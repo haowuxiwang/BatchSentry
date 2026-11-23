@@ -512,6 +512,9 @@ def _check_self_review(pages: list[dict]) -> list[dict]:
                     ),
                     "operator": "",
                     "source": "rule",
+                    # 与读侧 `needs_manual_check` 的类型级分流保持一致：
+                    # 写库即声明"不可读"，导出/离线分析不必再按类型二次猜测。
+                    "evidence_strength": "unreadable",
                 })
                 continue
             findings.append({

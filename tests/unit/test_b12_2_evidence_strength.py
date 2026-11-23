@@ -100,6 +100,32 @@ class TestProducerTags:
         got = _check_check_consistency(pages)
         assert got and got[0]["evidence_strength"] == EVIDENCE_STRENGTH_UNREADABLE
 
+    def test_empty_box_read_as_no_is_unreadable(self):
+        """空框却读作「否」⇒ 选项不可信，属"看不清"，不得留在主清单。
+
+        r14 p3 实测：「变更后第一批」「转产后第一批」两条正是这个形态，
+        人工标注为误报；此前只降为 info、缺 evidence_strength ⇒ 仍进主清单。
+        """
+        pages = [{"page": 3, "steps": [{"checks": [
+            {"item": "变更后第一批", "selected": "否", "marker": "☐"},
+        ]}]}]
+        got = _check_check_consistency(pages)
+        assert len(got) == 1
+        assert "勾选标记与选项不一致" in got[0]["description"]
+        assert got[0]["evidence_strength"] == EVIDENCE_STRENGTH_UNREADABLE
+
+    def test_confirmed_no_without_contradiction_stays_main(self):
+        """反向控制：选中「否」且标记不是空框（如手写√）仍是 warning 主清单。
+
+        语义是否预期取决于题面极性（p51「是否发生偏差=否」），本层不做语义
+        判断；只把"标记与选择自相矛盾"的不可信项分流。
+        """
+        pages = [{"page": 3, "steps": [{"checks": [
+            {"item": "是否发生偏差", "selected": "否", "marker": "√"},
+        ]}]}]
+        got = _check_check_consistency(pages)
+        assert got and "evidence_strength" not in got[0]
+
 
 # ===========================================================================
 # 聚合：摘要继承成员一致强度

@@ -575,6 +575,11 @@ def _check_check_consistency(pages: list[dict]) -> list[dict]:
                             "ocr_text": f"item={item[:40]} selected=否 marker={marker}",
                             "operator": "",
                             "source": "rule",
+                            # 空框却读作"否" ⇒ 选项本身不可信，属于"看不清"
+                            # 而非"记录缺陷"：一律进核对集（B12-2 口径）。
+                            # 实测 r14 p3 两条（变更后/转产后第一批）因此留在
+                            # 主清单，被人工标注为误报。
+                            "evidence_strength": "unreadable",
                         })
                         continue
                     findings.append({
