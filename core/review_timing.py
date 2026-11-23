@@ -92,13 +92,17 @@ def summarize_review_timing(
 
 
 def format_duration(seconds: object) -> str:
-    """秒 → 中文时长（``0 秒`` / ``3 分 12 秒`` / ``1 小时 05 分``）。"""
+    """秒 → 中文时长（``0 秒`` / ``1.5 秒`` / ``3 分 12 秒`` / ``1 小时 05 分``）。"""
     if seconds is None:
         return "—"
     try:
-        total = max(0, int(float(str(seconds))))
+        raw = max(0.0, float(str(seconds)))
     except (TypeError, ValueError):
         return "—"
+    total = int(raw)
+    if raw < 10 and raw != total:
+        # 复核动作常在秒级：1.5 秒 不该被截断成 1 秒（会低估批量裁决耗时）
+        return f"{raw:.1f} 秒"
     if total < 60:
         return f"{total} 秒"
     if total < 3600:

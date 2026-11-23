@@ -466,6 +466,7 @@ def _append_review_timing_section(
             f"- **平均每条决策**: {format_duration(timing['per_decision_s'])}"
             "（含组级批量裁决；用于对比人工逐条翻页核对）"
         )
+    lines.append("")
 
 
 def _job_field(job, key):

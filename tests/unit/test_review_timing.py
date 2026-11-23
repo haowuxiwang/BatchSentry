@@ -53,6 +53,7 @@ class TestSummarize:
 class TestFormatDuration:
     def test_seconds_minutes_hours(self):
         assert format_duration(0) == "0 秒"
+        assert format_duration(1.5) == "1.5 秒"
         assert format_duration(59) == "59 秒"
         assert format_duration(192) == "3 分 12 秒"
         assert format_duration(3900) == "1 小时 05 分"
