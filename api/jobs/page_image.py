@@ -323,20 +323,30 @@ async def get_job_page_crop(
 
 
 async def _page_finding_counts(db, job_id: str) -> dict[int, dict]:
-    """每页 finding 统计（severity）— 前端页码导航圆点实时更新用。"""
+    """每页 finding 统计（severity）— 前端页码导航圆点实时更新用。
+
+    文档级摘要（`aggregate_meta.scope=="document"`）不计入任何单页：它们挂在
+    `pages[0]` 只是落库锚点，写的是"全份记录共 N 处"。与 SSR 页使用同一判据，
+    否则运行中（SSE 圆点）与刷新后（SSR 圆点）会显示不同的每页计数。
+    """
+    from core.finding_quality import is_document_scope
+
     cursor = await db.execute(
-        "SELECT page, severity, COUNT(*) AS cnt FROM findings "
-        "WHERE job_id = ? GROUP BY page, severity",
+        "SELECT page, severity, aggregate_meta, ocr_text FROM findings WHERE job_id = ?",
         (job_id,),
     )
     counts: dict[int, dict] = {}
     for r in await cursor.fetchall():
+        if is_document_scope({
+            "aggregate_meta": r["aggregate_meta"], "ocr_text": r["ocr_text"],
+        }):
+            continue
         p = r["page"]
         entry = counts.setdefault(
             p, {"critical": 0, "warning": 0, "info": 0, "total": 0}
         )
         sev = r["severity"]
         if sev in entry:
-            entry[sev] += r["cnt"]
-        entry["total"] += r["cnt"]
+            entry[sev] += 1
+        entry["total"] += 1
     return counts

@@ -172,8 +172,11 @@ async def test_one_batch_failure_does_not_contaminate_others(mock_llm):
     oos = [f for f in findings if f["type"] == "param_out_of_spec"]
     fallback = [f for f in findings if f["type"] == "completeness"]
     assert len(oos) == 5, "第 2 批的判定结果必须保留"
-    assert len(fallback) == _LLM_FALLBACK_BATCH_MAX, "第 1 批逐参数转人工"
-    assert all("LLM 调用失败" in f["description"] for f in fallback)
+    # P0（2026-11-24）：大批次失败折叠为**一条**汇总，覆盖数写明 50，
+    # 不再逐参数 50 条 —— 一次上游故障是一个运维事实。
+    assert len(fallback) == 1
+    assert f"共 {_LLM_FALLBACK_BATCH_MAX} 个参数" in fallback[0]["description"]
+    assert "LLM 调用失败" in fallback[0]["description"]
 
 
 @pytest.mark.asyncio
@@ -187,9 +190,21 @@ async def test_parse_error_isolated_to_its_batch(mock_llm):
 
     fallback = [f for f in findings if f["type"] == "completeness"]
     oos = [f for f in findings if f["type"] == "param_out_of_spec"]
-    assert len(fallback) == _LLM_FALLBACK_BATCH_MAX
+    assert len(fallback) == 1
+    assert f"共 {_LLM_FALLBACK_BATCH_MAX} 个参数" in fallback[0]["description"]
     assert len(oos) == _LLM_FALLBACK_BATCH_MAX
-    assert all("JSON 解析失败" in f["description"] for f in fallback)
+    assert "JSON 解析失败" in fallback[0]["description"]
+
+
+@pytest.mark.asyncio
+async def test_small_batch_failure_stays_per_item(mock_llm):
+    """≤3 项的小批次保持逐条标记（参数少时可逐条核对，不牺牲可读性）。"""
+    mock_llm.chat_json.side_effect = RuntimeError("down")
+
+    findings = await _llm_fallback_check(_queue(3), job_id="t")
+
+    assert len(findings) == 3
+    assert all("LLM 调用失败" in f["description"] for f in findings)
 
 
 # ---------------------------------------------------------------------------

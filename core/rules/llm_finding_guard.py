@@ -664,4 +664,45 @@ def apply_review(
         _sn += 1
     if _sn:
         logger.info("  signature-name claim hedged: %d 条（补 OCR 漏识别口径）", _sn)
+    # R13x：**日期先后断言自证校验**。LLM 常把两个日期读进来后自由组织一句
+    # 比较语（实测 p2「记录发放人签字日期（2020.01.17）早于生产日期（2015.01.20）」
+    # —— 2020 不早于 2015）。既有 L3 只重算有结构化数据的类型，`doc_version`
+    # 这类自由文案没有入口。判据在 `core.date_claim_guard`（纯函数，只认
+    # 同句两个可解析日期 + 明确先后词），矛盾时删除该句、理由落 guard_reason。
+    from core.date_claim_guard import strip_contradictory_date_claims
+
+    _dc = 0
+    _checked: list = []
+    for _f in out:
+        if not isinstance(_f, dict) or str(_f.get("source") or "") == "rule":
+            _checked.append(_f)
+            continue
+        _cleaned, _reasons = strip_contradictory_date_claims(
+            str(_f.get("description") or ""))
+        if not _reasons:
+            _checked.append(_f)
+            continue
+        _note = "日期先后断言与数值矛盾，已剔除该句：" + "；".join(_reasons)
+        if not _cleaned:
+            # 整条文案只剩矛盾句 ⇒ 转抑制台账（抑制 ≠ 静默删除，可回退）。
+            suppressed.append({
+                "finding": _f,
+                "reason": _note,
+                "evidence": {
+                    "rule": "core.date_claim_guard",
+                    "page": _f.get("page"),
+                    "type": _f.get("type"),
+                    "guard_layer": "L3-date-claim",
+                },
+            })
+            continue
+        _nf = dict(_f)
+        _nf["description"] = _cleaned
+        _prior = str(_nf.get("guard_reason") or "").strip()
+        _nf["guard_reason"] = f"{_prior}；{_note}" if _prior else _note
+        _checked.append(_nf)
+        _dc += 1
+    out = _checked
+    if _dc:
+        logger.info("  date-claim contradiction stripped: %d 条", _dc)
     return out, suppressed

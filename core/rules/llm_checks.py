@@ -152,6 +152,11 @@ _LLM_FALLBACK_MAX_BATCHES = 8
 # 超预算的批次**显式**降级（每批一条汇总 finding，reason 写明已用时长）。
 _LLM_FALLBACK_BUDGET_S = 600.0
 
+# 失败时**逐条标记**的批次上限。超过它就折叠成一条 —— 一次上游失败是**一个
+# 运维事实**，不是 N 个"参数疑似超差"。实测 doc05（28 页空白模板）一次
+# `RuntimeError` 产出 50 条「LLM 调用失败」，把复核页主清单淹掉。
+_FAILURE_PER_ITEM_MAX = 3
+
 
 async def _judge_one_batch(batch: list[dict], *, job_id: str = "",
                            batch_no: int = 1, batch_total: int = 1) -> list[dict]:
@@ -178,10 +183,16 @@ async def _judge_one_batch(batch: list[dict], *, job_id: str = "",
         )
     except Exception as e:
         logger.warning(f"[{job_id}] LLM fallback {tag} failed: {e} — flagging {len(batch)} params for human review")
-        return _flag_llm_queue_for_review(batch, reason=f"LLM 调用失败: {type(e).__name__}")
+        return _flag_llm_queue_for_review(
+            batch, reason=f"LLM 调用失败: {type(e).__name__}",
+            aggregate=len(batch) > _FAILURE_PER_ITEM_MAX,
+        )
     if isinstance(result, dict) and result.get("_parse_error"):
         logger.warning(f"[{job_id}] LLM fallback {tag}: JSON parse failure — flagging {len(batch)} params for human review")
-        return _flag_llm_queue_for_review(batch, reason="LLM 返回 JSON 解析失败")
+        return _flag_llm_queue_for_review(
+            batch, reason="LLM 返回 JSON 解析失败",
+            aggregate=len(batch) > _FAILURE_PER_ITEM_MAX,
+        )
     items = result if isinstance(result, list) else (
         result.get("items", []) if isinstance(result, dict) else []
     )

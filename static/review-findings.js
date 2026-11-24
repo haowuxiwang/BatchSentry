@@ -535,6 +535,9 @@
                         <div class="flex-1 min-w-0">
                             <div class="flex items-center gap-2 mb-0.5">
                                 <span class="text-body font-medium text-foreground">${esc(zhOrUnknown(typeZh, f.type))}</span>
+                                ${f.aggregate_meta && f.aggregate_meta.readability
+                                  ? `<span class="text-meta px-1 py-0.5 rounded bg-info/10 text-info" title="工具可读性提示：手写/勾选 OCR 未能识别，不计为记录缺陷">可读性提示</span>`
+                                  : ""}
                                 ${statusTag}
                                 ${sourceTag}
                                 ${lowConfTag}
@@ -636,11 +639,24 @@
   function renderFindings(findings, hasMore, total, groups) {
     const list = document.getElementById("findings-list");
     if (!list) return;
+    // 文档级摘要（aggregate_meta.scope=document）跨页汇总，不属于本页 ——
+    // 与"本页问题清单"分开置顶（SSR 同口径，判据来自后端 aggregate_meta）。
+    // 历史行（W1 早期/自指摘要）没有 scope：按 `ocr_text` 的机器前缀判定，
+    // 同页合并显式写着 scope=page，其余 `aggregated …` 摘要均为文档级。
+    const isDocScope = (f) => {
+      if (!f) return false;
+      const meta = f.aggregate_meta;
+      if (meta && meta.scope) return meta.scope === "document";
+      const marker = String(f.ocr_text || "").trim();
+      return marker.indexOf("aggregated ") === 0 && marker.indexOf("scope=page") < 0;
+    };
+    const docScope = findings.filter(isDocScope);
+    const rest = findings.filter((f) => !isDocScope(f));
     // B12-2：主清单 / 需人工核对 两路（后端已打 needs_manual_check）
-    const manual = findings.filter((f) => f && f.needs_manual_check);
-    const main = findings.filter((f) => !(f && f.needs_manual_check));
+    const manual = rest.filter((f) => f && f.needs_manual_check);
+    const main = rest.filter((f) => !(f && f.needs_manual_check));
 
-    if (main.length === 0 && manual.length === 0) {
+    if (main.length === 0 && manual.length === 0 && docScope.length === 0) {
       // #136：空 findings 的**原因**必须区分，三种情况视觉上不能相同：
       //   - 分析失败（_parse_error）→ "未能分析，清单为空不代表无问题"
       //   - 空页（_ocr_empty）      → "无 OCR 内容，未执行分析"
@@ -655,6 +671,19 @@
 
     let html = "";
     let cardIndex = 0;
+    // 文档级摘要置顶：带"整份记录"说明，避免把跨页汇总读成本页缺陷。
+    if (docScope.length) {
+      html +=
+        `<details id="doc-scope-findings" class="border-b border-border py-2 px-1" open>` +
+        `<summary class="cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">` +
+        `全份记录（${docScope.length} 条跨页汇总 · 不计入本页）</summary>` +
+        `<p class="mt-1 text-meta text-muted-foreground leading-relaxed">` +
+        `以下条目的范围是<span class="text-foreground font-medium">整份记录</span>` +
+        `（同一事实在多个页面重复出现），不是当前页的独立问题；逐页明细见各条的「聚合明细」。</p>` +
+        docScope.map((f, i) => mainCardHtml(f, i)).join("") +
+        `</details>`;
+      cardIndex += docScope.length;
+    }
     for (const g of groupMainCards(main, groups)) {
       if (g.items.length === 1) {
         html += mainCardHtml(g.items[0], cardIndex);

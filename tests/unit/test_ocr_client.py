@@ -567,3 +567,93 @@ class TestMinerUTransientResubmit:
             with pytest.raises(RuntimeError, match="parsing failed"):
                 mineru_client.run_ocr(self._fake_pdf(tmp_path))
         assert calls["submit"] == 2  # 最多两次
+
+
+class TestPaddleTransientResubmit:
+    """Paddle 瞬态终态失败（errorMsg「OCR服务请求失败，状态码 500」）重提一次。"""
+
+    def _fake_pdf(self, tmp_path):
+        pdf = tmp_path / "x.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        return str(pdf)
+
+    def test_transient_failure_resubmits_once_then_succeeds(self, tmp_path):
+        calls = {"submit": 0}
+        failures = [
+            RuntimeError(
+                "OCR 任务失败: {'code': 0, 'msg': 'Success', 'data': "
+                "{'state': 'failed', 'errorMsg': 'OCR服务请求失败，状态码 500'}}"
+            ),
+            {"data": {"state": "done"}},
+        ]
+
+        def fake_submit(_):
+            calls["submit"] += 1
+            return f"job-{calls['submit']}"
+
+        def fake_poll(*_a, **_kw):
+            r = failures.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        with mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "poll_job", side_effect=fake_poll), \
+             mock.patch.object(ocr_client, "download_result",
+                               return_value=[{"page": 1}]), \
+             mock.patch.object(ocr_client.time, "sleep"):
+            out = ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert out == [{"page": 1}]
+        assert calls["submit"] == 2
+
+    def test_401_not_retried(self, tmp_path):
+        calls = {"submit": 0}
+
+        def fake_submit(_):
+            calls["submit"] += 1
+            return "job-1"
+
+        def fake_poll(*_a, **_kw):
+            raise RuntimeError("提交失败 HTTP 401: unauthorized")
+
+        with mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "poll_job", side_effect=fake_poll), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(RuntimeError, match="401"):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls["submit"] == 1
+
+    def test_transient_twice_raises(self, tmp_path):
+        calls = {"submit": 0}
+
+        def fake_submit(_):
+            calls["submit"] += 1
+            return "job"
+
+        def fake_poll(*_a, **_kw):
+            raise RuntimeError("OCR服务请求失败，状态码 502")
+
+        with mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "poll_job", side_effect=fake_poll), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]), \
+             mock.patch.object(ocr_client.time, "sleep"):
+            with pytest.raises(RuntimeError, match="502"):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls["submit"] == 2
+
+    def test_cancel_is_not_retried(self, tmp_path):
+        calls = {"submit": 0}
+
+        def fake_submit(_):
+            calls["submit"] += 1
+            return "job"
+
+        def fake_poll(*_a, **_kw):
+            raise ocr_client.OCRCancelled("cancelled")
+
+        with mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "poll_job", side_effect=fake_poll), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(ocr_client.OCRCancelled):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls["submit"] == 1

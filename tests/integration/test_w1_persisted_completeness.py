@@ -99,3 +99,59 @@ async def test_noop_when_nothing_eligible(test_db):
         test_db, "w1noop", total_pages=5
     )
     assert plan == {"update": {}, "delete_ids": [], "groups": {}}
+
+
+@pytest.mark.asyncio
+async def test_persisted_blank_form_absence_folded(test_db):
+    """空白模板页的 LLM「缺失」结论在库上折叠（P0，2026-11-24）。"""
+    from core.pipeline.stage3_persisted import _collapse_persisted_blank_form
+
+    await _job(test_db, "bfjob", total_pages=10)
+    absent_a = await _finding(test_db, "bfjob", 5, "未识别到操作人签名。")
+    absent_b = await _finding(test_db, "bfjob", 5, "记录数据栏为空。")
+    other_page = await _finding(test_db, "bfjob", 9, "未识别到复核人签名。")
+    keep_type = await _finding(
+        test_db, "bfjob", 5, "批号不一致。", ftype="batch_inconsistency")
+    confirmed = await _finding(
+        test_db, "bfjob", 5, "未识别到时间。", status="confirmed")
+    # 已聚合的行（aggregate_meta 非空）跨页，不得删。
+    await test_db.execute(
+        "INSERT INTO findings (job_id, page, type, severity, description, "
+        "source, status, aggregate_meta) VALUES "
+        "('bfjob', 5, 'completeness', 'info', "
+        "'未识别到签名（已聚合）。', 'llm_page', 'pending', '{}')"
+    )
+    await test_db.commit()
+
+    result = await _collapse_persisted_blank_form(test_db, "bfjob", [5])
+
+    assert result["deleted"] == 2
+    cur = await test_db.execute(
+        "SELECT id FROM findings WHERE job_id = 'bfjob'")
+    remaining = {r["id"] for r in await cur.fetchall()}
+    assert absent_a not in remaining and absent_b not in remaining
+    assert {other_page, keep_type, confirmed} <= remaining
+    assert len(remaining) == 4  # 3 条保留 + 1 条已聚合
+
+    cur = await test_db.execute(
+        "SELECT detail FROM audit_log WHERE job_id = 'bfjob' "
+        "AND action = 'blank_form_absence_folded'")
+    row = await cur.fetchone()
+    assert row is not None and "deleted=2" in row["detail"]
+
+
+@pytest.mark.asyncio
+async def test_persisted_blank_form_noop(test_db):
+    from core.pipeline.stage3_persisted import _collapse_persisted_blank_form
+
+    await _job(test_db, "bfnoop", total_pages=5)
+    keep = await _finding(test_db, "bfnoop", 5, "批号不一致。",
+                          ftype="batch_inconsistency")
+    assert await _collapse_persisted_blank_form(test_db, "bfnoop", []) \
+        == {"deleted": 0}
+    assert await _collapse_persisted_blank_form(test_db, "bfnoop", [5]) \
+        == {"deleted": 0}
+    cur = await test_db.execute(
+        "SELECT COUNT(*) AS n FROM findings WHERE job_id = 'bfnoop'")
+    assert (await cur.fetchone())["n"] == 1
+    assert keep  # 保留行存在（上面 COUNT 已断言）

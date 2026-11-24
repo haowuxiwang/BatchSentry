@@ -18,6 +18,7 @@ core 后，stage3 写库与 api 读库共享同一实现。
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import date
 from typing import NamedTuple
@@ -915,6 +916,57 @@ EVIDENCE_STRENGTH_ABSENT = "absent"
 #: `signature_unreadable` 不是"记录缺陷"，而是"笔迹辨认不可靠、无法排除
 #: 同一人复核"；把它摆在主清单等于把"看不清"当成确定性结论。
 MANUAL_ONLY_TYPES: frozenset[str] = frozenset({"signature_unreadable"})
+
+
+def _aggregate_meta_obj(raw: object) -> dict | None:
+    """`aggregate_meta` 列 → dict（已解析的 dict 直通；坏 JSON 安全退化为 None）。"""
+    if isinstance(raw, str):
+        if not raw:
+            return None
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    return raw if isinstance(raw, dict) else None
+
+
+def aggregate_scope(raw: object) -> str | None:
+    """读取聚合摘要的归属面（``document`` / ``page``）；非摘要返回 None。
+
+    入参可以是已解析的 dict，也可以是 `findings.aggregate_meta` 列的原始
+    JSON 字符串（历史脏数据安全退化）。SSR、AJAX、报告三处共用这一个判据 ——
+    否则"全份记录"摘要会在某个出口重新挂回某一页。
+    """
+    meta = _aggregate_meta_obj(raw)
+    if not meta:
+        return None
+    scope = meta.get("scope")
+    return str(scope) if scope else None
+
+
+def is_document_scope(finding: dict) -> bool:
+    """该条是否是**文档级**摘要（跨页汇总，不属于任何单页）。
+
+    新行直接读 `aggregate_meta.scope`。**历史行**（W1 早期/自指摘要）没有
+    `scope` 键或整列为空 —— 它们由 `aggregated` 标记 + `ocr_text` 里的
+    机器前缀识别：同页合并显式写着 `scope=page`，其余 `aggregated …` 摘要
+    都是文档级。判据仍是结构化字段（`ocr_text` 由本仓库生成），不是描述文案。
+    """
+    if not isinstance(finding, dict):
+        return False
+    scope = aggregate_scope(finding.get("aggregate_meta"))
+    if scope is not None:
+        return scope == "document"
+    marker = str(finding.get("ocr_text") or "").strip()
+    return marker.startswith("aggregated ") and "scope=page" not in marker
+
+
+def is_readability_summary(finding: dict) -> bool:
+    """该条是否是「工具可读性」摘要（手写/勾选未识别，不计为记录缺陷）。"""
+    if not isinstance(finding, dict):
+        return False
+    meta = _aggregate_meta_obj(finding.get("aggregate_meta"))
+    return bool(meta and meta.get("readability"))
 
 
 def needs_manual_check(finding: dict) -> bool:

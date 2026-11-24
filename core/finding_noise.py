@@ -121,14 +121,19 @@ def _self_ref_summary(kind: str, items: list[dict]) -> dict:
         "severity": "info",
         "description": (
             f"全份记录共 {len(items)} 处「{label}」提示（涉及 {len(pages)} 页："
-            f"第 {sample} 页{more}）。这是**工具可读性**提示而非记录缺陷，"
-            f"已聚合为一条供整体参考；逐页明细见附加信息。"
+            f"第 {sample} 页{more}）。这是**工具可读性**提示（手写体/低置信度），"
+            f"不计为记录缺陷；如需确认请对照 PDF 原页。"
+            f"已聚合为一条供整体参考，逐页明细见附加信息。"
         ),
         "ocr_text": f"aggregated kind={kind} count={len(items)} pages={pages}",
         "operator": "",
         "source": "rule",
         "aggregated": True,
         "page_list": pages,
+        # scope=document + readability：复核页据此把它放进"全份记录"区、
+        # 显示"可读性提示"徽标，而不是挂在第 5 页的"本页问题"里。
+        "aggregate_meta": _aggregate_meta(
+            kind, items, pages, len(items), scope="document", readability=True),
     }
 
 
@@ -249,6 +254,9 @@ def completeness_family(finding: dict) -> str | None:
     新增家族见 ``COMPLETENESS_FAMILIES``。
     """
     if (finding.get("type") or "") != "completeness":
+        return None
+    # 已聚合的摘要不得再次聚合（双重折叠会把"全份记录共 N 处"再算一轮）。
+    if finding.get("aggregated"):
         return None
     # 高价值信号永不折叠：关键参数证据点、critical。
     if finding.get(AGG_CAUSE) in _NO_NOISE_CAUSES:
@@ -472,12 +480,19 @@ _MEMBER_LIMIT = 200
 
 
 def _aggregate_meta(kind: str, items: list[dict], pages: list[int],
-                    count: int) -> dict:
+                    count: int, *, scope: str = "document",
+                    readability: bool = False) -> dict:
     """构造可展开的成员明细（家族/条数/页清单/每页条数/成员原文）。
 
     折叠不等于删除：摘要卡片本身只给整体数字，复核员展开后仍能看到
     每一条来自哪一页、原文是什么。``count`` 与 ``len(members)`` 可能不等
     （超过 ``_MEMBER_LIMIT`` 时截断），用 ``members_truncated`` 显式标注。
+
+    ``scope`` 决定这条摘要的归属面（``document`` = 全份记录，``page`` = 同页
+    合并）。复核页据此把文档级摘要从"本页问题清单"里拆出去 —— 否则一条
+    「全份记录共 68 处」会挂在某个具体页号下，读者会以为这 68 处都在这一页。
+    ``readability`` 标记"工具可读性"提示（手写/勾选未识别），这类条目不计为
+    记录缺陷，前端据此显示独立徽标。
     """
     page_counts: dict[str, int] = {}
     for f in items:
@@ -495,6 +510,8 @@ def _aggregate_meta(kind: str, items: list[dict], pages: list[int],
     ]
     return {
         "family": kind,
+        "scope": scope,
+        "readability": readability,
         "count": count,
         "pages": pages,
         "page_counts": page_counts,
@@ -537,17 +554,18 @@ def _summary_for(kind: str, count: int, pages: list[int],
         "description": (
             f"全份记录共 {count} 处同类问题：{label}"
             f"（涉及 {len(pages)} 页：第 {sample} 页{more}）。"
-            f"该类问题在本份记录中广泛出现，属模板/结构化抽取层面的共性问题，"
-            f"已聚合为一条供整体核查，明细页清单见附加信息。"
+            f"该类问题在整份记录中广泛出现，已聚合为一条供整体核查；"
+            f"不计入单页问题数，逐页明细见附加信息。"
         ),
-        "ocr_text": f"aggregated kind={kind} count={count} pages={pages}",
+        "ocr_text": f"aggregated scope=document kind={kind} count={count} pages={pages}",
         "operator": "",
         "source": "rule",
         # B12-2：摘要继承成员一致的证据强度（None ⇒ 留在主清单）
         "evidence_strength": evidence_strength,
         "aggregated": True,
         "page_list": pages,
-        "aggregate_meta": _aggregate_meta(kind, members or [], pages, count),
+        "aggregate_meta": _aggregate_meta(
+            kind, members or [], pages, count, scope="document"),
     }
 
 
@@ -571,7 +589,8 @@ def _page_summary_for(kind: str, page: int, items: list[dict],
         "evidence_strength": evidence_strength,
         "aggregated": True,
         "page_list": [page],
-        "aggregate_meta": _aggregate_meta(kind, items, [page], len(items)),
+        "aggregate_meta": _aggregate_meta(
+            kind, items, [page], len(items), scope="page"),
     }
 
 
@@ -669,6 +688,9 @@ def _doc_fact_summary(kind: str, items: list[dict], *, current_year: int) -> dic
         "source": "rule",
         "aggregated": True,
         "page_list": pages,
+        # 同为文档级事实：复核页把它放进"全份记录"区，不挂到 pages[0] 的
+        # "本页问题"里（否则读者会把跨页事实读成某一页的缺陷）。
+        "aggregate_meta": _aggregate_meta(kind, items, pages, len(items)),
     }
 
 
@@ -778,6 +800,7 @@ def plan_document_level_collapse(
             "description": summary["description"],
             "severity": summary["severity"],
             "ocr_text": summary["ocr_text"],
+            "aggregate_meta": summary["aggregate_meta"],
             "guard_reason": f"{prior}；{merge_note}" if prior else merge_note,
         }
         plan["delete_ids"].extend(f.get("id") for f in others)

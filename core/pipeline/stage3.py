@@ -16,6 +16,7 @@ from core.pipeline.stage3_dedup import (
     _unreadable_signature_pages,
 )
 from core.pipeline.stage3_persisted import (
+    _collapse_persisted_blank_form,
     _collapse_persisted_completeness,
     _collapse_persisted_document_facts,
     _suppress_persisted_llm_noise,
@@ -163,6 +164,22 @@ async def _run_stage3_cross_analysis(
     # 收敛为一条陈述。**必须早于** completeness 降噪 —— 否则那两条会先被
     # 通用结构性缺失桶吞掉，文案就退回"某类缺失共 N 处"（丢失"模板级"语义）。
     findings, _doc_fact_report = reduce_document_level_facts(findings)
+    # P0（2026-11-24）：整份文档没有任何填写内容 ⇒ 逐页"未识别到/未填写"不是
+    # N 个独立缺陷，而是一个文档级事实（空白模板或整体未识别）。必须早于
+    # completeness 降噪：否则那些条目会先被拆进 time/operator/reviewer 等
+    # 家族摘要，复核员看到的是"5 类缺失共 128 处"，而不是"这份记录没填写"。
+    from core.blank_form import reduce_blank_form_noise
+    findings, _blank_report = reduce_blank_form_noise(
+        findings,
+        structured_by_page=_struct_by_page,
+        raw_by_page=_raw_by_page,
+    )
+    if _blank_report["folded"]:
+        logger.info(
+            f"[{job_id}] blank/unfilled form: {len(_blank_report['unfilled_pages'])}"
+            f"/{len(_blank_report['content_pages'])} 表单页无执行证据，"
+            f"折叠 {_blank_report['folded']} 条缺失类结论为一条文档级提示"
+        )
     # M2 降噪：completeness 结构性缺失的"抽取不确定降级 + 文档级聚合"。
     # 在 gmp_basis/kb_refs 富集**之前**执行 —— 只对精简后的集合做检索/映射，
     # 省掉数百条同质条目的无谓开销。审计可追溯（report 落 audit）。
@@ -171,6 +188,18 @@ async def _run_stage3_cross_analysis(
         flagged_pages=flagged_pages,
         total_pages=len(page_structures),
     )
+    # B12-x「unreadable ≠ missing」：证据不足的同族提示（勾选不可读、
+    # 只识别到日期没有姓名、签名笔迹无法辨认）折叠为文档级可读性摘要。
+    # 必须晚于 completeness 降噪：那些家族若已达整单门槛，已由上面折成
+    # "全份记录"摘要，这里只收**未覆盖**的家族（避免二次聚合）。
+    from core.readability import reduce_readability_noise
+    findings, _readability_report = reduce_readability_noise(findings)
+    if _readability_report["aggregated_total"]:
+        logger.info(
+            f"[{job_id}] readability noise reduced: "
+            f"aggregated={_readability_report['aggregated_total']} "
+            f"({list(_readability_report['aggregated'])})"
+        )
     if _self_ref_report["aggregated_total"]:
         logger.info(
             f"[{job_id}] self-referential noise reduced: "
@@ -441,6 +470,11 @@ async def _run_stage3_cross_analysis(
     await _collapse_persisted_document_facts(db, job_id)
     # R133：同病根的第二处 —— 已落库 llm 行不受 Stage 3 内存护栏约束。
     await _suppress_persisted_llm_noise(db, job_id)
+    # P0（2026-11-24）：空白模板页的 LLM「缺失」结论在 Stage 2 已落库，
+    # 内存路径看不见 ⇒ 先清理这些行，再让 W1 折叠其它页的模板级缺口。
+    await _collapse_persisted_blank_form(
+        db, job_id, _blank_report["unfilled_pages"]
+    )
     # W1：LLM 页级 completeness（签名/日期/版本/空白行）在 Stage 2 已落库，
     # 内存路径看不见 ⇒ 必须在这一层做同页/整单折叠，否则主清单噪声不变。
     await _collapse_persisted_completeness(

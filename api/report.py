@@ -545,8 +545,13 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
     # B12-2：主清单与「需人工核对」集合在此分流（读侧唯一入口，见
     # core.finding_quality.split_manual_check）。证据不足的条目**不删除** ——
     # 报告附录仍逐条列出，只是不再混进主问题清单的结论里。
-    from core.finding_quality import split_manual_check
+    from core.finding_quality import is_document_scope, split_manual_check
     findings, manual_check = split_manual_check(findings)
+    # 文档级摘要（跨页汇总）单列一节：它们的 `page` 只是落库锚点，写的是
+    # "全份记录共 N 处"。逐条印在 "**第5页**" 下会把跨页事实读成单页缺陷。
+    doc_scope = [f for f in findings + manual_check if is_document_scope(f)]
+    findings = [f for f in findings if not is_document_scope(f)]
+    manual_check = [f for f in manual_check if not is_document_scope(f)]
     SeverityIcon = {"critical": "🔴", "warning": "🟡", "info": "🔵"}
     StatusIcon = {
         "pending": "⏳",
@@ -581,9 +586,10 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
         f"- **总页数**: {total_pages}",
         f"- **生成时间**: {now}",
         f"- **Job ID**: {job['id']}",
-        f"- **总 Findings**: {len(findings) + len(manual_check)}"
-        + (f"（主清单 {len(findings)} 条 + 需人工核对 {len(manual_check)} 条）"
-           if manual_check else ""),
+        f"- **总 Findings**: {len(findings) + len(manual_check) + len(doc_scope)}"
+        + (f"（主清单 {len(findings)} 条 + 需人工核对 {len(manual_check)} 条"
+           f"{f' + 全份记录 {len(doc_scope)} 条' if doc_scope else ''}）"
+           if manual_check or doc_scope else ""),
     ]
     if failed_pages:
         lines.append(
@@ -609,7 +615,7 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
 
     # 空报告文案：无 findings 时明确告知"未发现问题"，而不是只输出
     # 空分组（复核者导出空报告会困惑是否数据丢失）
-    if not findings and not manual_check:
+    if not findings and not manual_check and not doc_scope:
         lines.append("## Findings 列表")
         lines.append("")
         lines.append("未发现问题。")
@@ -637,6 +643,21 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
     if not findings:
         lines.append("主问题清单未发现问题。")
         lines.append("")
+
+    # 全份记录（跨页汇总）：单列一节，不按"第 N 页"归因。
+    if doc_scope:
+        from core.finding_quality import is_readability_summary
+        lines.append("### 全份记录（跨页汇总，不计入单页）")
+        lines.append("")
+        for f in doc_scope:
+            st_icon = StatusIcon.get(f["status"], "")
+            flag = "（可读性提示，不计为记录缺陷）" if is_readability_summary(f) else ""
+            lines.append(
+                f"- `{esc(f['type'])}` {SeverityIcon.get(f['severity'], '')} "
+                f"{st_icon} {zh_finding_status(f['status'])}{flag}"
+            )
+            lines.append(f"  - {esc(f['description'])}")
+            lines.append("")
 
     # Group by severity
     for sev in ["critical", "warning", "info"]:

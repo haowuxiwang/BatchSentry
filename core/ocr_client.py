@@ -114,6 +114,22 @@ def is_congestion_error(err: object) -> bool:
     return any(m.lower() in lowered for m in _CONGESTION_MARKERS)
 
 
+#: Paddle 异步任务**终态 failed** 里的瞬时信号（2026-11-24 实测 doc02）：
+#: 13 页作业在 21s 后被远端置为 failed，`errorMsg` 是
+#: 「OCR服务请求失败，状态码 500」；同轮 `force=1` 重提即成功。
+#: 这类失败与「提交被拒」不同 —— 整单重提一次通常可恢复。
+#: **认证/参数错（401/400）不匹配**，绝不重试。
+_TRANSIENT_TASK_RE = re.compile(
+    r"状态码\s*5\d\d|服务请求失败|internal server error|bad gateway",
+    re.IGNORECASE,
+)
+
+
+def is_transient_ocr_failure(err: object) -> bool:
+    """整单 OCR 失败是否值得**重新提交一次**（瞬时上游故障）。"""
+    return bool(_TRANSIENT_TASK_RE.search(str(err or "")))
+
+
 def submit_pdf(pdf_path: str, retries: int = 3) -> str:
     """Submit a PDF to PaddleOCR-VL async API, return job_id."""
     cfg = config["paddle_ocr"]
@@ -484,28 +500,49 @@ def run_ocr(
     job_id: 应用层 job id — 仅用于日志前缀（本模块所有日志自动带
     [job_id]），便于从 pipeline.log 反查某个 job 的 OCR 全流程。
     cancel_check: 同步取消探针，透传 poll_job（见 OCRCancelled）。
+
+    P1-1（2026-11-24）：远端把**已提交的作业**置为 failed 且错误是瞬时
+    5xx（实测 doc02「OCR服务请求失败，状态码 500」）时，整单重提一次。
+    只重试 `is_transient_ocr_failure` 判定的瞬时故障 —— 认证/参数错、
+    用户取消、轮询超时一律原样抛出（重试无收益且会翻倍等待）。
     """
     if job_id:
         _token = ocr_job_id_var.set(job_id)
     try:
-        paddle_job_id = submit_pdf(pdf_path)
-        # 大文档按页数扩展轮询预算（e2e 实证 51 页 600s 超时）
-        timeout_s = poll_timeout_for(pdf_path)
-        poll_response = poll_job(
-            paddle_job_id,
-            progress_callback=progress_callback,
-            timeout_s=timeout_s,
-            cancel_check=cancel_check,
-        )
-        # pdf_path 透传（与 MinerU 签名对齐；Paddle 解析暂不用它，留给
-        # 后续页数对齐校验扩展）
-        pages = download_result(poll_response, pdf_path=pdf_path)
-        if not pages:
-            # download_result 现在应在空结果时抛异常，此处为防御性兜底
-            logger.warning(
-                f"OCR returned 0 pages for job_id={paddle_job_id} (defensive check)"
-            )
+        attempts = 2
+        for attempt in range(1, attempts + 1):
+            try:
+                paddle_job_id = submit_pdf(pdf_path)
+                # 大文档按页数扩展轮询预算（e2e 实证 51 页 600s 超时）
+                timeout_s = poll_timeout_for(pdf_path)
+                poll_response = poll_job(
+                    paddle_job_id,
+                    progress_callback=progress_callback,
+                    timeout_s=timeout_s,
+                    cancel_check=cancel_check,
+                )
+                # pdf_path 透传（与 MinerU 签名对齐；Paddle 解析暂不用它，留给
+                # 后续页数对齐校验扩展）
+                pages = download_result(poll_response, pdf_path=pdf_path)
+                if not pages:
+                    # download_result 现在应在空结果时抛异常，此处为防御性兜底
+                    logger.warning(
+                        f"OCR returned 0 pages for job_id={paddle_job_id} "
+                        f"(defensive check)"
+                    )
+                return pages
+            except OCRCancelled:
+                raise
+            except Exception as e:
+                if attempt >= attempts or not is_transient_ocr_failure(e):
+                    raise
+                logger.warning(
+                    f"OCR 瞬时失败（{redact_urls(str(e))[:200]}）"
+                    f"⇒ 第 {attempt + 1} 次整单重提（上限 {attempts} 次）"
+                )
+                time.sleep(10)
+        raise RuntimeError("OCR 重试链异常退出")  # pragma: no cover
     finally:
         if job_id:
             ocr_job_id_var.reset(_token)
-    return pages
+

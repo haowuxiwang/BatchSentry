@@ -65,20 +65,25 @@ def load(job_id: str | None, db_path: str | None):
 
     flagged: set[int] = set()
     total_pages = 0
+    structured_by_page: dict = {}
+    raw_by_page: dict = {}
     for r in con.execute(
-        "SELECT page, structured_json FROM page_cache WHERE job_id=? ORDER BY page",
+        "SELECT page, structured_json, raw_html FROM page_cache WHERE job_id=? ORDER BY page",
         (job_id,),
     ):
         total_pages += 1
+        raw_by_page[r["page"]] = r["raw_html"] or ""
         if not r["structured_json"]:
             continue
         try:
             data = json.loads(r["structured_json"])
         except json.JSONDecodeError:
             continue
+        structured_by_page[r["page"]] = data
         if page_is_flagged(data):
             flagged.add(r["page"])
-    return job_id, findings, flagged, total_pages
+    return (job_id, findings, flagged, total_pages,
+            structured_by_page, raw_by_page)
 
 
 def summarize(findings: list[dict]) -> dict:
@@ -101,22 +106,41 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
-    job_id, findings, flagged, total_pages = load(args.job, args.db)
+    job_id, findings, flagged, total_pages, structured_by_page, raw_by_page = \
+        load(args.job, args.db)
     before = summarize(findings)
 
+    from core.blank_form import (
+        content_pages,
+        reduce_blank_form_noise,
+        unfilled_pages,
+    )
     from core.finding_noise import (
         reduce_completeness_noise,
         reduce_self_referential_noise,
     )
 
-    stage1, r1_report = reduce_self_referential_noise(findings)
+    # P0（2026-11-24）：空白模板页上的"缺失"结论折叠 —— 与 stage3 同一条链路。
+    stage0, blank_report = reduce_blank_form_noise(
+        findings,
+        structured_by_page=structured_by_page,
+        raw_by_page=raw_by_page,
+    )
+    stage1, r1_report = reduce_self_referential_noise(stage0)
     after, m2_report = reduce_completeness_noise(
         stage1, flagged_pages=flagged, total_pages=total_pages
     )
-    mid = summarize(stage1)
+    mid = summarize(stage0)
+    r1 = summarize(stage1)
     final = summarize(after)
 
+    content = content_pages(structured_by_page)
+    unfilled = unfilled_pages(structured_by_page, raw_by_page)
     print(f"job={job_id}  页数={total_pages}  带完整性告警页={len(flagged)}")
+    print(f"  空白模板判定：表单页 {len(content)}，无执行证据 {len(unfilled)}"
+          f"（{len(unfilled) / max(1, len(content)):.0%}）"
+          f"{' ⇒ 文档级折叠' if blank_report['folded'] else ' ⇒ 未达门槛，不折叠'}"
+          f"，折叠缺失类结论 {blank_report['folded']} 条")
     # 口径披露（防误读）：写入期（stage3）已对**新** job 施加 R1+M2 ⇒ 新 job 的
     # 重放增量≈0；只有"写入期降噪之前"的旧 job 才会显出大幅下降。**别把重放增量
     # 读成"当前线上降噪幅度"** —— 见 docs/PROJECT_PITFALLS.md §五十七。
@@ -130,29 +154,33 @@ def main(argv: list[str] | None = None) -> int:
               "重放增量偏大；**不得**读成当前线上降噪幅度。")
     print(f"\n──── 原始 ────\n  total={before['total']}  {before['by_severity']}"
           f"  噪声占比={before['noise_share']:.1%}")
-    print(f"\n──── R1 自指元噪声聚合后 ────\n  total={mid['total']}"
+    print(f"\n──── 空白模板折叠后 ────\n  total={mid['total']}"
           f"  (-{before['total'] - mid['total']}, "
+          f"折叠 {blank_report['folded']} 条缺失类结论 → "
+          f"{1 if blank_report['notice'] else 0} 条文档级提示)")
+    print(f"\n──── R1 自指元噪声聚合后 ────\n  total={r1['total']}"
+          f"  (-{mid['total'] - r1['total']}, "
           f"聚合 {r1_report['aggregated_total']} 条 → {len(r1_report['aggregated'])} 条摘要)"
-          f"  噪声占比={mid['noise_share']:.1%}")
+          f"  噪声占比={r1['noise_share']:.1%}")
     print(f"\n──── 再叠加 M2 completeness 降噪后 ────\n  total={final['total']}"
-          f"  (-{mid['total'] - final['total']}, "
+          f"  (-{r1['total'] - final['total']}, "
           f"聚合 {m2_report['aggregated_total']} 条, "
           f"降级 {m2_report['downgraded_extraction_uncertain']} 条)"
           f"  噪声占比={final['noise_share']:.1%}")
     print(f"\n  净效果：{before['total']} → {final['total']}"
           f"  ({(final['total'] - before['total']) / max(1, before['total']):+.1%})")
 
-    print(f"\n{'type':<26}{'原始':>7}{'R1后':>7}{'最终':>7}{'净变化':>8}")
+    print(f"\n{'type':<26}{'原始':>7}{'空模板':>7}{'R1后':>7}{'最终':>7}{'净变化':>8}")
     for t in sorted(set(before["by_type"]) | set(final["by_type"])):
-        x, y, z = (before["by_type"].get(t, 0), mid["by_type"].get(t, 0),
-                   final["by_type"].get(t, 0))
-        print(f"{t:<26}{x:>7}{y:>7}{z:>7}{z - x:>+8}")
+        x, w, y, z = (before["by_type"].get(t, 0), mid["by_type"].get(t, 0),
+                      r1["by_type"].get(t, 0), final["by_type"].get(t, 0))
+        print(f"{t:<26}{x:>7}{w:>7}{y:>7}{z:>7}{z - x:>+8}")
 
-    print(f"\n{'severity':<26}{'原始':>7}{'R1后':>7}{'最终':>7}{'净变化':>8}")
+    print(f"\n{'severity':<26}{'原始':>7}{'空模板':>7}{'R1后':>7}{'最终':>7}{'净变化':>8}")
     for s in ("critical", "warning", "info"):
-        x, y, z = (before["by_severity"].get(s, 0), mid["by_severity"].get(s, 0),
-                   final["by_severity"].get(s, 0))
-        print(f"{s:<26}{x:>7}{y:>7}{z:>7}{z - x:>+8}")
+        x, w, y, z = (before["by_severity"].get(s, 0), mid["by_severity"].get(s, 0),
+                      r1["by_severity"].get(s, 0), final["by_severity"].get(s, 0))
+        print(f"{s:<26}{x:>7}{w:>7}{y:>7}{z:>7}{z - x:>+8}")
 
     # 证据不丢失核对：原始出现过的页，降噪后仍必须"有据可查" ——
     # 要么该页仍有逐条 finding，要么它落在某个聚合摘要的 page_list 里。
@@ -185,8 +213,10 @@ def main(argv: list[str] | None = None) -> int:
                 "pages": total_pages,
                 "flagged_pages": sorted(flagged),
                 "before": before,
-                "after_r1": mid,
+                "after_blank_form": mid,
+                "after_r1": r1,
                 "final": final,
+                "blank_form_report": blank_report,
                 "r1_report": r1_report,
                 "m2_report": m2_report,
                 "guardrails": {"weakened_types": bad, "critical_ok": crit_ok},

@@ -917,18 +917,13 @@ async def review_page(job_id: str, request: Request, page: int = 1):
             severity_counts[sev] += 1
 
     # Per-page finding counts (for left sidebar page navigation markers)
-    cursor = await db.execute(
-        "SELECT page, severity, COUNT(*) as cnt FROM findings WHERE job_id = ? GROUP BY page, severity",
-        (job_id,),
-    )
-    page_finding_counts: dict[int, dict] = {}
-    for r in await cursor.fetchall():
-        p = r["page"]
-        page_finding_counts.setdefault(p, {"critical": 0, "warning": 0, "info": 0, "total": 0})
-        sev = r["severity"]
-        if sev in page_finding_counts[p]:
-            page_finding_counts[p][sev] += r["cnt"]
-        page_finding_counts[p]["total"] += r["cnt"]
+    # 与 SSE 圆点共用同一实现（`api.jobs.page_image._page_finding_counts`）：
+    # 文档级摘要（"全份记录共 N 处"）锚在 pages[0]，但不属于该页 —— 两边若
+    # 各写一套，运行中与刷新后的每页计数会不一致。
+    from core.finding_quality import is_document_scope
+    from api.jobs.page_image import _page_finding_counts
+
+    page_finding_counts = await _page_finding_counts(db, job_id)
 
     # Parse failed_pages —— 与 JSON 接口共用同一解析器（api/jobs/status.py），
     # 避免同一列在 SSR 与 API 两处各有一套降级规则（仓库约定：可见性字段
@@ -944,6 +939,10 @@ async def review_page(job_id: str, request: Request, page: int = 1):
     # 计算，SSR 与 AJAX 共用同一函数（前端不各持映射表）。
     attach_review_tier(findings)
     tier_count = tier_counts(findings)
+    # 文档级摘要（跨页汇总）与"本页问题清单"分开渲染：一条「全份记录共 68 处」
+    # 挂在第 5 页下会被读成"这 68 处都在第 5 页"。判据单源在 core.finding_quality。
+    doc_scope_findings = [f for f in findings if is_document_scope(f)]
+    findings = [f for f in findings if not is_document_scope(f)]
     # B12-2：证据不足（未识别到签名/勾选）的条目与主清单分流。SSR 必须与
     # AJAX/报告用同一 core 判据 —— 否则首屏会把"没读到"当"记录缺失"展示。
     from core.finding_quality import group_findings, split_manual_check
@@ -980,6 +979,9 @@ async def review_page(job_id: str, request: Request, page: int = 1):
         "ocr_raw_html": raw_html,
         "ocr_diagnostics": ocr_diagnostics,
         "findings": findings,
+        # 文档级摘要（全份记录），单独置顶渲染；不计入本页与侧边栏计数
+        "doc_scope_findings": doc_scope_findings,
+        "doc_scope_count": len(doc_scope_findings),
         # P0-2：同页同类型聚合组（顺序 = findings 首次出现顺序）
         "finding_groups": finding_groups,
         # B12-2：只进「需人工核对」折叠区（不删除；独立计数）

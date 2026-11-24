@@ -546,6 +546,9 @@
                                     <!-- 第一行: type + 状态点（类似 Linear issue row）-->
                                     <div class="flex items-center gap-2 mb-0.5">
                                         <span class="text-body font-medium text-foreground">{{ type_zh.get(f.type, f.type) }}</span>
+                                        {% if f.aggregate_meta and f.aggregate_meta.readability %}
+                                        <span class="text-meta px-1 py-0.5 rounded bg-info/10 text-info" title="工具可读性提示：手写/勾选 OCR 未能识别，不计为记录缺陷">可读性提示</span>
+                                        {% endif %}
                                         {% if f.status != 'pending' %}
                                         <span class="text-meta text-muted-foreground">· {{ status_zh.get(f.status, f.status) }}</span>
                                         {% endif %}
@@ -659,6 +662,22 @@
                             </div>
                         </div>
                     {% endmacro %}
+                    {# 文档级摘要（全份记录）：与"本页问题"分开。一条「全份记录共
+                       68 处」挂在第 5 页下会被读成"这 68 处都在第 5 页" —— 它不是
+                       本页的独立问题，而是跨页汇总。判据来自 aggregate_meta.scope，
+                       不计入本页条目数与侧边栏计数。 #}
+                    {% if doc_scope_findings %}
+                    <details id="doc-scope-findings" class="border-b border-border py-2 px-1" open>
+                        <summary class="cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">
+                            全份记录（{{ doc_scope_count }} 条跨页汇总 · 不计入本页）
+                        </summary>
+                        <p class="mt-1 text-meta text-muted-foreground leading-relaxed">
+                            以下条目的范围是<strong class="text-foreground">整份记录</strong>（同一事实在多个页面重复出现），
+                            不是当前第 {{ page }} 页的独立问题；逐页明细见各条的「聚合明细」。
+                        </p>
+                        {% for f in doc_scope_findings %}{{ finding_card(f, loop.index0) }}{% endfor %}
+                    </details>
+                    {% endif %}
                     {% if findings %}
                         {% for g in finding_groups %}
                         {% if g['items'] | length > 1 %}
@@ -750,7 +769,7 @@
                         {% endfor %}
                     </details>
                     {% endif %}
-                    {% if not findings and not manual_findings %}
+                    {% if not findings and not manual_findings and not doc_scope_findings %}
                     {% if page_parse_error %}
                         {# #136：解析失败的页**不得**显示"本页无问题" —— 那会让
                            "分析失败"与"确实合规"在视觉上完全相同（GMP 假阴性）。

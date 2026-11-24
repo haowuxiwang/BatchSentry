@@ -177,6 +177,15 @@ devlogs/
 #    这条是门禁 `no_pii_in_tracked_files` 抓出来的（手工脱敏时漏了它）。
 /*.docx
 
+# 真实批记录投放目录（用户本地标注素材，禁止入库/入包）。
+# ⚠️ 整目录忽略，不写具体文件名（同上方"申报材料"的理由）。
+#    单个文件已由 `/*.pdf`、`/*.docx` 覆盖，但 `.doc` 只挡了 `docs/*.doc`
+#    （第一层），`docs/batch/` 下的 .doc/.xlsx/扫描件都没有规则 —— 实测
+#    `git check-ignore` 返回未命中，一次 `git add -A` 就会把第三方企业
+#    产品名/批号/表单编号推上 GitHub。判据由
+#    `tests/unit/test_repo_hygiene.py::TestSensitiveDataDrops` 行为化锁定。
+docs/batch/
+
 # 外部工具产物：@tencent/slidep 以 **cwd** 为落点写 slidep.log ⇒ 在本仓库根
 # 生成 .slidep/。实测（2026-10-15）：该目录仅含 slidep.log，靠第 81 行 `*.log`
 # 侥幸被忽略；一旦工具写入非 .log 文件，`git status` 会立刻冒出 `?? .slidep/`

@@ -245,6 +245,72 @@ async def _suppress_persisted_llm_noise(db, job_id: str) -> dict:
     return {"deleted": len(drop)}
 
 
+async def _collapse_persisted_blank_form(
+    db, job_id: str, pages: list[int],
+) -> dict:
+    """清理**空白模板页**上已落库的 LLM「缺失」结论（P0，2026-11-24）。
+
+    为什么必须在库上做：`llm_page` 在 Stage 2 已入库，Stage 3 内存里的
+    `reduce_blank_form_noise` 看不到它们 —— 与 0-64 / W1 同一病根。
+
+    只删**无执行证据的表单页**（页清单由 `core.blank_form.unfilled_pages`
+    算出，判据唯一）上、**断言"没填/没识别"**的 `completeness` 行；批号
+    不一致、参数超差等实质结论不受影响（`is_absence_claim` 排除）。
+    只动 pending 行（人工已裁决的结论是审计证据，绝不改写）。
+
+    折叠 ≠ 静默删除：删除条数、页清单与原文样例写入 `audit_log`，且同一
+    事实上会保留一条文档级摘要（`reduce_blank_form_noise` 产出）。
+    """
+    from core.blank_form import is_absence_claim
+    from core.pipeline import db_lock
+
+    pages = sorted({int(p) for p in (pages or [])})
+    if not pages:
+        return {"deleted": 0}
+    marks = ",".join("?" * len(pages))
+    cur = await db.execute(
+        f"SELECT id, page, type, description FROM findings WHERE job_id = ? "
+        f"AND page IN ({marks}) AND source IN ('llm_page', 'llm_cross') "
+        f"AND type = 'completeness' AND status = 'pending' "
+        # 已聚合/已收敛的行不再动：它们可能跨了空白页与非空白页，删掉会连
+        # 非空白页的证据一起丢失。
+        f"AND aggregate_meta IS NULL",
+        (job_id, *pages),
+    )
+    drop: dict[int, dict] = {}
+    for r in await cur.fetchall():
+        row = dict(r)
+        if is_absence_claim(row):
+            drop[row["id"]] = row
+    if not drop:
+        return {"deleted": 0}
+
+    by_page: dict[int, int] = {}
+    for row in drop.values():
+        by_page[row["page"]] = by_page.get(row["page"], 0) + 1
+    detail = [
+        {"page": row["page"], "description": str(row["description"] or "")[:120]}
+        for row in list(drop.values())[:40]
+    ]
+    async with db_lock:
+        for fid in drop:
+            await db.execute(
+                "DELETE FROM findings WHERE id = ? AND job_id = ?", (fid, job_id),
+            )
+        await db.commit()
+    await _audit_log(
+        db, job_id, "blank_form_absence_folded",
+        f"deleted={len(drop)} pages={sorted(by_page)} counts={by_page} — "
+        f"空白模板/无执行证据页上的 LLM 缺失类结论已折叠为文档级提示"
+        f"（原文样例见 detail）; detail={json.dumps(detail, ensure_ascii=False)}",
+    )
+    logger.info(
+        "[%s] DB: 空白模板页折叠 %d 条 LLM 缺失类结论（pages=%s）",
+        job_id, len(drop), sorted(by_page),
+    )
+    return {"deleted": len(drop), "by_page": by_page}
+
+
 async def _collapse_persisted_document_facts(db, job_id: str) -> dict:
     """把**已落库**的页级 LLM「文档级事实」收敛为一条（TODO 0-64）。
 
@@ -274,8 +340,9 @@ async def _collapse_persisted_document_facts(db, job_id: str) -> dict:
         for fid, cols in plan["update"].items():
             await db.execute(
                 "UPDATE findings SET description = ?, severity = ?, ocr_text = ?, "
-                "guard_reason = ? WHERE id = ? AND job_id = ?",
+                "aggregate_meta = ?, guard_reason = ? WHERE id = ? AND job_id = ?",
                 (cols["description"], cols["severity"], cols["ocr_text"],
+                 json.dumps(cols["aggregate_meta"], ensure_ascii=False),
                  cols["guard_reason"], fid, job_id),
             )
         if plan["delete_ids"]:

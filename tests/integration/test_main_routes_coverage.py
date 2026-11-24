@@ -128,6 +128,35 @@ class TestReviewPageFullRendering:
         assert r.status_code == 200
 
     @pytest.mark.asyncio
+    async def test_review_separates_document_scope_summary(self, client_with_full_job, test_db):
+        """文档级摘要（全份记录）不挂在"本页问题"下，也不计入本页圆点计数。"""
+        import json as _json
+
+        meta = {
+            "scope": "document", "readability": True,
+            "family": "checkbox_unreadable", "count": 5,
+            "pages": [1, 3], "page_counts": {"1": 3, "3": 2}, "members": [],
+        }
+        await test_db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, source, "
+            "description, status, aggregate_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "full-job", 1, "completeness", "info", "rule",
+                "全份记录共 5 处可读性提示：勾选/手绘标记无法判读（涉及 2 页：第 1、3 页）。",
+                "pending", _json.dumps(meta, ensure_ascii=False),
+            ),
+        )
+        await test_db.commit()
+        c, _ = client_with_full_job
+        r = await c.get("/jobs/full-job/review?page=1")
+        assert r.status_code == 200
+        assert "全份记录（1 条跨页汇总 · 不计入本页）" in r.text
+        assert "可读性提示" in r.text
+        # 页码圆点计数：第 1 页原有 critical + warning 两条，文档级摘要不计入
+        status = (await c.get("/api/jobs/full-job")).json()
+        assert status["page_finding_counts"]["1"]["total"] == 2
+
+    @pytest.mark.asyncio
     async def test_review_with_no_structured_json(self, client_with_full_job):
         """structured_json 为 NULL 的页应正常渲染（无矩阵）。"""
         c, _ = client_with_full_job

@@ -217,6 +217,30 @@ class TestGateWiresTheCheck:
         assert "没有产物入库" in res.detail
 
 
+class TestSensitiveDataDrops:
+    """真实批记录投放目录必须**整目录**被忽略（行为化，不读 .gitignore 文本）。
+
+    2026-11 实测：`docs/batch/` 下的 `.doc`（只有 `docs/*.doc` 挡第一层）、
+    `.xlsx`、扫描件都未命中忽略清单；目录里是第三方企业的产品名/批号/
+    表单编号。一次 `git add -A` 就会推上 GitHub，而远端是公开仓库。
+    """
+
+    @pytest.mark.parametrize("name", [
+        "__hygiene_probe__.doc",     # 只有 docs/*.doc 覆盖第一层，此处漏
+        "__hygiene_probe__.xlsx",
+        "__hygiene_probe__.tif",     # 证明是"整目录"忽略而非按扩展名
+    ])
+    def test_docs_batch_is_ignored(self, name: str):
+        path = f"docs/batch/{name}"
+        ignored = _ignored_paths([path])
+        if ignored is None:
+            pytest.skip("git check-ignore 不可用")
+        assert path in ignored, (
+            f"`{path}` 未被忽略 —— docs/batch/ 是真实批记录投放目录，"
+            f"必须整目录排除（禁止入库；远端为公开 repo）"
+        )
+
+
 class TestPredicateDoesNotOverMatch:
     """不变式 D：判定只看第一段路径，前缀不得过度匹配。"""
 
