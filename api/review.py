@@ -2,7 +2,8 @@
 import json
 import logging
 from typing import Optional, Any
-from fastapi import APIRouter, HTTPException, Form, Request
+from urllib.parse import urlencode
+from fastapi import APIRouter, Body, HTTPException, Form, Request
 
 from db.client import get_db
 from db.audit import insert_audit
@@ -11,6 +12,18 @@ from core.zh_map import zh_finding_type
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["review"])
+
+
+def _json_or_none(raw: object) -> Any:
+    """JSON 列 → 结构体；空/坏数据返回 None（读路径不得因脏行 500）。"""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        return json.loads(str(raw))
+    except (TypeError, ValueError):
+        return None
 
 # ── #8 字段级置信度 ────────────────────────────────────────────────────────
 # M2/T2.4：评分逻辑下沉 core.finding_quality（stage3 写入期落库 + 此处读取期
@@ -407,6 +420,10 @@ async def list_findings(
         )
     rows = await cursor.fetchall()
     findings = [dict(r) for r in rows]
+    # W1：聚合摘要的成员明细（JSON）→ 结构体。坏数据降级为 None，
+    # 不因一条历史脏行让整页清单 500。
+    for f in findings:
+        f["aggregate_meta"] = _json_or_none(f.get("aggregate_meta"))
 
     # 页级完整性警告标记（置信度扣分信号）— 一次批量载入。
     # P0-3 复用同一次查询带上 regions_json（区域级证据锚），避免为锚再多打
@@ -547,6 +564,122 @@ async def get_finding(job_id: str, finding_id: int, request: Request = None):
     item = attach_review_tier([dict(row)])[0]
     item["needs_manual_check"] = needs_manual_check(item)
     return item
+
+
+@router.get("/jobs/{job_id}/findings/{finding_id}/evidence")
+async def get_finding_evidence(
+    job_id: str, finding_id: int, request: Request = None
+):
+    """W2：单条 finding 的"证据并排"数据（只读，不改变判定）。
+
+    返回三块：
+    - ``crop``：区域级高 DPI 裁剪 URL（region_ref 可用时）；
+    - ``values``：从 ocr_text 确定性拆出的目标/规格/系统读数；
+    - ``structured``：page_cache.structured_json 中同名参数（找不到为 None）。
+
+    与列表端点同源地做本地请求守卫 + 区域锚推导；不返回服务器路径/密钥。
+    """
+    from core.security import is_local_request
+    if request is not None and not is_local_request(request):
+        raise HTTPException(403, "Forbidden (non-local request)")
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT * FROM findings WHERE id = ? AND job_id = ?", (finding_id, job_id)
+    )
+    row = await cursor.fetchone()
+    if not row:
+        raise HTTPException(404, "问题记录不存在")
+    finding = dict(row)
+    finding["aggregate_meta"] = _json_or_none(finding.get("aggregate_meta"))
+
+    page = finding.get("page")
+    page_total = None
+    structured = None
+    region_ref = None
+    if page is not None:
+        cur = await db.execute(
+            "SELECT structured_json, regions_json FROM page_cache "
+            "WHERE job_id = ? AND page = ?",
+            (job_id, page),
+        )
+        prow = await cur.fetchone()
+        if prow:
+            structured = _json_or_none(prow["structured_json"])
+            regions = _json_or_none(prow["regions_json"]) or {}
+            from core.pipeline.regions import region_anchor
+            region_ref = region_anchor(
+                f"{finding.get('description') or ''} "
+                f"{finding.get('ocr_text') or ''}",
+                regions,
+            )
+    cur = await db.execute("SELECT total_pages FROM jobs WHERE id = ?", (job_id,))
+    job_row = await cur.fetchone()
+    if job_row and job_row["total_pages"]:
+        page_total = int(job_row["total_pages"])
+
+    crop_url = None
+    bbox = (region_ref or {}).get("page_bbox")
+    if page is not None and isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        crop_url = (
+            f"/api/jobs/{job_id}/page/{page}/crop?"
+            + urlencode({"bbox": ",".join(f"{float(v):.6f}" for v in bbox)})
+        )
+
+    from core.finding_quality import attach_review_tier
+    item = attach_review_tier([finding])[0]
+    from core.review_evidence import build_evidence_payload
+    return build_evidence_payload(
+        item,
+        structured=structured if isinstance(structured, dict) else None,
+        region_ref=region_ref,
+        page_total=page_total,
+        crop_url=crop_url,
+        # W3 复读结果接入后在此返回；当前显式空列表，前端按"暂无复读"渲染。
+        reread=[],
+    )
+
+
+@router.post("/jobs/{job_id}/review-events")
+async def post_review_event(
+    job_id: str, payload: dict = Body(...), request: Request = None
+):
+    """前端复核事件埋点（W2-4）：目前只接受 ``evidence_open``。
+
+    只回答"复核员是否真的打开过证据、从打开到裁决隔了多久"，**不参与**
+    任何判定。写 audit_log 而不是新表：事件量与裁决同阶，审计链已有哈希，
+    无需再造一套存储。
+    """
+    from core.security import is_local_request
+    if request is not None and not is_local_request(request):
+        raise HTTPException(403, "Forbidden (non-local request)")
+    action = str(payload.get("action") or "")
+    if action != "evidence_open":
+        raise HTTPException(400, "仅支持 action=evidence_open")
+    raw_fid = payload.get("finding_id")
+    if raw_fid is None:
+        raise HTTPException(400, "finding_id 必须是整数")
+    try:
+        finding_id = int(raw_fid)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "finding_id 必须是整数")
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT page FROM findings WHERE id = ? AND job_id = ?",
+        (finding_id, job_id),
+    )
+    row = await cursor.fetchone()
+    if not row:
+        raise HTTPException(404, "问题记录不存在")
+    detail = json.dumps(
+        {"action": action, "finding_id": finding_id, "page": row["page"]},
+        ensure_ascii=False,
+    )
+    async with db_lock:
+        await insert_audit(
+            db, job_id, "evidence_open", detail=detail, finding_id=finding_id
+        )
+        await db.commit()
+    return {"ok": True}
 
 
 @router.post("/jobs/{job_id}/findings/{finding_id}")

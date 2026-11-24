@@ -556,6 +556,29 @@
                                     </div>
                                     <!-- 第二行: 描述 -->
                                     <p class="text-body text-muted-foreground leading-relaxed">{{ f.description | render_page_links(job_id) }}</p>
+                                    {# W1：整单/同页聚合摘要的可追溯明细。折叠不等于删除 ——
+                                       摘要给整体数字，展开后仍能看到每页、每条原文。 #}
+                                    {% if f.aggregate_meta %}
+                                    <details class="mt-1 group">
+                                        <summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">
+                                            聚合明细（{{ f.aggregate_meta.count }} 处 / {{ f.aggregate_meta.pages|length }} 页）
+                                        </summary>
+                                        <div class="mt-1 space-y-1 border-l-2 border-border pl-1.5">
+                                            <p class="text-meta text-muted-foreground">
+                                                涉及页：
+                                                {% for p in f.aggregate_meta.pages %}
+                                                <a href="/jobs/{{ job_id }}/review?page={{ p }}" class="underline decoration-dotted underline-offset-2 hover:text-foreground">第{{ p }}页</a>{% if not loop.last %} · {% endif %}
+                                                {% endfor %}
+                                            </p>
+                                            {% for m in f.aggregate_meta.members[:20] %}
+                                            <p class="text-meta text-muted-foreground leading-relaxed">第{{ m.page }}页 · {{ m.description }}</p>
+                                            {% endfor %}
+                                            {% if f.aggregate_meta.members_truncated %}
+                                            <p class="text-meta text-muted-foreground">… 仅显示前 20 条，完整成员明细见审计日志</p>
+                                            {% endif %}
+                                        </div>
+                                    </details>
+                                    {% endif %}
                                     {% if f.ocr_text %}
                                     <p class="text-meta text-muted-foreground font-mono mt-1 truncate">OCR：{{ f.ocr_text[:100] }}</p>
                                     {% endif %}
@@ -602,6 +625,16 @@
                                                 title="在左侧页面上高亮该问题所在的 OCR 版面区域（区域级定位，非单元格级）">
                                             定位原图
                                         </button>
+                                        {# W2：证据并排 —— 原页裁剪 + 结构化值同屏，避免翻 PDF。
+                                           聚合摘要没有单一裁剪区域，不显示此入口。 #}
+                                        {% if not f.aggregated %}
+                                        <span class="text-muted-foreground/30">·</span>
+                                        <button onclick="openFindingEvidence(event, {{ f.id }})"
+                                                class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground"
+                                                title="打开证据并排：左侧原页裁剪，右侧系统读数与结构化值">
+                                            证据并排
+                                        </button>
+                                        {% endif %}
                                     </div>
                                     {% endif %}
                                     {% if f.status == 'pending' %}
@@ -692,6 +725,15 @@
                                     <p class="text-body text-muted-foreground leading-relaxed">{{ f.description | render_page_links(job_id) }}</p>
                                     {% if f.ocr_text %}
                                     <p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="{{ f.ocr_text | e }}">证据：{{ f.ocr_text }}</p>
+                                    {% endif %}
+                                    {% if f.region_ref and not f.aggregated %}
+                                    <div class="mt-1.5">
+                                        <button onclick="openFindingEvidence(event, {{ f.id }})"
+                                                class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground"
+                                                title="打开证据并排：左侧原页裁剪，右侧系统读数与结构化值">
+                                            证据并排
+                                        </button>
+                                    </div>
                                     {% endif %}
                                     {% if f.status == 'pending' %}
                                     <div class="action-btns mt-1.5 flex items-center gap-2">
@@ -839,6 +881,30 @@
     {# R63 拆分：review.js 按职责拆为 8 个模块，defer 按依赖序加载 —
        review-state（命名空间）先行、共享件先于消费者、入口 review.js 最后。
        完整性由 tests/unit/test_review_js_modules.py 机检锁定。 #}
+    {# W2：证据并排抽屉。默认 hidden；打开时左侧高 DPI 裁剪、右侧结构化值，
+       复核员不用再翻 PDF。内容是 JS 渲染（全部经 esc 转义），无 SSR 注入。 #}
+    <div id="evidence-drawer" class="fixed inset-0 z-50 hidden" role="dialog"
+         aria-modal="true" aria-labelledby="evidence-title">
+        <div class="absolute inset-0 bg-foreground/20" onclick="closeFindingEvidence()"></div>
+        <aside class="absolute right-0 top-0 h-full w-full max-w-[900px] bg-background border-l border-border shadow-xl flex flex-col">
+            <header class="flex items-center gap-2 px-4 py-3 border-b border-border">
+                <h2 id="evidence-title" class="text-body font-medium text-foreground">证据并排</h2>
+                <span id="evidence-subtitle" class="text-meta text-muted-foreground"></span>
+                <button type="button" onclick="closeFindingEvidence()"
+                        class="ml-auto btn-press focus-ring text-meta text-muted-foreground hover:text-foreground"
+                        title="关闭（Esc）">关闭 Esc</button>
+            </header>
+            <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2">
+                <div id="evidence-crop-pane" class="min-h-0 overflow-auto border-b md:border-b-0 md:border-r border-border p-3">
+                    <p class="text-meta text-muted-foreground">正在加载原页裁剪 …</p>
+                </div>
+                <div id="evidence-meta-pane" class="min-h-0 overflow-auto p-4 space-y-3"></div>
+            </div>
+            <footer id="evidence-actions" class="flex items-center gap-2 px-4 py-3 border-t border-border">
+                <span class="text-meta text-muted-foreground">← / → 切换 · Enter 确认</span>
+            </footer>
+        </aside>
+    </div>
     <script src="/static/eta.js?v={{ asset_ver('eta.js') }}" defer></script>
     <script src="/static/status.js?v={{ asset_ver('status.js') }}" defer></script>
     <script src="/static/sse.js?v={{ asset_ver('sse.js') }}" defer></script>
@@ -850,6 +916,7 @@
     <script src="/static/review-pageview.js?v={{ asset_ver('review-pageview.js') }}" defer></script>
     <script src="/static/review-pageinfo.js?v={{ asset_ver('review-pageinfo.js') }}" defer></script>
     <script src="/static/review-findings.js?v={{ asset_ver('review-findings.js') }}" defer></script>
+    <script src="/static/review-evidence.js?v={{ asset_ver('review-evidence.js') }}" defer></script>
     <script src="/static/review-suppressions.js?v={{ asset_ver('review-suppressions.js') }}" defer></script>
     <script src="/static/review-progress.js?v={{ asset_ver('review-progress.js') }}" defer></script>
     <script src="/static/review-audit.js?v={{ asset_ver('review-audit.js') }}" defer></script>

@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS findings (
     raw_type TEXT,               -- v10: 归一前的原始 type（LLM 输出留痕；GMP 可追溯，仅在归一发生时写入）
     guard_reason TEXT,           -- v15: 收权/降级理由（**内部语**，供审计与"为什么改了结论"；绝不拼进 description）
     evidence_strength TEXT,      -- v18/B12-2: absent(确认空白) | unreadable(证据不足/未识别到)；NULL=未标注，按主清单处理
+    aggregate_meta TEXT,         -- v20/W1: 整单/同页聚合摘要的成员明细 JSON（family/count/pages/page_counts/members）
     created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
     reviewed_at TIMESTAMP,
     FOREIGN KEY (job_id) REFERENCES jobs(id)

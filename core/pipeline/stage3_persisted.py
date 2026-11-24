@@ -300,3 +300,75 @@ async def _collapse_persisted_document_facts(db, job_id: str) -> dict:
         f"{len(plan['groups'])} row(s)"
     )
     return plan
+
+
+async def _collapse_persisted_completeness(
+    db, job_id: str, *, total_pages: int | None = None,
+) -> dict:
+    """把**已落库**的 LLM 模板级 completeness 折叠为摘要（W1）。
+
+    与 `_collapse_persisted_document_facts` 同一形态：判据在
+    `core.finding_noise.plan_completeness_collapse`（纯函数），这里只执行
+    "改保留行 → 删多余行 → 落审计"。只动 pending 的 LLM 行；已裁决行与
+    规则行不动（规则行在内存路径已由 `reduce_completeness_noise` 治理）。
+    """
+    from core.finding_noise import plan_completeness_collapse
+    from core.pipeline import db_lock
+
+    if total_pages is None:
+        cursor = await db.execute(
+            "SELECT total_pages FROM jobs WHERE id = ?", (job_id,)
+        )
+        row = await cursor.fetchone()
+        total_pages = int(row["total_pages"]) if row and row["total_pages"] else None
+
+    cursor = await db.execute(
+        "SELECT id, page, type, severity, description, ocr_text, source, "
+        "status, evidence_strength, guard_reason, aggregate_meta "
+        "FROM findings WHERE job_id = ? AND type = 'completeness' "
+        "AND source IN ('llm_page', 'llm_cross')",
+        (job_id,),
+    )
+    plan = plan_completeness_collapse(
+        [dict(r) for r in await cursor.fetchall()],
+        total_pages=total_pages,
+    )
+    if not plan["update"]:
+        return plan
+    async with db_lock:
+        for fid, cols in plan["update"].items():
+            await db.execute(
+                "UPDATE findings SET page = ?, description = ?, severity = ?, "
+                "ocr_text = ?, evidence_strength = ?, aggregate_meta = ?, "
+                "guard_reason = ? WHERE id = ? AND job_id = ? AND status = 'pending'",
+                (
+                    cols["page"], cols["description"], cols["severity"],
+                    cols["ocr_text"], cols.get("evidence_strength"),
+                    json.dumps(cols["aggregate_meta"], ensure_ascii=False),
+                    cols["guard_reason"], fid, job_id,
+                ),
+            )
+        if plan["delete_ids"]:
+            # 与文档级事实同款兜底：执行与计划之间可能有人工裁决插入，
+            # SQL 再挡一次 status='pending'，绝不删复核结论。
+            for start in range(0, len(plan["delete_ids"]), 500):
+                chunk = plan["delete_ids"][start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                await db.execute(
+                    f"DELETE FROM findings WHERE job_id = ? AND status = 'pending' "
+                    f"AND id IN ({marks})",
+                    (job_id, *chunk),
+                )
+        await db.commit()
+    await _audit_log(
+        db, job_id, "completeness_aggregated",
+        f"merged={len(plan['delete_ids'])} "
+        f"groups={json.dumps(plan['groups'], ensure_ascii=False)} — 模板级"
+        f"完整性缺口同页/整单重复，已折叠为摘要并保留页清单与成员明细",
+    )
+    logger.info(
+        f"[{job_id}] completeness collapsed: "
+        f"{sum(g['count'] for g in plan['groups'].values())} rows → "
+        f"{len(plan['groups'])} row(s)"
+    )
+    return plan

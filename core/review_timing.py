@@ -91,6 +91,61 @@ def summarize_review_timing(
     }
 
 
+def summarize_evidence_usage(events: list[dict]) -> dict:
+    """证据并排使用情况（W2-4）：回答"点击快 ≠ 判断快"。
+
+    输入为 ``audit_log`` 中 action ∈ ``{evidence_open, finding_update}`` 的
+    事件（含 ``finding_id`` / ``created_at``）。口径：
+
+    - ``opens``：去重后"打开过证据"的 finding 数（同一 finding 多次打开算 1）；
+    - ``coverage``：裁决时**此前打开过该条证据**的比例（0~1）；
+    - ``median_open_to_decision_s``：打开 → 该条裁决的中位间隔（秒）；
+    - ``decisions_without_evidence``：未看证据直接裁决的条数 —— 只观察，
+      不判错（有些条目看整页更快）。
+
+    不做"打开时间戳晚于裁决"的配对（乱序/批量裁决/时钟回拨），直接忽略；
+    负数间隔钳 0，与 ``summarize_review_timing`` 同口径。
+    """
+    opens: dict[int, datetime] = {}
+    decisions: list[tuple[int, datetime]] = []
+    for ev in events:
+        ts = _parse_ts(ev.get("created_at"))
+        if ts is None:
+            continue
+        raw_fid = ev.get("finding_id")
+        if raw_fid is None:
+            continue
+        try:
+            fid = int(raw_fid)
+        except (TypeError, ValueError):
+            continue
+        action = str(ev.get("action") or "")
+        if action == "evidence_open":
+            # 只记首次打开：多次放大/切换不应拉长"判断耗时"。
+            if fid not in opens or ts < opens[fid]:
+                opens[fid] = ts
+        elif action == "finding_update":
+            decisions.append((fid, ts))
+
+    gaps: list[int] = []
+    with_evidence = 0
+    for fid, decided_at in sorted(decisions, key=lambda pair: pair[1]):
+        opened_at = opens.get(fid)
+        if opened_at is not None and opened_at <= decided_at:
+            with_evidence += 1
+            gaps.append(max(0, int((decided_at - opened_at).total_seconds())))
+
+    total = len(decisions)
+    return {
+        "opens": len(opens),
+        "decisions": total,
+        "decisions_with_evidence": with_evidence,
+        "decisions_without_evidence": total - with_evidence,
+        "coverage": round(with_evidence / total, 3) if total else None,
+        "median_open_to_decision_s": _median(gaps) if gaps else None,
+    }
+
+
 def format_duration(seconds: object) -> str:
     """秒 → 中文时长（``0 秒`` / ``1.5 秒`` / ``3 分 12 秒`` / ``1 小时 05 分``）。"""
     if seconds is None:

@@ -22,7 +22,7 @@ def _get_init_lock() -> asyncio.Lock:
     return _db_init_lock
 
 # Current schema migration level, persisted via PRAGMA user_version.
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 
 async def get_db() -> aiosqlite.Connection:
@@ -143,6 +143,9 @@ async def migrate(db: aiosqlite.Connection):
 
     if current_version < 19:
         await _migrate_v19(db)
+
+    if current_version < 20:
+        await _migrate_v20(db)
 
     # PRAGMA user_version cannot be parameterized; SCHEMA_VERSION is an int
     # constant defined in this module, so f-string is safe.
@@ -663,6 +666,29 @@ async def _migrate_v19(db: aiosqlite.Connection):
     except Exception as e:
         logger.warning(f"Migration skip audit_anchor: {e}")
     await db.commit()
+
+
+async def _migrate_v20(db: aiosqlite.Connection):
+    """v20: ``findings.aggregate_meta``（W1 模板级 completeness 折叠明细）。
+
+    **为什么需要**：整单/同页聚合后，摘要卡片必须仍能展开到"哪几页、几条、
+    原文是什么"。只把条数写进 description 会让复核员无法追溯，等于用降噪
+    换掉了可审计性。该列存 JSON：``{family,count,pages,page_counts,members}``。
+
+    SQLite 不支持带默认值的 ALTER 约束 → 只加 NULL 列；新库由 ``schema.sql``
+    直接带列。幂等：列已存在时只做一次 PRAGMA。
+    """
+    try:
+        cur = await db.execute("PRAGMA table_info(findings)")
+        cols = {row["name"] for row in await cur.fetchall()}
+        if not cols:
+            return  # 构造性库（未建 findings）安全跳过
+        if "aggregate_meta" not in cols:
+            await db.execute("ALTER TABLE findings ADD COLUMN aggregate_meta TEXT")
+            logger.info("Migration: added findings.aggregate_meta")
+        await db.commit()
+    except Exception as e:
+        logger.warning(f"Migration skip findings.aggregate_meta: {e}")
 
 
 async def close_db():

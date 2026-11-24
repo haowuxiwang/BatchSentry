@@ -833,6 +833,14 @@ async def review_page(job_id: str, request: Request, page: int = 1):
                 pass
         f["kb_refs_list"] = refs
         f.pop("kb_refs", None)
+        # W1：聚合摘要的成员明细 JSON → 结构体（坏数据降级 None）。
+        _meta_raw = f.get("aggregate_meta")
+        f["aggregate_meta"] = _meta_raw if isinstance(_meta_raw, dict) else None
+        if isinstance(_meta_raw, str) and _meta_raw:
+            try:
+                f["aggregate_meta"] = json.loads(_meta_raw)
+            except (TypeError, ValueError):
+                pass
         # P0-3：区域级证据锚（与 api.review.list_findings 共用同一纯函数）
         from core.pipeline.regions import region_anchor
         f["region_ref"] = region_anchor(

@@ -36,6 +36,7 @@ completeness 结构性缺失（`reduce_completeness_noise`）
 """
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 
@@ -187,6 +188,120 @@ def structural_kind(finding: dict) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# W1：模板级完整性家族（LLM 通道与规则通道共用的唯一分组轴）
+# ---------------------------------------------------------------------------
+# 背景（r15 同 run 实测）：主清单 83 条 completeness 中，规则 time=空 29 条，
+# LLM 通道 44 条（签名/签名日期 24、空白字段 9、缺年份 5、版本号 1 等）。
+# 旧 `noise_group_key` 只认 `time=空` 等结构标记 ⇒ LLM 那 44 条**永不聚合**。
+#
+# 设计原则：
+# - **白名单**：只有明确属于模板/页眉/签名栏这类"每页同构"的家族才聚合；
+#   参数读数空白、勾选不可判读等高价值条目一律不归类（family=None）。
+# - **不改判定**：家族只决定"怎么展示"，不改变 severity/结论/是否核对。
+# - 家族键复用既有 time/operator/reviewer/qa，保证历史报告与测试口径不变。
+FAMILY_SIGNATURE = "signature"
+FAMILY_SIGNATURE_DATE = "signature_date"
+FAMILY_VERSION = "missing_version"
+FAMILY_PRODUCTION_DATE = "missing_production_date"
+FAMILY_YEAR = "missing_year"
+FAMILY_BLANK_ROW = "blank_row"
+
+#: 参与 completeness 聚合的全部家族（time/operator/reviewer/qa + 上述）。
+COMPLETENESS_FAMILIES: frozenset[str] = frozenset({
+    "time", "operator", "reviewer", "qa",
+    FAMILY_SIGNATURE, FAMILY_SIGNATURE_DATE, FAMILY_VERSION,
+    FAMILY_PRODUCTION_DATE, FAMILY_YEAR, FAMILY_BLANK_ROW,
+})
+
+_SIGNATURE_WORDS = ("签名", "签字", "签署", "签章")
+_ROLE_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("reviewer", ("复核者", "复核人", "复查人")),
+    ("operator", ("操作者", "操作人", "执行人")),
+    ("qa", ("QA", "QC", "批准人", "放行人")),
+)
+# ⚠️ 不要复用文件后段文档级事实的 `_MISSING_WORDS`（那是更窄的词表，
+# 模块加载时同名赋值会覆盖本表 —— 首次实现就踩过：签名缺失全被判 None）。
+_SIGNATURE_DEFECT_WORDS = (
+    "为空", "空白", "缺失", "未填写", "未签名", "无签名", "未签",
+    "缺少", "未能识别", "不完整", "未识别到", "未提供", "留空",
+)
+# 签名缺日期：必须出现"签名…日期/时间…缺失"或"缺少签名日期"这类**同句**
+# 短语。不能用"描述里同时有签名和日期"来判定 —— 真实 p4 的日期已填，
+# 缺的是姓名，宽判会把"姓名缺失"误归为"签名缺日期"。
+_SIGNATURE_DATE_RE = re.compile(
+    r"(?:签名|签字|签署)[^。；;]{0,24}(?:日期|时间)[^。；;]{0,16}"
+    r"(?:未填|未写|为空|空白|缺失|缺少|无|留空|未提供|未注明)"
+    r"|(?:未填写|未提供|缺少|无|未注明|留空)[^。；;]{0,10}(?:签名)?(?:日期|时间)"
+)
+_YEAR_MISSING_RE = re.compile(
+    r"缺少年份|无年份|未注明年份|年份信息(?:缺失|缺少)|缺少日期信息"
+)
+_BLANK_ROW_WORDS = ("空白行", "空行", "未用行")
+
+
+def completeness_family(finding: dict) -> str | None:
+    """模板级 completeness 家族；None = 不参与整单/同页聚合。
+
+    只处理 ``type=completeness``。关键参数/参数越界/批号矛盾等由调用方或
+    本函数的早退分支排除；证据不足（unreadable）**仍可归类**，由摘要继承
+    强度后继续走核对集。返回键与旧 ``structural_kind`` 兼容（time/…），
+    新增家族见 ``COMPLETENESS_FAMILIES``。
+    """
+    if (finding.get("type") or "") != "completeness":
+        return None
+    # 高价值信号永不折叠：关键参数证据点、critical。
+    if finding.get(AGG_CAUSE) in _NO_NOISE_CAUSES:
+        return None
+    if str(finding.get("severity") or "") == "critical":
+        return None
+    # ⚠️ 不在此排除 evidence_strength=unreadable：B12-2 的契约是"证据不足
+    # 条目也可聚合，摘要继承一致强度后仍进核对集"。若在这里早退，8 条
+    # unreadable 签名缺失会散落成 8 条噪声，反而破坏既有分流。
+
+    structural = structural_kind(finding)
+    if structural is not None:
+        return structural
+
+    desc = str(finding.get("description") or "")
+    if not desc:
+        return None
+    if any(w in desc for w in _BLANK_ROW_WORDS):
+        return FAMILY_BLANK_ROW
+    if _YEAR_MISSING_RE.search(desc):
+        return FAMILY_YEAR
+    if "版本号" in desc and any(w in desc for w in _SIGNATURE_DEFECT_WORDS):
+        return FAMILY_VERSION
+    # 只认"生产日期/批次信息"字段本身缺失；"疑似为批号而非用量值"是读数
+    # 语义问题，不是页眉字段缺失，不能归入本家族。
+    if "生产日期" in desc and any(w in desc for w in ("缺失", "缺少", "未见", "未填写")):
+        return FAMILY_PRODUCTION_DATE
+    if "批次信息" in desc and any(w in desc for w in ("缺失", "缺少", "未见", "未填写")):
+        return FAMILY_PRODUCTION_DATE
+
+    # 签名缺日期（必须先于角色签名判定：p8/p18/p46 都是"签名栏存在但无日期"）。
+    if _SIGNATURE_DATE_RE.search(desc):
+        return FAMILY_SIGNATURE_DATE
+
+    has_signature_context = (
+        any(w in desc for w in _SIGNATURE_WORDS)
+        or ("姓名" in desc and any(r in desc for _, words in _ROLE_WORDS for r in words))
+    )
+    if not has_signature_context:
+        return None
+    if not any(w in desc for w in _SIGNATURE_DEFECT_WORDS) and "不完整" not in desc:
+        return None
+    roles = [
+        key for key, words in _ROLE_WORDS
+        if any(w in desc for w in words)
+    ]
+    if len(roles) == 1:
+        return roles[0]
+    # 同一条描述同时涉及多个角色（如"操作者和复核者签名栏均为空白"）⇒ 泛签名
+    # 家族，避免把两个人混进"未识别到复核人签名"的摘要里。
+    return FAMILY_SIGNATURE
+
+
 def noise_group_key(finding: dict) -> str | None:
     """该 finding 归属的降噪分组键；None = 不参与降噪（高价值信号原样保留）。
 
@@ -199,9 +314,9 @@ def noise_group_key(finding: dict) -> str | None:
     """
     if finding.get(AGG_CAUSE) in _NO_NOISE_CAUSES:
         return None
-    kind = structural_kind(finding)
-    if kind is not None:
-        return kind
+    family = completeness_family(finding)
+    if family is not None:
+        return family
     ftype = finding.get("type") or ""
     return ftype if ftype in AGGREGATABLE_TYPES else None
 
@@ -212,50 +327,107 @@ def reduce_completeness_noise(
     flagged_pages: set[int] | None = None,
     total_pages: int | None = None,
     min_group: int = 8,
-    min_page_ratio: float = 0.3,
+    min_page_ratio: float = 0.15,
+    min_pages: int = 3,
+    min_page_group: int = 2,
 ) -> tuple[list[dict], dict]:
-    """对 completeness 结构性缺失做降级 + 聚合。
+    """对 completeness 模板级缺口做降级 + 同页合并 + 整单聚合。
 
-    Args:
-        findings: 规则/LLM 产出的 finding 列表（原地不修改）。
-        flagged_pages: 带 OCR 完整性告警的页号集合（来自 page_is_flagged）。
-        total_pages: 参与统计的总页数（用于广度阈值）；缺省用出现的页数。
-        min_group: 触发聚合的最小条数。
-        min_page_ratio: 触发聚合的最小页覆盖率。
+    三级处理（保守程度从高到低）：
+
+    1. **抽取不确定降级**：`time=空` 且页面带 OCR 告警 → warning 降 info。
+    2. **整单聚合**：同一家族条数 ≥ ``min_group`` 且覆盖页数 ≥
+       ``max(min_pages, ceil(total_pages × min_page_ratio))``。门槛同时要求
+       条数与广度，且页数下限 3 —— 2 页各 1 条的签名缺失不是模板噪声。
+    3. **同页合并**：未达整单门槛、但同一页同一家族 ≥ ``min_page_group`` 条
+       （r15 实测 p45 缺年份 4 条、p39 勾选 4 条）→ 合并为一条页级摘要。
+
+    只有 ``completeness_family`` 白名单内的条目参与；关键参数、参数越界、
+    critical、证据不足（unreadable）一律原样保留。
 
     Returns:
-        (kept, report)。report 含 downgraded / aggregated / per-kind 计数，
-        供审计与测试断言（GMP 可追溯"为什么少了几百条"）。
+        (kept, report)。report 含 downgraded / aggregated（整单）/
+        page_merged（同页）/ per-kind 计数，供审计与测试断言。
     """
     flagged = set(flagged_pages or ())
     kept: list[dict] = []
-    groups: dict[str, list[dict]] = {}
+    families: dict[str, list[dict]] = {}
+    other_groups: dict[str, list[dict]] = {}
     downgraded = 0
 
     for f in findings:
-        kind = noise_group_key(f)
-        if kind is None:
-            kept.append(f)
+        family = completeness_family(f)
+        if family is not None:
+            # 策略 1：抽取依赖项 + OCR 告警页 → 降级为 info（不删）
+            if family in EXTRACTION_KINDS and f.get("severity") == "warning" \
+                    and f.get("page") in flagged:
+                f = {**f, "severity": "info", "extraction_uncertain": True}
+                downgraded += 1
+            families.setdefault(family, []).append(f)
             continue
-        # 策略 1：抽取依赖项 + OCR 告警页 → 降级为 info（不删）
-        if kind in EXTRACTION_KINDS and f.get("severity") == "warning" \
-                and f.get("page") in flagged:
-            f = {**f, "severity": "info", "extraction_uncertain": True}
-            downgraded += 1
-        groups.setdefault(kind, []).append(f)
+        # 非 completeness 的旧聚合通道（spec_unverifiable）保持原口径。
+        key = noise_group_key(f)
+        if key is None:
+            kept.append(f)
+        else:
+            other_groups.setdefault(key, []).append(f)
 
     pages_seen = {f.get("page") for f in findings if f.get("page") is not None}
     denom = total_pages if total_pages else max(1, len(pages_seen))
 
     aggregated: dict[str, dict] = {}
-    for kind in sorted(groups):
-        items = groups[kind]
+    page_merged: dict[str, dict[int, int]] = {}
+    for family in sorted(families):
+        items = families[family]
         pages = sorted({p for f in items if (p := f.get("page")) is not None})
-        pervasive = len(items) >= min_group and len(pages) >= max(1, denom * min_page_ratio)
+        page_floor = max(min_pages, math.ceil(denom * min_page_ratio))
+        if len(items) >= min_group and len(pages) >= page_floor:
+            summary = _summary_for(
+                family, len(items), pages,
+                evidence_strength=_shared_evidence_strength(items),
+                members=items,
+            )
+            kept.append(summary)
+            aggregated[family] = {
+                "count": len(items),
+                "pages": pages,
+                "summary": summary,
+            }
+            continue
+        # 未达整单门槛 → 同页同家族重复合并（p45/p39 类）。
+        by_page: dict[int, list[dict]] = {}
+        for f in items:
+            page = f.get("page")
+            if page is None:
+                kept.append(f)
+            else:
+                by_page.setdefault(int(page), []).append(f)
+        for page in sorted(by_page):
+            page_items = by_page[page]
+            if len(page_items) >= min_page_group:
+                page_merged.setdefault(family, {})[page] = len(page_items)
+                kept.append(_page_summary_for(
+                    family, page, page_items,
+                    evidence_strength=_shared_evidence_strength(page_items),
+                ))
+            else:
+                kept.extend(page_items)
+
+    # spec_unverifiable：沿用既有"条数 + 页覆盖率"口径，不要求页数下限
+    # （该类聚合是历史契约，改门槛会改变既有报告的条目数）。
+    for kind in sorted(other_groups):
+        items = other_groups[kind]
+        pages = sorted({p for f in items if (p := f.get("page")) is not None})
+        pervasive = len(items) >= min_group and len(pages) >= max(
+            1, denom * min_page_ratio
+        )
         if pervasive:
-            summary = _summary_for(kind, len(items), pages,
-                                   evidence_strength=_shared_evidence_strength(items))
-            kept.append(summary)  # 摘要必须进入结果集（否则信息丢失）
+            summary = _summary_for(
+                kind, len(items), pages,
+                evidence_strength=_shared_evidence_strength(items),
+                members=items,
+            )
+            kept.append(summary)
             aggregated[kind] = {
                 "count": len(items),
                 "pages": pages,
@@ -267,6 +439,7 @@ def reduce_completeness_noise(
     report = {
         "downgraded_extraction_uncertain": downgraded,
         "aggregated": aggregated,
+        "page_merged": page_merged,
         "aggregated_total": sum(v["count"] for v in aggregated.values()),
         "kept": len(kept),
     }
@@ -282,11 +455,52 @@ _KIND_LABEL = {
     "operator": "未识别到操作人签名",
     "reviewer": "未识别到复核人签名",
     "qa": "未识别到 QA/批准签名",
+    FAMILY_SIGNATURE: "未识别到签名（含姓名）",
+    FAMILY_SIGNATURE_DATE: "未识别到签名日期",
+    FAMILY_VERSION: "缺少文件版本号/版本信息",
+    FAMILY_PRODUCTION_DATE: "缺少生产日期/批次页眉信息",
+    FAMILY_YEAR: "日期/时间读数缺少年份或日期",
+    FAMILY_BLANK_ROW: "表格存在空白行/未用行",
     "spec_unverifiable": "实测值与规格单位不一致且无换算规则",
 }
 
 # 结构性缺失的 kind 属于 completeness 类型；其余分组键即其 type。
 _STRUCTURAL_KINDS = frozenset({"time", "operator", "reviewer", "qa"})
+
+#: 聚合摘要最多保留多少条成员明细（防止一条摘要撑爆单行）。
+_MEMBER_LIMIT = 200
+
+
+def _aggregate_meta(kind: str, items: list[dict], pages: list[int],
+                    count: int) -> dict:
+    """构造可展开的成员明细（家族/条数/页清单/每页条数/成员原文）。
+
+    折叠不等于删除：摘要卡片本身只给整体数字，复核员展开后仍能看到
+    每一条来自哪一页、原文是什么。``count`` 与 ``len(members)`` 可能不等
+    （超过 ``_MEMBER_LIMIT`` 时截断），用 ``members_truncated`` 显式标注。
+    """
+    page_counts: dict[str, int] = {}
+    for f in items:
+        page = f.get("page")
+        if page is None:
+            continue
+        page_counts[str(page)] = page_counts.get(str(page), 0) + 1
+    members = [
+        {
+            "page": int(f["page"]) if f.get("page") is not None else None,
+            "description": str(f.get("description") or "")[:160],
+            "severity": str(f.get("severity") or "info"),
+        }
+        for f in items[:_MEMBER_LIMIT]
+    ]
+    return {
+        "family": kind,
+        "count": count,
+        "pages": pages,
+        "page_counts": page_counts,
+        "members": members,
+        "members_truncated": count > len(members),
+    }
 
 
 def _shared_evidence_strength(items: list[dict]) -> str | None:
@@ -309,10 +523,11 @@ def _shared_evidence_strength(items: list[dict]) -> str | None:
 
 
 def _summary_for(kind: str, count: int, pages: list[int],
-                 evidence_strength: str | None = None) -> dict:
+                 evidence_strength: str | None = None,
+                 members: list[dict] | None = None) -> dict:
     """构造文档级摘要 finding（page 取最小页，便于在复核页可见）。"""
     label = _KIND_LABEL.get(kind, kind)
-    ftype = "completeness" if kind in _STRUCTURAL_KINDS else kind
+    ftype = "completeness" if kind in COMPLETENESS_FAMILIES else kind
     sample = "、".join(str(p) for p in pages[:_PAGE_SAMPLE])
     more = f" 等 {len(pages)} 页" if len(pages) > _PAGE_SAMPLE else ""
     return {
@@ -332,6 +547,31 @@ def _summary_for(kind: str, count: int, pages: list[int],
         "evidence_strength": evidence_strength,
         "aggregated": True,
         "page_list": pages,
+        "aggregate_meta": _aggregate_meta(kind, members or [], pages, count),
+    }
+
+
+def _page_summary_for(kind: str, page: int, items: list[dict],
+                      evidence_strength: str | None = None) -> dict:
+    """构造**同页**摘要 finding（未达整单门槛，但本页重复 ≥2 条）。"""
+    label = _KIND_LABEL.get(kind, kind)
+    return {
+        "page": page,
+        "type": "completeness",
+        "severity": "info",
+        "description": (
+            f"第{page}页 同页共 {len(items)} 处同类模板缺口：{label}。"
+            f"已合并为一条，逐条原文见附加信息（折叠不等于删除）。"
+        ),
+        "ocr_text": (
+            f"aggregated scope=page kind={kind} page={page} count={len(items)}"
+        ),
+        "operator": "",
+        "source": "rule",
+        "evidence_strength": evidence_strength,
+        "aggregated": True,
+        "page_list": [page],
+        "aggregate_meta": _aggregate_meta(kind, items, [page], len(items)),
     }
 
 
@@ -544,4 +784,99 @@ def plan_document_level_collapse(
         plan["groups"][kind] = {
             "count": len(items), "pages": pages, "kept_id": keep_id,
         }
+    return plan
+
+
+def plan_completeness_collapse(
+    rows: list[dict],
+    *,
+    total_pages: int | None = None,
+    min_group: int = 8,
+    min_page_ratio: float = 0.15,
+    min_pages: int = 3,
+    min_page_group: int = 2,
+) -> dict:
+    """把**已落库**的 LLM completeness 模板缺口收敛为摘要的「计划」。
+
+    为什么需要这一层（W1）：`reduce_completeness_noise` 只处理 Stage 3 内存
+    里的 rule/llm_cross，而 `llm_page` 在 Stage 2 就已落库、不在那个列表里。
+    r15 实测 44 条 LLM completeness（签名/日期/版本/空白行）因此一条都没被
+    聚合，是主清单噪声的最大来源。
+
+    判据与内存路径**共用** `completeness_family` 与同一组阈值，不另造词表。
+
+    Returns:
+        ``{"update": {finding_id: {...}}, "delete_ids": [...],
+        "groups": {family: {...}}}``。仅处理 pending 的 LLM 行；已裁决行不动。
+    """
+    plan: dict = {"update": {}, "delete_ids": [], "groups": {}}
+
+    eligible: list[dict] = []
+    for r in rows:
+        if str(r.get("status") or "pending") != "pending":
+            continue
+        if str(r.get("source") or "") not in ("llm_page", "llm_cross"):
+            continue
+        # 幂等：已经是摘要的行不能再被当成成员二次折叠（否则重跑会丢明细）。
+        if r.get("aggregate_meta"):
+            continue
+        if str(r.get("ocr_text") or "").startswith("aggregated "):
+            continue
+        if completeness_family(r) is None:
+            continue
+        eligible.append(r)
+
+    pages_seen = {r.get("page") for r in eligible if r.get("page") is not None}
+    denom = total_pages if total_pages else max(1, len(pages_seen))
+    page_floor = max(min_pages, math.ceil(denom * min_page_ratio))
+
+    families: dict[str, list[dict]] = {}
+    for r in eligible:
+        families.setdefault(str(completeness_family(r)), []).append(r)
+
+    def _merge(items: list[dict], summary: dict, key: str) -> None:
+        keep = min(items, key=lambda f: (f.get("page") or 0, f.get("id") or 0))
+        keep_id = keep.get("id")
+        others = [f for f in items if f.get("id") != keep_id]
+        pages = sorted({p for f in items if (p := f.get("page")) is not None})
+        merge_note = (
+            f"同属模板级缺口（{summary.get('aggregate_meta', {}).get('family')}），"
+            f"原 {len(items)} 条已合并为 1 条；明细页清单保留"
+        )
+        prior = str(keep.get("guard_reason") or "").strip()
+        plan["update"][keep_id] = {
+            "page": summary["page"],
+            "description": summary["description"],
+            "severity": summary["severity"],
+            "ocr_text": summary["ocr_text"],
+            "evidence_strength": summary.get("evidence_strength"),
+            "aggregate_meta": summary["aggregate_meta"],
+            "guard_reason": f"{prior}；{merge_note}" if prior else merge_note,
+        }
+        plan["delete_ids"].extend(f.get("id") for f in others)
+        plan["groups"][key] = {
+            "count": len(items), "pages": pages, "kept_id": keep_id,
+        }
+
+    for family, items in sorted(families.items()):
+        pages = sorted({p for f in items if (p := f.get("page")) is not None})
+        if len(items) >= min_group and len(pages) >= page_floor:
+            _merge(items, _summary_for(
+                family, len(items), pages,
+                evidence_strength=_shared_evidence_strength(items),
+                members=items,
+            ), family)
+            continue
+        by_page: dict[int, list[dict]] = {}
+        for f in items:
+            page = f.get("page")
+            if page is not None:
+                by_page.setdefault(int(page), []).append(f)
+        for page in sorted(by_page):
+            page_items = by_page[page]
+            if len(page_items) >= min_page_group:
+                _merge(page_items, _page_summary_for(
+                    family, page, page_items,
+                    evidence_strength=_shared_evidence_strength(page_items),
+                ), f"{family}@p{page}")
     return plan

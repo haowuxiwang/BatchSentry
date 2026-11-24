@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from pathlib import Path
@@ -188,6 +189,138 @@ async def get_job_page_image(job_id: str, page_num: int, request: Request = None
         media_type="image/jpeg",
         headers=headers,
     )
+
+# ── W2：证据并排用的区域裁剪 ───────────────────────────────────────────
+# 复核员判断一条 finding 时需要"原页那一块 + 系统读数"同屏，而不是翻整页
+# PDF 自己找。裁剪坐标来自 `regions.page_bbox`（归一化页面坐标，与复核页
+# 区域锚同源），只到**区域级** —— Paddle/MinerU 都不回传单元格 bbox。
+_CROP_MAX_ZOOM = 6.0      # ~432dpi；再高只是放大像素，不增加信息
+_CROP_MAX_W = 2000        # 输出宽上限（px）
+_CROP_MAX_H = 2600        # 输出高上限（px）
+_CROP_PAD_MAX = 0.4       # pad 参数上限（相对区域尺寸）
+
+
+def _parse_crop_bbox(raw: str) -> tuple[float, float, float, float]:
+    """解析 ``x0,y0,x1,y1`` 归一化 bbox；非法值抛 400。"""
+    parts = [p.strip() for p in (raw or "").split(",")]
+    if len(parts) != 4:
+        raise HTTPException(400, "bbox 需要 4 个归一化坐标：x0,y0,x1,y1")
+    try:
+        x0, y0, x1, y1 = (float(p) for p in parts)
+    except ValueError:
+        raise HTTPException(400, "bbox 含非数字坐标")
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        raise HTTPException(400, "bbox 含非法数值")
+    if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+        raise HTTPException(400, "bbox 必须在 [0,1] 内且 x0<x1、y0<y1")
+    return x0, y0, x1, y1
+
+
+@router.get("/{job_id}/page/{page_num}/crop")
+async def get_job_page_crop(
+    job_id: str,
+    page_num: int,
+    bbox: str,
+    pad: float = 0.15,
+    max_w: int = _CROP_MAX_W,
+    request: Request = None,
+):
+    """按归一化 bbox 裁剪页面并渲染为高 DPI JPEG（证据并排用）。
+
+    - ``pad``：在 bbox 四周外扩的比例（相对区域宽/高），默认 15%，让参数行
+      的规格/表头也能进入画面。上限 0.4，防止裁出整页。
+    - ``max_w``：输出宽上限 200..4000；高度另有 2600px 上限。
+    - 坐标空间与复核页区域锚一致（`page.rect`，fitz 已处理 /Rotate）。
+      bbox 与服务端坐标系不同源时前端宽高比闸门会拦；这里只保证输入合法。
+    - 只允许本地请求；pdf_path 必须位于 output_dir 内。
+    """
+    from core.security import is_local_request
+    if request is not None and not is_local_request(request):
+        raise HTTPException(403, "Forbidden (non-local request)")
+    x0, y0, x1, y1 = _parse_crop_bbox(bbox)
+    if not (0.0 <= pad <= _CROP_PAD_MAX):
+        raise HTTPException(400, f"pad 必须在 0~{_CROP_PAD_MAX} 之间")
+    max_w = max(200, min(4000, int(max_w)))
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT pdf_path FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,))
+    row = await cursor.fetchone()
+    if not row or not row["pdf_path"]:
+        raise HTTPException(404, "任务不存在或缺少 PDF")
+    pdf_path = Path(row["pdf_path"]).resolve()
+    output_root = Path(config["app"].output_dir).resolve()
+    try:
+        pdf_path.relative_to(output_root)
+    except ValueError:
+        logger.warning(
+            f"Path traversal blocked: pdf_path={pdf_path} outside output_dir={output_root}"
+        )
+        raise HTTPException(403, "访问被拒绝")
+    if not pdf_path.exists():
+        raise HTTPException(404, "PDF 文件不存在（可能已删除或归档）")
+
+    from api.jobs import _get_pdf_doc
+    try:
+        doc = await asyncio.to_thread(_get_pdf_doc, job_id, str(pdf_path))
+    except Exception as e:
+        logger.error(f"[{job_id}] Failed to open PDF for crop: {e}")
+        raise HTTPException(500, "PDF 无法渲染（文件可能损坏）")
+    if page_num < 1 or page_num > doc.page_count:
+        raise HTTPException(404, f"页码越界（有效范围 1-{doc.page_count}）")
+
+    # pad 按区域自身尺寸外扩，再 clamp 到 [0,1]。
+    dx = (x1 - x0) * pad
+    dy = (y1 - y0) * pad
+    cx0, cy0 = max(0.0, x0 - dx), max(0.0, y0 - dy)
+    cx1, cy1 = min(1.0, x1 + dx), min(1.0, y1 + dy)
+    try:
+        st = pdf_path.stat()
+        etag = (
+            f'"{job_id}-{page_num}-crop-{cx0:.4f}-{cy0:.4f}-{cx1:.4f}-'
+            f'{cy1:.4f}-{max_w}-{int(st.st_mtime)}-{st.st_size}"'
+        )
+    except OSError:
+        etag = None
+    if (
+        etag
+        and request is not None
+        and request.headers.get("if-none-match", "").strip() == etag
+    ):
+        return Response(status_code=304, headers={"ETag": etag})
+
+    def _render_crop_sync() -> bytes:
+        with _doc_lock(job_id):
+            page = doc.load_page(page_num - 1)
+            w_pt, h_pt = max(page.rect.width, 1.0), max(page.rect.height, 1.0)
+            clip = fitz.Rect(
+                cx0 * w_pt, cy0 * h_pt, cx1 * w_pt, cy1 * h_pt
+            )
+            # 目标 300dpi ≈ 4.17x；小区域允许放大到 6x，大区域按输出上限
+            # 自动降 zoom（fitz 支持 <1 的矩阵）。高度优先保证不被裁断。
+            zoom = min(
+                _CROP_MAX_ZOOM,
+                max_w / max(clip.width, 1.0),
+                _CROP_MAX_H / max(clip.height, 1.0),
+            )
+            zoom = max(0.2, zoom)
+            pix = page.get_pixmap(
+                matrix=fitz.Matrix(zoom, zoom),
+                clip=clip,
+                alpha=False,
+                colorspace=fitz.csRGB,
+            )
+            return pix.tobytes("jpeg", jpg_quality=85)
+
+    try:
+        jpeg = await asyncio.to_thread(_render_crop_sync)
+    except Exception as e:
+        logger.error(f"[{job_id}] Crop render failed (p{page_num}): {e}")
+        raise HTTPException(500, "区域裁剪失败，请重试")
+    headers = {"Cache-Control": "private, max-age=300"}
+    if etag:
+        headers["ETag"] = etag
+    return Response(content=jpeg, media_type="image/jpeg", headers=headers)
+
 
 async def _page_finding_counts(db, job_id: str) -> dict[int, dict]:
     """每页 finding 统计（severity）— 前端页码导航圆点实时更新用。"""

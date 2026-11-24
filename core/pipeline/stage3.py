@@ -16,6 +16,7 @@ from core.pipeline.stage3_dedup import (
     _unreadable_signature_pages,
 )
 from core.pipeline.stage3_persisted import (
+    _collapse_persisted_completeness,
     _collapse_persisted_document_facts,
     _suppress_persisted_llm_noise,
 )
@@ -410,6 +411,8 @@ async def _run_stage3_cross_analysis(
             confidence_for(f, f["page"] in flagged_pages),
             ftype_raw, f.get("guard_reason"),
             f.get("evidence_strength"),
+            json.dumps(f["aggregate_meta"], ensure_ascii=False)
+            if f.get("aggregate_meta") else None,
         ))
         inserted += 1
     if batch_rows:
@@ -419,8 +422,8 @@ async def _run_stage3_cross_analysis(
         async with db_lock:
             await db.executemany(
                 "INSERT OR IGNORE INTO findings "
-                "(job_id, page, type, severity, description, ocr_text, operator, source, user_rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason, evidence_strength, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))",
+                "(job_id, page, type, severity, description, ocr_text, operator, source, user_rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason, evidence_strength, aggregate_meta, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))",
                 batch_rows,
             )
             await db.commit()
@@ -438,6 +441,11 @@ async def _run_stage3_cross_analysis(
     await _collapse_persisted_document_facts(db, job_id)
     # R133：同病根的第二处 —— 已落库 llm 行不受 Stage 3 内存护栏约束。
     await _suppress_persisted_llm_noise(db, job_id)
+    # W1：LLM 页级 completeness（签名/日期/版本/空白行）在 Stage 2 已落库，
+    # 内存路径看不见 ⇒ 必须在这一层做同页/整单折叠，否则主清单噪声不变。
+    await _collapse_persisted_completeness(
+        db, job_id, total_pages=len(page_structures)
+    )
     if _g_sup:
         # B1-6 收权留痕：抑制 ≠ 删除。复用 finding_suppressions 台账
         # （reason + evidence + 可回退），与 stage2 的 spec_guard 同一张表、

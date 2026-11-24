@@ -322,6 +322,12 @@
         const ocr = f.ocr_text
           ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(f.ocr_text)}</p>`
           : "";
+        // W2：证据并排同样适用于"需人工核对"区 —— 恰恰是这些条目最需要
+        // 原页裁剪与系统读数同屏，避免复核员在 PDF 里逐页找手写签名。
+        const evidence =
+          f.region_ref && Array.isArray(f.region_ref.page_bbox) && !f.aggregated
+            ? `<div class="mt-1.5"><button onclick="openFindingEvidence(event, ${fid})" class="btn-press text-meta font-medium text-muted-foreground hover:text-foreground" title="打开证据并排：左侧原页裁剪，右侧系统读数与结构化值">证据并排</button></div>`
+            : "";
         return (
           `<div id="finding-${fid}" class="finding-card tier-${f.tier === "llm" ? "llm" : "rule"} hover-lift border-b border-border last:border-b-0 ${opacity} py-2.5 px-1"` +
           ` data-tier="${f.tier === "llm" ? "llm" : "rule"}" data-status="${esc(f.status || "pending")}"` +
@@ -336,6 +342,7 @@
           `</div>` +
           `<p class="text-body text-muted-foreground leading-relaxed">${esc(f.description)}</p>` +
           ocr +
+          evidence +
           actions +
           `</div></div></div>`
         );
@@ -410,6 +417,34 @@
         const ocrSnippet = f.ocr_text
           ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(f.ocr_text)}</p>`
           : "";
+        // W1：聚合摘要的可追溯明细（与 SSR 宏同款结构与文案）。
+        // 页链接必须带当前 jobId（AJAX 渲染没有 Jinja 变量可用）。
+        let aggregateInfo = "";
+        if (f.aggregate_meta && Array.isArray(f.aggregate_meta.pages)) {
+          const meta = f.aggregate_meta;
+          const pages = meta.pages
+            .map(
+              (p) =>
+                `<a href="/jobs/${encodeURIComponent(R.state.jobId)}/review?page=${Number(p)}" class="underline decoration-dotted underline-offset-2 hover:text-foreground">第${Number(p)}页</a>`,
+            )
+            .join(" · ");
+          const members = (meta.members || [])
+            .slice(0, 20)
+            .map(
+              (m) =>
+                `<p class="text-meta text-muted-foreground leading-relaxed">第${esc(m.page)}页 · ${esc(m.description)}</p>`,
+            )
+            .join("");
+          const truncated = meta.members_truncated
+            ? `<p class="text-meta text-muted-foreground">… 仅显示前 20 条，完整成员明细见审计日志</p>`
+            : "";
+          aggregateInfo =
+            `<details class="mt-1 group"><summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">` +
+            `聚合明细（${esc(meta.count)} 处 / ${meta.pages.length} 页）</summary>` +
+            `<div class="mt-1 space-y-1 border-l-2 border-border pl-1.5">` +
+            `<p class="text-meta text-muted-foreground">涉及页：${pages}</p>` +
+            `${members}${truncated}</div></details>`;
+        }
         // GMP 依据引用（v7）：法规知识库映射（gmp_basis.py），复核员可
         // 直接引用到复核记录；无映射（ocr_noise/user_rule）不显示
         const basisInfo = f.gmp_basis
@@ -475,6 +510,13 @@
         const locateBtn = f.region_ref && Array.isArray(f.region_ref.page_bbox)
           ? `<button onclick="locateRegion(event, ${fid})" class="btn-press text-meta font-medium text-muted-foreground hover:text-foreground" title="在左侧页面上高亮该问题所在的 OCR 版面区域（区域级定位，非单元格级）">定位原图</button>`
           : "";
+        // W2：证据并排入口（原页裁剪 + 结构化值同屏）。聚合摘要无单一
+        // 裁剪区域，不显示；其余条目与"定位原图"同一区域锚条件。
+        const evidenceBtn =
+          f.region_ref && Array.isArray(f.region_ref.page_bbox) && !f.aggregated
+            ? `<span class="text-muted-foreground/30">·</span>` +
+              `<button onclick="openFindingEvidence(event, ${fid})" class="btn-press text-meta font-medium text-muted-foreground hover:text-foreground" title="打开证据并排：左侧原页裁剪，右侧系统读数与结构化值">证据并排</button>`
+            : "";
         const actionBtns =
           f.status === "pending"
             ? `
@@ -499,14 +541,15 @@
                                 <span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">${esc(zhOrUnknown(severityZh, f.severity))}</span>
                             </div>
                             <p class="text-body text-muted-foreground leading-relaxed">${esc(f.description)}</p>
+                            ${aggregateInfo}
                             ${ocrSnippet}
                             ${basisInfo}
                             ${kbRefsInfo}
                             ${correctedInfo}
                             ${noteInfo}
                             ${guardInfo}
-                            ${locateBtn
-                              ? `<div class="mt-1.5 flex items-center gap-2">${locateBtn}</div>`
+                            ${locateBtn || evidenceBtn
+                              ? `<div class="mt-1.5 flex items-center gap-2">${locateBtn}${evidenceBtn}</div>`
                               : ""}
                             ${actionBtns}
                         </div>

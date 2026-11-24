@@ -102,11 +102,20 @@ class TestAggregation:
         assert "10 处" in comp[0]["description"]
         assert rep["aggregated"]["time"]["count"] == 10
 
-    def test_below_page_ratio_kept_individual(self):
-        # 10 条但只占 1/10 页（<30%）→ 不聚合
+    def test_below_page_ratio_merged_on_same_page(self):
+        # 10 条集中在 1 页 → 不满足整单广度门槛，但同页重复 ≥2 ⇒ 同页合并。
         items = [_c(1, "step_no=1 time=空") for _ in range(10)]
         kept, rep = reduce_completeness_noise(items, total_pages=10)
+        assert rep["aggregated"] == {}
+        assert rep["page_merged"]["time"] == {1: 10}
+        assert len(kept) == 1 and kept[0]["aggregated"] is True
+
+    def test_sparse_pages_kept_individual(self):
+        # 10 条分散在 10 页 / 共 100 页（10% < 20%）⇒ 整单与同页都不触发。
+        items = [_c(p, "step_no=1 time=空") for p in range(1, 11)]
+        kept, rep = reduce_completeness_noise(items, total_pages=100)
         assert len(kept) == 10 and rep["aggregated"] == {}
+        assert rep["page_merged"] == {}
 
     def test_multiple_kinds_aggregate_independently(self):
         items = ([_c(p, "step_no=1 time=空") for p in range(1, 6)] * 2 +

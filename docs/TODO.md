@@ -3908,6 +3908,263 @@ Electron 产物重建**同批**做，不能提前。另记：`180s` 仍**复述�
   `review_timing` 同步；无决策事件时该节不输出。
 - 门禁：ruff 全绿、mypy 98 文件 0 错、5600 passed / 3 skipped / 97.12%。
 
+### B12-16 三条收口：模板噪声 / 证据并排 / 关键参数复读（2026-11-23）
+
+> 产品定位不变：**机器筛选 + 人核查**，不做自动合规判定。
+> **状态**：W1、W2 已落地并通过全量门禁（2026-11-23）；W3 仍为规划，等
+> W3-0 spike 的 go/no-go 数据再决定是否启动。
+> 所有改动遵守既有纪律：先定位、最小改动、单测含正反例与变异、定向回归、
+> 全量门禁（ruff / mypy / pytest + 97% 覆盖率）、禁止页号/参数名/批号硬编码。
+
+**定位依据（r15 同 run 产物，非跨轮估算）**
+
+`devlogs/_verify/e2e_r15.json`：总 241 = 主清单 188 + 核对集 53。
+主清单 188 中 `completeness` **83**，构成：
+- 规则 `time=空` 29 条，分布在 **15 页**（占 51 页的 29.4%，恰好低于现有
+  `min_page_ratio=0.3` 的 15.3 页门槛 ⇒ 未聚合）；
+- LLM `completeness` 44 条：签名/签名日期 24、空白字段 9、日期/缺年份 5、
+  版本号 1、勾选/其他 11；这批条目**没有** `time=空` 等结构标记，现有
+  `noise_group_key` 只认标记或 `spec_unverifiable` ⇒ **永远不会聚合**；
+- 同页重复明显：p45 缺年份 4 条、p39 勾选"否" 4 条、p51 勾选"否" 3 条。
+- 结论：不是"阈值差一点"那么简单，现有聚合器**对 LLM 通道缺一条分组轴**。
+
+**W1 — 完整性模板噪声整单聚合（低风险，先做）**
+
+- [x] W1-1 `core/finding_noise.py` 新增纯函数 `completeness_family(finding)`：
+  单一分组轴，先认 `ocr_text` 结构标记（time/operator/reviewer/qa/blank），
+  再按**显式白名单词表**识别 LLM 通道（缺版本号、缺生产日期、缺年份、
+  签名无日期、空白栏、表格空行）；无法归类一律 `None`，不参与文档级聚合。
+  **禁止**用描述前 N 字做模糊分组（会把真超差洗成模板噪声）。
+  落地：`COMPLETENESS_FAMILIES` + `FAMILY_SIGNATURE / FAMILY_SIGNATURE_DATE /
+  FAMILY_VERSION / FAMILY_PRODUCTION_DATE / FAMILY_YEAR / FAMILY_BLANK_ROW`；
+  `noise_group_key` 先走 family 轴再回退 `AGGREGATABLE_TYPES`。
+  ⚠️ 踩坑记录：新增的签名缺陷词表**不能**复用文件后段同名 `_MISSING_WORDS`
+  （模块加载时被覆盖，签名类永远识别不出）—— 已改名 `_SIGNATURE_DEFECT_WORDS`。
+- [x] W1-2 同页合并：`(page, family)` 且成员 ≥2 → 一条页级摘要（条数 +
+  各条原文摘要 + 页内定位），仅限白名单 family；`critical`、关键参数、
+  批号类**永不合并**。解决 p45/p39/p51 同页刷屏。
+  落地：`_page_summary_for` + `reduce_completeness_noise(min_page_group=2)`；
+  回放实测 p45 缺年份 4 条合并为 1 条页级摘要。
+- [x] W1-3 文档级聚合：扩展 `reduce_completeness_noise` 按 `family` 分组；
+  门槛改为 `count >= 8 && pages >= max(3, ceil(total_pages * 0.15))`
+  （现有 0.3 门槛在 51 页上把 15 页的 time 缺口漏掉；LLM 签名类 8~9 页
+  在 51 页上约占 16%~18%，同样属于"每页重复"的模板缺口）。摘要沿用
+  `aggregated=True + page_list`，描述里给"共 N 处 / 涉及 M 页 / 每页条数"，
+  并附最多 8 条样例原文；完整成员 JSON 写 `audit_log`（action=
+  `completeness_aggregated`，detail 含 page/description/severity），
+  保证"折叠不等于删除"。
+  落地：门槛最终定为 `min_page_ratio=0.15 / min_pages=3 / min_page_group=2`
+  （0.2/5 页在 r15 的 8~9 页签名类上仍不达标，故下调到 0.15/3）。
+  两条聚合路径复用同一纯函数：Stage 3 内存路径（rule/llm_cross）与
+  已落库 LLM 行路径（`plan_completeness_collapse` →
+  `_collapse_persisted_completeness`，llm_page）。
+- [x] W1-4 持久化可见性：`findings` 增 `aggregate_meta TEXT`（v20，幂等迁移，
+  JSON：`{family,count,pages,page_counts,members,members_truncated}`，
+  成员上限 200 条）。复核页与报告读该字段渲染"涉及页"链接；旧 job 无该列时
+  行为不变。落地：`db/schema.sql` + `db/client.py::_migrate_v20`（PRAGMA
+  检查后 `ALTER TABLE`，可重复执行）；`templates/review.html` 用 `<details>`
+  展开涉及页（前 20 条成员 + 截断提示）；`api/review.py` 读路径坏 JSON 降级
+  `None`。
+- [x] W1-5 排除项硬闸门：`_agg_cause in {key_param_unverified,key_marker_lost}`、
+  `param_out_of_spec`、`batch_inconsistency`、`suspicious_date`（CR-11 的
+  `year_baseline_today` 除外）、`evidence_strength='unreadable'` 的勾选矛盾
+  **一律不聚合**；这些要么逐条可见，要么已在核对集。
+  落地：`_NO_NOISE_CAUSES` 早退 + `critical` 早退；参数空白 / 勾选矛盾 /
+  批号语义问题显式返回 `None`。**不排除 `unreadable`**：按 B12-2 契约，
+  摘要继承 unreadable 强度，成员仍进核对集（折叠 ≠ 降级）。
+- [x] W1-6 验收（同一 r15 page_cache 回放，不跨 run 比条数）：
+  主清单 completeness 83 → **≤40**；文档级摘要 ≤8 条；`critical` 数量不变；
+  `FINDING_GROUND_TRUTH` 已知 tp 100% 仍在主清单/摘要页清单/核对集；
+  报告与 UI 的条目总数守恒（摘要 count = 成员数）。
+  **实测**：主清单 188 → **135**；completeness 83 → **30**
+  （LLM 44 → 19、规则 39 → 11）。识别出 4 个折叠组：
+  `missing_year@p45` 4 条、`reviewer` 8 条/8 页、`signature` 8 条/8 页、
+  `signature_date` 9 条/9 页。
+- [x] W1-7 测试：family 正反例（含"缺年份" vs "年份矛盾"）、同页合并守恒、
+  文档级门槛（14 页不聚合 / 15 页聚合的边界）、排除项不被吞、混合证据强度
+  保守留在主清单、`aggregate_meta` JSON 坏数据降级。
+  变异：去掉 family 轴 / 把排除项放进白名单 / 摘要丢 page_list，各自被单测判红。
+  落地：`tests/unit/test_w1_completeness_family.py`、
+  `tests/integration/test_w1_persisted_completeness.py`；原
+  `test_below_page_ratio_kept_individual` 改为同页合并断言，新增
+  `test_sparse_pages_kept_individual`（稀疏页仍逐条保留）。
+
+**W2 — 复核界面"证据并排"（中风险，W1 后做；也是 W3 的展示底座）**
+
+- [x] W2-1 裁剪接口：`api/jobs/page_image.py` 增
+  `GET /jobs/{job_id}/page/{n}/crop?bbox=x0,y0,x1,y1&pad=0.15&max_w=2000`。
+  bbox 为归一化页面坐标（与 `regions.page_bbox` 同源），服务端校验有限值/
+  顺序/范围并 clamp；本地请求守卫、output_dir 内路径校验、复用 `_pdf_doc_cache`
+  + per-doc 锁、JPEG q85、ETag（含 bbox/pad/max）304、`to_thread` 渲染。
+  方向不一致（宽高比闸门）返回明确错误而不是错位裁剪。
+  落地参数：`pad` 默认 0.15（上限 0.4）、`max_w` 默认 2000（200~4000）、
+  输出高 ≤2600px、zoom 上限 6.0。**坐标系结论（合成 PDF 实测）**：
+  `get_pixmap(clip=...)` 采用**旋转后的显示坐标**，与 `page.rect` 同源，
+  故 `region bbox` 直接可用、无需 derotation —— 已由
+  `test_crop_content_matches_bbox` 与 `test_rotated_page_crop_uses_rendered_space`
+  的红块像素占比验证（非旋转 bbox `0.12,0.12,0.18,0.18`；旋转 90° 页
+  `(x,y)→(600-y,x)`，bbox `0.82,0.12,0.88,0.18`）。
+- [x] W2-2 证据读接口：`GET /api/jobs/{job_id}/findings/{id}/evidence`，返回
+  `{finding, page, crop:{bbox,url,label}, values:{subject,spec,actual,unit,
+  source}, structured:{...}, reread:[...] , region_ref}`。值解析复用
+  `render_ocr_text` 的 `spec=/value=/actual=` 口径（纯函数），解析失败原样
+  回 `ocr_text`；结构化值从 `page_cache.structured_json` 按基名匹配，
+  匹配不到不猜。不得返回服务器路径/密钥。
+  落地：`core/review_evidence.py`（`parse_ocr_values` / `_walk_structured` /
+  `find_structured_value` / `build_evidence_payload`，坏 JSON / 无 bbox /
+  无匹配均降级）；`reread` 暂返回 `[]`（W3 才接入，UI 如实提示"暂无复读结果"）。
+- [x] W2-3 前端抽屉：`static/review-evidence.js`（新模块，挂 `PbcReview`）+
+  `templates/review.html` 宏与 `static/review-findings.js` 卡片按钮
+  「证据并排」。左：高 DPI 裁剪图（100%–400% 缩放、滚动、页码/bbox 标注）；
+  右：参数名/规格/系统读数/单位/手写来源/原文片段 + 复读表（W3 后）+ 描述/
+  依据/系统判定说明。底部：确认/拒绝/修正/上一条/下一条；Esc 关闭、←/→
+  切换、Enter 确认。遮罩层 720–900px，不整页刷新；无 JS 时按钮退化为
+  "在整页中查看"锚点。
+  落地：`#evidence-drawer` 固定抽屉（左裁剪 / 右元数据 / 底部动作）；
+  转义复用 `PbcFindingsMap.esc`（不新增第 4 份副本）。按钮条件
+  `f.region_ref && not f.aggregated`（无 bbox 不出现）。
+- [x] W2-4 判断速度度量（回应"点击快 ≠ 判断快"）：前端打开抽屉时
+  `POST /jobs/{job_id}/review-events`（action=`evidence_open`，finding_id），
+  写 `audit_log`；`core/review_timing.py` 增加"证据查看率、
+  打开→裁决中位间隔、未看证据直接裁决数"，报告新增一节，无事件时不输出。
+  先测基线再谈改善，不预设目标值。落地：`summarize_evidence_usage()` 输出
+  `opens / decisions / decisions_with_evidence / decisions_without_evidence /
+  coverage / median_open_to_decision_s`；只配对此前打开的事件，首次打开为准；
+  报告仅在 `opens>0` 时输出该节。
+- [x] W2-5 验收：p19/p45 等条目打开抽屉 <500ms（裁剪已缓存时）；裁剪内容
+  与原页对应区域一致（用已知文本 fixture 抽检 p19 纯度行）；无 bbox 时
+  按钮不出现或明示"无法定位"；SSR 与 JS 两条路径按钮/字段一致。
+  落地：像素级内容测试通过（非旋转 + 旋转页）；无 bbox 按钮不渲染；
+  SSR 卡片与 JS 渲染同字段（均读同一 `aggregate_meta` / `region_ref`）。
+  ⚠️ 真实业务 PDF 的裁剪耗时未在本轮实测（仅合成 PDF 与缓存路径）。
+- [x] W2-6 测试：接口 bbox 越界/倒序/NaN、403/404、ETag 304、旋转页；
+  证据接口坏 `structured_json`/无区域/无复读；前端 DOM（按钮条件、抽屉内容、
+  键盘、XSS 转义、无重复 id）；SSR 结构守恒。浏览器验收用 fixture job
+  截图核对裁剪内容。
+  落地：`tests/unit/test_w2_review_evidence.py`、
+  `tests/integration/test_w2_evidence_api.py`、
+  `tests/unit/test_review_evidence_js.py`（node --check + DOM 结构断言）。
+
+**W3 — 关键参数高分辨率复读 + 双引擎交叉（高风险，先 spike 再决定）**
+
+> **诚实前提**：复读不能保证"读对"。TODO 0-72 已实证：pH 1.88 被 Paddle
+> 整页、Paddle 400dpi 裁切、MinerU 三次读全读成 6.88 —— 双引擎**同错**时，
+> "二次读一致"不是真值证据。本项能交付的是：**不把单读当结论**、
+> **把双读分歧显式摆到复核员面前**；"读对"只在 spike 证明有效后才敢声称。
+
+- [ ] W3-0 Spike（go/no-go，产物进 `devlogs/`，不入库）：
+  用 r15 原 PDF + 已知纸面真值（p19=99.0、p8=4.6、p9=17、p26=3.9~4.8 等）
+  对关键参数区域按 200/300/400dpi 裁剪，分别跑 Paddle / MinerU（可复用
+  `scripts/compare_ocr_engines.py` 与 region bbox），统计每档"读对率 /
+  双读一致率 / 分歧率 / 单次成本 / 墙钟"。
+  **继续门槛**：至少一个档位对 10 个已知目标读对 ≥8 个，且已知误读中
+  双读分歧 ≥80% 能被捕获；否则**不产品化自动复读**，只保留 W2 证据并排 +
+  在报告中如实记录"复读不可用/同错"的负结果。
+- [ ] W3-1 目标选择纯函数：`core/rules/reread_targets.py`
+  `select_targets(findings, structured_by_page, regions_by_page, limits)`。
+  优先级：`key_param_unverified` / `key_marker_lost` / `ocr_digit_confusion` /
+  `corroboration_conflict` / 手写 `param_out_of_spec`；必须带规格与原文值；
+  按 `(page, subject, spec, raw)` 去重；每页 ≤6、每 job ≤40（可配置）；
+  bbox 优先用 `region_ref.page_bbox`，取不到则整页高 DPI 并标记
+  `scope=page`，**不得**伪装成单元格级。
+- [ ] W3-2 裁剪批 + 复读执行：`core/pipeline/reread.py`
+  `build_crop_pdf()`（fitz clip + 8% 边距 + 长边 ≤2400px，每目标一页，
+  临时 PDF 可追溯）+ `run_reread()`（主/备远程后端各跑一次该批 PDF，
+  一 job 最多 2 次上游调用；每批超时 `120s + 30s/页`，全局预算 ≤10min；
+  拥塞错误不重试、记 `unavailable`；取消探针透传；任何失败不阻断 job）。
+- [ ] W3-3 仲裁纯函数：`core/rules/reread_arbitrate.py`
+  `arbitrate(original, readings)` → `single_read / reread_concur /
+  reread_conflict / reread_corrected_candidate / reread_unavailable`。
+  只改**结论通道**，不改读数、不删除：
+  - 分歧或"复读一致但与原读不同" → 原 `param_out_of_spec` 改
+    `spec_unverifiable` + info + `evidence_strength=unreadable`，
+    `guard_reason` 写两侧读数；进核对集；
+  - 一致且仍超差 → 保留 OOS，附"双读一致（A=…, B=…）"证据，不自动放行；
+  - 关键参数落规格内 → 仍留核对集，但标"已双读一致，可快速确认"，
+    不自动清除；
+  - 第二读不可用 → 维持现状 + `single_read`，绝不新增"自动通过"。
+- [ ] W3-4 持久化：新表 `finding_evidence`（v21：job_id、finding_id、
+  page、subject、spec、original_value、engine、value、agreement、bbox、
+  dpi、crop_sha、elapsed_ms、error、created_at），随 job 删除级联；
+  复合索引 `(job_id, finding_id)`。不把大 JSON 塞进 findings。
+- [ ] W3-5 UI/报告接入：W2 抽屉的"复读表"渲染各行引擎/读数/是否一致；
+  冲突条目置顶并显示"两侧读数不同，请核对原页"；报告新增"关键参数复读"
+  小节（目标数/一致/分歧/不可用 + 冲突清单页码）。
+- [ ] W3-6 验收：单测覆盖一致/分歧/复读纠正候选/不可用四路 + 数字容差/
+  单位/多数字/解析失败；p19 类 fixture 必出"分歧"且不进主清单结论；
+  真实 job 墙钟增幅 ≤15%、上游调用 ≤2 次、job 不因复读失败；
+  `FINDING_GROUND_TRUTH` 误报不上升、已知 tp 不因复读消失。
+- [ ] W3-7 回退：配置 `OCR_REREAD_ENABLED` 默认关闭（spike 通过后按部署开启）；
+  关闭时走旧路径，`finding_evidence` 空表不参与任何读路径。
+
+**执行顺序与闸门**
+
+1. W1-1 → W1-7（可独立交付；先降噪声，给 W2 腾出评审注意力）。
+2. W2-1 → W2-6（证据并排先于 W3，避免 W3 的结果没有展示面）。
+3. W3-0（spike）→ 用户看数据决定是否继续 W3-1..W3-7；不过门槛就停在
+   W2 + 负结果记录。
+4. 每个 W 结束跑一次同 run 回放 + 全量门禁；跨 run 条数不得当回归证据。
+
+**明确不做**
+
+- 不做自动合规/自动放行；不因复读一致而清除人工核对项。
+- 不用描述前 N 字/关键词模糊聚合替代显式 family 白名单。
+- 不做全量双读（成本/延迟不可接受，paddle 队列满已实证）。
+- 不把区域级裁剪宣称为单元格级证据；拿不到 bbox 就明示"无法定位"。
+- 不为让队列好看而放宽规格判定或删除真实条目。
+
+**本轮实测与门禁（2026-11-23，W1 + W2）**
+
+- **W1 噪声（r15 同 run 快照离线回放）**：主清单 188 → **135**，
+  completeness 83 → **30**（LLM 44 → 19、规则 39 → 11），达成 ≤40 目标。
+  折叠组：`missing_year@p45` 4 条、`reviewer` 8 条/8 页、`signature` 8 条/8 页、
+  `signature_date` 9 条/9 页。折叠不删除：成员明细入 `aggregate_meta` 与
+  `audit_log(completeness_aggregated)`。
+- **W2 证据并排**：新增 `GET .../page/{n}/crop`、`GET .../findings/{id}/evidence`、
+  `POST .../review-events`；前端 `review-evidence.js` 抽屉；报告新增
+  "证据查看率 / 打开→裁决中位间隔 / 未看证据直接裁决数"一节（无事件不输出）。
+- **门禁**：`ruff` 全绿；`mypy` **99 文件 0 错**；全量
+  **5668 passed / 3 skipped**；覆盖率 **97.03%**（要求 ≥97%）。
+  定向：裁剪内容测试（非旋转 + 旋转 90°）红块像素占比达标。
+- **未覆盖 / 残留风险**：① 真实业务 PDF 的裁剪首屏耗时未实测（只测了
+  合成 PDF 与缓存路径）；② W1 只在 r15 快照回放上验证，未跑新的真实 OCR
+  全流程；③ W3 未启动，`reread` 恒为空数组（UI 已如实提示）。
+
+**2026-11-24 重新打包 + 真实 E2E（W1/W2 生效后）**
+
+- **打包**：`build.ps1` 全绿；`dist/pbc-server` 115.4 MB、Electron
+  `win-unpacked` 475.6 MB；冒烟 `/health` OK；`artifact_freshness` 两份产物与
+  源码逐字节一致。⚠️ 构建时工作树有 24 处未提交改动，`PROVENANCE.git_head`
+  仍指向上一次提交 ⇒ **分发前必须先提交**（`release_gate.worktree_clean` 红）。
+- **真实 E2E（打包 exe，51 页，Paddle，DeepSeek-V3.2）**：`review`，
+  **1515 s**（stage1 94 s / stage2 1013 s / stage3 386 s）；LLM 59/59 成功；
+  SSE `ocr→analyze→cross→done`；**131 findings = 主清单 104 + 核对集 27**。
+- **噪声构成（主清单 104）**：completeness 65（含 7 条聚合摘要，折叠 96 条
+  成员）+ spec_unverifiable 25（`key_marker_lost` 15、单位/数字 6、其他 4）
+  + suspicious_date 10 ⇒ 软信号约 **79/104（76%）**。**48/51 页仍有 ≥1 条，
+  30 页 ≥2 条** —— W1 降了行数，没有改变"几乎每页都有提示"的体感。
+- **核对集 27 条全部是 rule + `unreadable`**（completeness 21 / spec 4 /
+  signature 2）⇒ 人工时间主要花在"OCR 没读到"，而不是"合规判断"。
+- **W2 在打包产物中可用**：`/findings/{id}/evidence` 200，`/crop` 返回
+  JPEG（150 KB），复核页含聚合明细与证据并排按钮（p3/p5/p6 SSR 实测）。
+- **门禁**：`ruff` 0 / `mypy` 99 文件 0 / **5667 passed, 4 skipped** /
+  覆盖率 **97.03%**。`release_gate --skip-tests` 14 项：12 过、2 红
+  （`worktree_clean` 预期；`no_pii_in_tracked_files` 6 文件 10 处，
+  含 2 处生产代码注释 ⇒ 需 `scripts/scrub_pii.py --apply`）。
+- **下一步（按优先级）**：
+  1. **P0** 提交本轮改动 + PII 清洗；否则产物无法自证出处、门禁红。
+  2. **P0** "unreadable ≠ missing"：页面级 OCR 覆盖度不足时，不逐页断言
+     "字段缺失"；改为一条文档级"未读到 N 页签名/日期"+ 核对集。这是 76%
+     软信号与 100% 核对集负担的根因。
+  3. **P0** 模板画像（按记录模板登记"哪些栏位本就不逐页签"），一次人工
+     校准、跨批次复用；需金标准集验证不吞真缺失。
+  4. **P1** 增量复核（页面完成即可看）+ 风险优先排序（OOS/批号/物料平衡
+     置顶，模板族默认折叠），直接改善 25 min 等待与注意力分配。
+  5. **P1** 真实复核耗时基线（W2 事件已埋点）；机器辅助标注
+     `prelabel_20261124.csv` 已产出（rule-only：31 条建议采纳 / 100 条待复核）。
+  6. **P1** 补一条守卫：持久化行缺 `_agg_cause` 时，关键参数类
+     `spec_unverifiable` **不得**被整单聚合（离线回放曾把 31 条折成 1 条）。
+
 ### B13 内部算力接入准备（前端 / 后端 / 数据库 / 接口，2026-11-04）
 
 > **安全约束（硬）**：内网端点、模型名与 API Key 属内部信息，**只允许**经运行时注入

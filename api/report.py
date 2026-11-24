@@ -126,16 +126,22 @@ async def _generate_report_md_cached(job_id: str) -> str:
     from api.review import _review_stats_from_rows
     review_stats = _review_stats_from_rows(findings)
     # p19 配套：复核耗时（审计时间戳聚合，纯函数 core.review_timing）
-    from core.review_timing import summarize_review_timing
+    from core.review_timing import (
+        summarize_evidence_usage, summarize_review_timing,
+    )
     cursor = await db.execute(
-        "SELECT created_at FROM audit_log WHERE job_id = ? "
-        "AND action = 'finding_update' ORDER BY created_at",
+        "SELECT action, finding_id, created_at FROM audit_log WHERE job_id = ? "
+        "AND action IN ('finding_update', 'evidence_open') ORDER BY created_at",
         (job_id,),
     )
+    _review_events = [dict(r) for r in await cursor.fetchall()]
     review_timing = summarize_review_timing(
-        [r["created_at"] for r in await cursor.fetchall()],
+        [e["created_at"] for e in _review_events
+         if e["action"] == "finding_update"],
         uploaded_at=job["created_at"],
     )
+    # W2-4：证据并排查看率 / 打开→裁决间隔（"点击快 ≠ 判断快"）。
+    review_timing["evidence"] = summarize_evidence_usage(_review_events)
     # 对抗审查 P1：零 findings ≠ 全部合规。OCR 全空页/分析缺失时 job 照样
     # 终态 review，旧报告输出"✅ 无需人工复核"= 静默合规通过假象。
     # 报告头部与汇总必须声明 OCR 覆盖情况，供复核者判定可信度。
@@ -279,16 +285,22 @@ async def download_report_json(job_id: str, request: Request = None):
     from api.review import _review_stats_from_rows
     review_stats = _review_stats_from_rows(findings)
     # 复核耗时：与 Markdown 报告同一口径（audit_log 时间戳 + 上传时刻）
-    from core.review_timing import summarize_review_timing
+    from core.review_timing import (
+        summarize_evidence_usage, summarize_review_timing,
+    )
     cursor = await db.execute(
-        "SELECT created_at FROM audit_log WHERE job_id = ? "
-        "AND action = 'finding_update' ORDER BY created_at",
+        "SELECT action, finding_id, created_at FROM audit_log WHERE job_id = ? "
+        "AND action IN ('finding_update', 'evidence_open') ORDER BY created_at",
         (job_id,),
     )
+    _review_events = [dict(r) for r in await cursor.fetchall()]
     review_timing = summarize_review_timing(
-        [r["created_at"] for r in await cursor.fetchall()],
+        [e["created_at"] for e in _review_events
+         if e["action"] == "finding_update"],
         uploaded_at=job["created_at"],
     )
+    # W2-4：证据并排查看率 / 打开→裁决间隔（"点击快 ≠ 判断快"）。
+    review_timing["evidence"] = summarize_evidence_usage(_review_events)
     logger.info(f"[{job_id}] Report.json generated: {len(findings)} findings, {len(exemptions)} exemptions")
     # #148：GMP 导出件必须自带"这份报告覆盖了什么、缺了什么"。原先 job 块只有
     # status/页数/耗时 ⇒ 下游拿到一份 status=partial_review 的报告，无从知道
@@ -466,6 +478,25 @@ def _append_review_timing_section(
             f"- **平均每条决策**: {format_duration(timing['per_decision_s'])}"
             "（含组级批量裁决；用于对比人工逐条翻页核对）"
         )
+    # W2-4：只有真正用过证据并排才输出 —— 不把"功能未使用"写成噪声。
+    ev = timing.get("evidence") or {}
+    if ev.get("opens"):
+        lines.append(
+            f"- **证据并排查看**: {ev['opens']} 条"
+            f"（裁决时已查看证据 {ev.get('decisions_with_evidence', 0)}"
+            f"/{ev.get('decisions', 0)} 条）"
+        )
+        if ev.get("median_open_to_decision_s") is not None:
+            lines.append(
+                f"- **打开证据 → 裁决中位间隔**: "
+                f"{format_duration(ev['median_open_to_decision_s'])}"
+                "（衡量判断速度，不是点击速度）"
+            )
+        if ev.get("decisions_without_evidence"):
+            lines.append(
+                f"- **未看证据直接裁决**: "
+                f"{ev['decisions_without_evidence']} 条（仅观察，不判错）"
+            )
     lines.append("")
 
 
