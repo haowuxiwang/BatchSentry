@@ -20,6 +20,7 @@ from fastapi import APIRouter, Body, HTTPException, Form, Request
 
 from db.client import get_db
 from db.audit import insert_audit
+from core.finding_fingerprint import structured_fingerprint
 from core.pipeline import db_lock
 
 logger = logging.getLogger(__name__)
@@ -164,7 +165,8 @@ async def update_finding(
     # 返回的是**更新后**的值，拿不到 old_status ⇒ 解决不了本条。
     async with db_lock:
         cursor = await db.execute(
-            "SELECT id, status FROM findings WHERE id = ? AND job_id = ?",
+            "SELECT id, status, page, source, type, rule_id, user_rule_id, "
+            "reviewer_note, corrected_text FROM findings WHERE id = ? AND job_id = ?",
             (finding_id, job_id),
         )
         row = await cursor.fetchone()
@@ -173,6 +175,16 @@ async def update_finding(
             raise HTTPException(404, "问题记录不存在")
 
         old_status = row["status"]
+
+        # 阶段③ T3-3：裁决台账（finding_verdicts，schema v24）。
+        # rejected 必须带有效理由（本次新 note 或行上既有 note）——在任何写
+        # 之前校验，DB CHECK 只是兜底；API 层 400 给复核员可操作的报错。
+        verdict_note = None
+        if status in ("confirmed", "rejected", "corrected"):
+            verdict_note = (reviewer_note if reviewer_note is not None
+                            else row["reviewer_note"])
+            if status == "rejected" and not str(verdict_note or "").strip():
+                raise HTTPException(400, "驳回必须填写理由（reviewer_note 不能为空）")
 
         action_parts = []
         if status:
@@ -192,6 +204,20 @@ async def update_finding(
             detail="; ".join(action_parts),
             operator="local_user",
         )
+        if status in ("confirmed", "rejected", "corrected"):
+            # 只增不改的台账：每次裁决各记一行（pending 不入账），消费侧按
+            # (job_id, finding_id) 取最新行。与 UPDATE/audit 同一事务提交。
+            await db.execute(
+                "INSERT INTO finding_verdicts "
+                "(job_id, finding_id, fingerprint, page, source, type, rule_id, "
+                "user_rule_id, verdict, reviewer_note, corrected_text, origin) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ui')",
+                (job_id, finding_id, structured_fingerprint(dict(row)),
+                 row["page"], row["source"] or "", row["type"],
+                 row["rule_id"], row["user_rule_id"], status, verdict_note,
+                 corrected_text if corrected_text is not None
+                 else row["corrected_text"]),
+            )
         await db.commit()
 
     logger.info(

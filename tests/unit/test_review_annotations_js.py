@@ -162,11 +162,14 @@ class TestActions:
         out = _run(
             "addCard(1, 'pending'); addCard(3, 'pending');\n"
             "A.setMode(true); A.move(1);\n"
+            # T3-6：驳回必须先给理由（harness 默认 promptDialog 返回 null=取消）
+            "window.PBC.promptDialog = async () => '模板占位日期，非实际缺陷';\n"
             "A.act('reject');\n"
             "await settle();\n"
             "console.log(JSON.stringify(snap()));"
         )
         assert out["calls"][0]["url"] == "/api/jobs/J1/findings/3"
+        assert "reviewer_note=" in out["calls"][0]["body"], "驳回理由必须随请求发送"
         assert "finding-3" in out["hidden"]
         assert out["selectedId"] == 1, "末条裁决后应回到仍在待办的那条"
 

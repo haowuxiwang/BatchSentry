@@ -65,6 +65,12 @@ def main() -> int:
     cal = build()
     OUT_PATH.write_text(json.dumps(cal, ensure_ascii=False, indent=2) + "\n",
                         encoding="utf-8")
+    # T3-5：快照落盘 ⇒ 同步登记哈希清单（单一实现点在 calibration_guard）。
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts.calibration_guard import record_snapshot
+    record_snapshot(REPO_ROOT, "docs/FINDING_CALIBRATION.json",
+                    builder="scripts/build_calibration.py")
     n_ok = sum(1 for b in cal["per_rule"].values() if b["sufficient"])
     print(f"已写入 {OUT_PATH.relative_to(REPO_ROOT)}："
           f"{n_ok}/{len(cal['per_rule'])} 规则 sufficient"

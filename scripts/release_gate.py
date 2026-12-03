@@ -28,6 +28,8 @@
   runtime_eol         运行时**在安全支持期内**（B11-2：从**产物二进制**读 Electron
                       版本 vs 仓库内显式维护的 `docs/RUNTIME_SUPPORT.json`
                       —— 不采信 `package.json` 的 `^` 范围，那是范围不是事实）
+  calibration_integrity 校准快照/金标**哈希一致 + 判定复算**（T3-5：防手改
+                      sufficient=true / 阈值；清单 docs/CALIBRATION_MANIFEST.json）
   tests_coverage      单测通过 + 覆盖率 ≥ 门禁
   eval_f1             规则层金标 F1 ≥ 阈值（P2/T：合成语料 1451 例，
                       `eval_findings.py --min-f1`；属重测试，随 tests 分支跳过）
@@ -89,6 +91,7 @@ from audit_deps import locked_requirements  # noqa: E402
 # 诊断报文的清单格式化**只有一处实现**（`fmt_list`：>上限时**显式声明**余量，
 # 见 `docs/PROJECT_PITFALLS.md` §六十四 —— 报文低报会让读者无法据以行动）。
 from report_fmt import fmt_list  # noqa: E402
+from calibration_guard import verify_calibration  # noqa: E402
 # 纯判据/事实源解析单源（拆分自本文件，2026-12-02）：无子进程、无 monkeypatch
 # 面的纯函数住在 gate_facts；全部 check_*（发 CheckResult、跑子进程、被测试
 # 经 rg.<attr> 打桩）与编排/报告留在本文件。公开名逐一 re-export，兼容面不变。
@@ -556,6 +559,31 @@ def check_runtime_eol(root: Path = REPO_ROOT) -> CheckResult:
                            _ms() - t0)
     return CheckResult("runtime_eol", PASS,
                        f"在支持线 {supported} 内：{'；'.join(seen)}", _ms() - t0)
+
+
+def check_calibration_integrity(root: Path = REPO_ROOT) -> CheckResult:
+    """T3-5：校准快照 / 金标哈希 + 判定复算（防手改 sufficient=true / 阈值）。
+
+    fail-closed：清单缺失 / 文件缺失 / 哈希不符 / sufficient 或 veto 与
+    n/precision/阈值复算不一致 ⇒ FAIL。判据单一实现点在 calibration_guard。
+    边界：不证明快照由当前规则代码生成 —— 那由 eval_f1 从当前规则现算覆盖。
+    """
+    t0 = _ms()
+    try:
+        problems = verify_calibration(root)
+    except Exception as e:  # 校验器自身异常 ⇒ FAIL，绝不跳过
+        return CheckResult("calibration_integrity", FAIL,
+                           f"校验器异常: {type(e).__name__}: {e}",
+                           duration_ms=_ms() - t0)
+    if problems:
+        shown = problems[:4]
+        more = (f"（共 {len(problems)} 条，余 {len(problems) - len(shown)} 条未显示）"
+                if len(problems) > len(shown) else "")
+        return CheckResult("calibration_integrity", FAIL,
+                           "; ".join(shown) + more, duration_ms=_ms() - t0)
+    return CheckResult("calibration_integrity", PASS,
+                       "3 份度量文件哈希一致且 sufficient/veto 复算通过",
+                       duration_ms=_ms() - t0)
 
 
 def check_rules_wired(min_rules: int = 14, rules_dir: Path | None = None) -> CheckResult:
@@ -1032,6 +1060,8 @@ def run_all(*, skip_tests: bool = False, fail_under: int = 97,
         # B11-2：把"我们依赖的东西还安不安全"变成机检（此前两项完全无人看着）
         check_dependency_vulns(),
         check_runtime_eol(),
+        # T3-5：度量纪律 P-5 —— 校准快照/金标防篡改（哈希 + 判定复算，秒级）。
+        check_calibration_integrity(),
     ]
     if skip_tests:
         results.append(CheckResult("eval_f1", SKIP, "已跳过（--skip-tests）"))

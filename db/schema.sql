@@ -222,3 +222,34 @@ CREATE TABLE IF NOT EXISTS findings_archive (
     archive_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_findings_archive_job ON findings_archive(job_id);
+
+-- v24: 复核裁决台账（阶段③ 0-94，T3-1 拍板 a）：只增不改的显式裁决历史。
+-- findings.status/reviewer_note 是「当前态」，改判会覆盖历史；本表每次显式裁决
+-- 追加一行（confirmed/rejected/corrected；pending 不入账 —— 拍板 b「只收显式裁决」），
+-- 消费侧按 (job_id, finding_id) 取最新一行。fingerprint 为版本化结构指纹
+-- （core/finding_fingerprint.py，fp-v1：job 无关、文案变不断主键），供仲裁 xlsx
+-- 与 UI 裁决按结构身份合并（同指纹冲突仲裁胜出，消费侧实现）。
+-- ⚠️ finding_id 刻意不设外键：retry 会 DELETE 原行（与 audit_log.finding_id /
+-- findings_archive 同一取舍）；job_id 外键保留（jobs 只软删不物删）。
+-- rejected 必须带非空理由（风险登记「UI 误点裁决污染样本 ⇒ 只收显式裁决+理由」；
+-- coalesce 兜住 NULL —— SQLite CHECK 只在表达式为 FALSE 时拒绝，NULL 会放行）。
+CREATE TABLE IF NOT EXISTS finding_verdicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    finding_id INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL CHECK (fingerprint LIKE 'fp-v%:%'),
+    page INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    type TEXT NOT NULL,
+    rule_id TEXT,
+    user_rule_id TEXT,
+    verdict TEXT NOT NULL CHECK (verdict IN ('confirmed','rejected','corrected')),
+    reviewer_note TEXT,
+    corrected_text TEXT,
+    origin TEXT NOT NULL DEFAULT 'ui' CHECK (origin IN ('ui','arbitration')),
+    created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+    CHECK (verdict <> 'rejected' OR length(trim(coalesce(reviewer_note, ''), char(32) || char(9) || char(10) || char(13))) > 0),
+    FOREIGN KEY (job_id) REFERENCES jobs(id)
+);
+CREATE INDEX IF NOT EXISTS idx_verdicts_job ON finding_verdicts(job_id);
+CREATE INDEX IF NOT EXISTS idx_verdicts_fingerprint ON finding_verdicts(fingerprint);

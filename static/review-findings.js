@@ -759,10 +759,28 @@
     applyAnnotationFilter();
   }
 
-  function updateFinding(e, findingId, status) {
+  async function updateFinding(e, findingId, status) {
+    log("updateFinding() called", { findingId, status });
+    // T3-6：驳回必须带理由（后端 finding_verdicts 的 CHECK 硬要求，空理由
+    // 会 400）。与 correctFinding 同款：先弹窗、关闭后才占单飞位 —— 弹窗
+    // 期间由 isDialogOpen 守卫键盘，取消/空输入 ⇒ 不产生任何请求。
+    let note = null;
+    if (status === "rejected") {
+      const input = await window.PBC.promptDialog({
+        title: "输入驳回理由（必填）：",
+        message: "理由将写入审计记录与裁决台账，用于规则校准回流。",
+        placeholder: "例如：该日期为打印模板占位，非实际记录缺陷",
+        confirmText: "确认驳回",
+        cancelText: "取消",
+      });
+      if (!input || !input.trim()) {
+        log("updateFinding — reject cancelled (empty reason)");
+        return;
+      }
+      note = input.trim();
+    }
     if (actionInFlight) return;
     actionInFlight = true;
-    log("updateFinding() called", { findingId, status });
     const btn = e && e.currentTarget ? e.currentTarget : null;
     R.setButtonLoading(btn, true);
     // 同时禁用同行其他操作按钮，防止交叉操作
@@ -772,7 +790,7 @@
         .querySelectorAll(".action-btns button")
         .forEach((b) => (b.disabled = true));
     }
-    postStatus(findingId, status)
+    postStatus(findingId, status, note)
       .then((data) => {
         log("updateFinding — success", data);
         const el = document.getElementById("finding-" + findingId);
@@ -816,10 +834,13 @@
       });
   }
 
-  /** 提交单条裁决（唯一写入口：单条裁决与组级批量都走它）。 */
-  function postStatus(findingId, status) {
+  /** 提交单条裁决（唯一写入口：单条裁决与组级批量都走它）。
+   * `note` 仅驳回时有值（T3-6），随 reviewer_note 表单字段发送。 */
+  function postStatus(findingId, status, note) {
     const url = "/api/jobs/" + R.state.jobId + "/findings/" + findingId;
-    const body = "status=" + status;
+    const body =
+      "status=" + status +
+      (note ? "&reviewer_note=" + encodeURIComponent(note) : "");
     log("postStatus — fetch", { url, method: "POST", body });
     return fetch(url, {
       method: "POST",
@@ -860,6 +881,23 @@
       window.PBC.showToast("本组已无待复核条目", "info");
       return;
     }
+    // T3-6：批量驳回同样必须带理由 —— 收一次、应用于本组每条（每条各有
+    // 审计与台账行）。取消/空输入 ⇒ 整组不动，不产生任何请求。
+    let note = null;
+    if (status === "rejected") {
+      const input = await window.PBC.promptDialog({
+        title: `输入批量驳回理由（必填，将应用于本组 ${cards.length} 条）：`,
+        message: "理由将写入每条的审计记录与裁决台账。",
+        placeholder: "例如：同页模板占位日期，非实际记录缺陷",
+        confirmText: "确认批量驳回",
+        cancelText: "取消",
+      });
+      if (!input || !input.trim()) {
+        window.PBC.showToast("批量驳回已取消：必须填写理由", "info");
+        return;
+      }
+      note = input.trim();
+    }
     actionInFlight = true;
     const buttons = Array.from(
       group.querySelectorAll(".finding-group-actions button"),
@@ -871,7 +909,7 @@
       const m = String(card.id || "").match(/^finding-(\d+)$/);
       if (!m) continue;
       try {
-        await postStatus(Number(m[1]), status);
+        await postStatus(Number(m[1]), status, note);
         card.dataset.status = status;
         card.classList.add(status);
         card

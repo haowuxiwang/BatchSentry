@@ -163,7 +163,7 @@ async def _suppress_persisted_llm_noise(db, job_id: str) -> dict:
             )
 
     cur = await db.execute(
-        "SELECT id, page, type, severity, description, ocr_text FROM findings "
+        "SELECT id, page, type, severity, description, ocr_text, source FROM findings "
         "WHERE job_id = ? AND source IN ('llm_page', 'llm_cross') "
         "AND type IN ('self_review', 'suspicious_date', 'signature_time_anomaly', "
         "'mass_balance', 'completeness')",
@@ -229,8 +229,24 @@ async def _suppress_persisted_llm_noise(db, job_id: str) -> dict:
 
     if not drop:
         return {"deleted": 0}
+    # T3-7：删除 ≠ 静默抑制 —— 与 DELETE 同一事务登记 finding_suppressions
+    # （reason 非空、可回退、可抽检）。构造点复用 spec_guard 的唯一 SQL/行
+    # 映射（stage2 / api 同源），不在这里另写一套 INSERT。
+    from core.rules.spec_guard import SUPPRESSION_INSERT_SQL, suppression_rows
+
+    rows_by_id = {r["id"]: r for r in rows}
     async with db_lock:
-        for fid in drop:
+        for fid, reason in drop.items():
+            r = rows_by_id[fid]
+            for params in suppression_rows(job_id, r["page"], [{
+                "finding": r,
+                "reason": reason,
+                "evidence": {
+                    "rule": "core.pipeline.stage3_persisted._suppress_persisted_llm_noise",
+                    "finding_id": fid,
+                },
+            }]):
+                await db.execute(SUPPRESSION_INSERT_SQL, params)
             await db.execute(
                 "DELETE FROM findings WHERE id = ? AND job_id = ?", (fid, job_id),
             )

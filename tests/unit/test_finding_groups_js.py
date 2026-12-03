@@ -191,6 +191,8 @@ console.log(JSON.stringify({
             _build_group(["pending", "pending"])
             + """
 __fetchQueue.push({ ok: false, status: 500 });
+// T3-6：批量驳回必须先给理由（harness 默认 promptDialog 返回 null=取消）
+window.PBC.promptDialog = async () => "模板占位日期，非实际缺陷";
 await F.decideGroup(null, btn, "rejected");
 console.log(JSON.stringify({
   calls: __calls.fetch.length,

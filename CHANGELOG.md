@@ -7,7 +7,62 @@
 
 ## [Unreleased]
 
-（暂无未发布改动 —— 下一轮 Round 从此处追加）
+### 裁决回流自动化 + prompt v8 + 校准防篡改门禁（Round 140，2026-12-03）
+
+> **阶段②③代码批次**（TODO §0.2 T2-1 / T2-5、T3-1~T3-7；拍板记录见 TODO §0.2 末）。
+> **未升版**：改动进产物（db / api / core / static），版本 bump 与产物重建留待
+> 下一次发版统一走 T1-7/T1-8 流程；按 [1.3.1] 节约束，**不得混入 1.3.1 发布产物**。
+
+- **T3-1/T3-2（schema v24，fail-closed）**：新裁决台账表 `finding_verdicts`
+  （DDL 唯一在 `db/schema.sql`）；`db/client.py` SCHEMA_VERSION 23→24 +
+  `_migrate_v24`（幂等、失败上抛不吞、链尾推版本）。CHECK 三道：
+  verdict 只收 confirmed/rejected/corrected（**pending 不入账**）；
+  rejected 必带非空理由；origin 只收 ui/arbitration。
+  护栏：`tests/unit/test_migration_v24.py`（含真实 v23 旧库升级 + 双跑幂等）。
+- **fp-v1 版本化结构指纹**（`core/finding_fingerprint.py`）：job 无关的结构化
+  字段派生 + 版本号前缀；文案变不断主键；算法升级必须换版本号并显式声明不可比。
+  护栏：`tests/unit/test_finding_fingerprint.py`。
+- **T3-3（写路径接线）**：`api/review_write.py::update_finding` 裁决
+  **同锁同事务**写台账 + audit（单一实现点）；rejected 无理由 ⇒ 400。
+  护栏：`tests/integration/test_finding_verdict_write.py`（9 条）。
+- **T3-4（消费端接线）**：`scripts/build_real_calibration.py` 增 DB 裁决源
+  （`--db`；纯函数、fail-closed：只收显式裁决、排除 pending）；与 xlsx 仲裁
+  按指纹合并去重，**人工仲裁胜出且留理由**；confirmed⇒tp / rejected⇒fp /
+  corrected⇒单独计数。护栏：`tests/unit/test_real_calibration_verdicts.py`。
+- **T3-5（校准防篡改门禁）**：`scripts/calibration_guard.py` +
+  `docs/CALIBRATION_MANIFEST.json`，**双层判据** = sha256 哈希清单 +
+  sufficient/veto/阈值**判定复算**（篡改后重登记哈希也逃不过复算层）；
+  构建器落盘自动登记、金标只能显式 `--record`、快照禁止 CLI 重登记；
+  接入 `release_gate` 第 16 项 `calibration_integrity`（CLAUDE.md 清单同步
+  16 items）。护栏：`tests/unit/test_calibration_guard.py`（23 条）+
+  `test_release_gate.py` 三态用例与名字清单断言。
+- **T3-6（驳回理由 UI）**：`static/review-findings.js` updateFinding 改
+  async，promptDialog 收集驳回理由随请求发送（取消 ⇒ 不发）；转义纪律不变。
+  护栏：`tests/unit/test_reject_reason_js.py` + 既有 node harness 适配
+  （`test_finding_groups_js.py` / `test_review_annotations_js.py`）。
+- **T3-7（删行补台账）**：`core/pipeline/stage3_persisted.py` 删已落库 LLM
+  行复用 suppression_rows 构造点入 `finding_suppressions`（可经回退端点恢复）。
+  护栏：`test_r121_doc_level_collapse.py` 新增台账登记用例。
+- **T2-5（prompt v8，0-87）**：`core/page_prompts.py` CURRENT_PROMPT_VERSION
+  v7→v8 + 3 条 user_suffix 规则（文件控制日期不参与批次事件日期比较 /
+  文件编号≠版本号 / 页眉字段缺失须有 OCR 证据）。护栏：
+  `tests/unit/test_prompt_v8_rules.py`；真实页前后误报对照**待用户跑**
+  （依赖 T2-4 标注完成 + T1-1 凭据）。
+- **T2-1（标注基线冻结）**：`devlogs/_verify/annot_baseline_r139.json` +
+  `annot_slm_baseline_r139.xlsx`（gitignored），待用户确认。
+- **写锁基线漂移披露（补登，非本轮放宽）**：`tests/unit/db_write_lock_baseline.json`
+  补登 `_migrate_v23` 三键（commit / ALTER jobs allow_external / PRAGMA）——
+  该漂移由 d2733d0（Round 139 整体提交）引入而未披露，本轮补登并在此留痕。
+- **变异脚本（gitignored，用户跑）**：`r139_verdict_ledger_mutation.py`
+  （8 变异）、`r139_verdict_flow_mutation.py`（9 变异）、
+  `r139_calibration_guard_mutation.py`（9 变异）；均含阴性对照 +
+  逐条还原 sha256 自校验。
+
+**诚实声明（不掩盖）**：本批次在工作区执行受限下完成（只写码、不跑项目
+脚本）⇒ 全部新增单测/集成测试、变异脚本、全量 pytest、release_gate（16 项）、
+端到端演示（裁决 1 条 → 重建快照 → n+1 可见）**均待用户执行**，预期结果
+未经实跑确认。PII 复扫：27 个改动文件 × 39 个真值键（gitignored 映射）
+**0 命中**（静态扫描，不替代行为回归）。
 
 ## [1.3.1] — 2026-12-03
 

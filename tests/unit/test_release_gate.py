@@ -480,15 +480,36 @@ class TestOrchestration:
         # 契约变更（2026-12-02，P2/T）：新增 eval_f1（规则层金标 F1 门禁，
         # 跑 eval_findings --min-f1）。属重测试（1451 例约 40-60s），放 tests
         # 分支、排在 tests_coverage 之前 —— 更快，规则层回归先于全量套件暴露。
+        # 契约变更（2026-12-03，T3-5）：新增 calibration_integrity（校准快照/金标
+        # 哈希 + 判定复算，防手改 sufficient=true / 阈值）。属结构检查（秒级，
+        # 读文件即可），紧随 runtime_eol —— 同属"我们依赖的事实还可信吗"维度。
         assert names == ["worktree_clean", "no_build_outputs", "no_pii_in_tracked_files",
                          "lint_clean", "types_clean", "dist_variants",
                          "artifact_freshness", "packaging_files", "rules_wired",
                          "kb_corpus", "kb_packaging", "dependency_vulns",
-                         "runtime_eol", "eval_f1", "tests_coverage"]
+                         "runtime_eol", "calibration_integrity",
+                         "eval_f1", "tests_coverage"]
         assert results[-1].status == rg.SKIP
         assert results[-2].status == rg.SKIP
         # 结构检查必须能在**不跑测试**时给出（提交前的秒级检查路径）
         assert all(r.status != rg.SKIP for r in results[:-2])
+
+    def test_calibration_integrity_check_states(self, monkeypatch):
+        # T3-5：门禁项三态 —— 有问题 ⇒ FAIL / 校验器异常 ⇒ FAIL（不跳过）/ 干净 ⇒ PASS
+        monkeypatch.setattr(rg, "verify_calibration",
+                            lambda root: ["docs/X.json: 哈希不符"])
+        r = rg.check_calibration_integrity()
+        assert r.status == rg.FAIL and "哈希不符" in r.detail
+
+        def _boom(root):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(rg, "verify_calibration", _boom)
+        r = rg.check_calibration_integrity()
+        assert r.status == rg.FAIL and "校验器异常" in r.detail
+
+        monkeypatch.setattr(rg, "verify_calibration", lambda root: [])
+        assert rg.check_calibration_integrity().status == rg.PASS
 
     def test_build_report_overall_fail_when_any_fail(self, monkeypatch):
         monkeypatch.setattr(rg, "run_cmd", lambda *a, **k: (0, "abc1234"))

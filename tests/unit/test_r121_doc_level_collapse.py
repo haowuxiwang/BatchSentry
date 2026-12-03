@@ -180,6 +180,47 @@ class TestPersistedLlmNoise:
         assert [r["type"] for r in rows] == ["signature_unreadable"]
         assert rows[0]["source"] == "rule", "只删 LLM 那条，规则层判据必须保留"
 
+    async def test_deleted_noise_registered_in_suppression_ledger(self, doc_db):
+        """T3-7：删除 ≠ 静默抑制 —— 必须同步登记 finding_suppressions。
+
+        台账是"可回退、可抽检"的唯一依据；只删不登记 ⇒ 误抑永久不可见。
+        """
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 4, 'signature_unreadable', 'info', "
+            "'签名辨认不可靠', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 4, 'self_review', 'warning', "
+            "'执行人与检查人均为同一人', 'llm_cross', 'pending')")
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
+        rows = [dict(r) for r in await (await db.execute(
+            "SELECT job_id, page, type, description, source, reason, evidence_json "
+            "FROM finding_suppressions WHERE job_id='job-doc'")).fetchall()]
+        assert len(rows) == 1, "被删的 LLM 行必须留下抑制台账"
+        s = rows[0]
+        assert s["page"] == 4 and s["type"] == "self_review"
+        assert s["source"] == "llm_cross", (
+            "来源必须保留真实值 —— 用 llm_cross 钉住，落成默认 llm_page 即漂移"
+        )
+        assert s["description"] == "执行人与检查人均为同一人"
+        assert s["reason"].strip() and "signature_unreadable" in s["reason"]
+        import json as _json
+        ev = _json.loads(s["evidence_json"])
+        assert ev["rule"].endswith("_suppress_persisted_llm_noise")
+        assert "finding_id" in ev
+
+        # 幂等：重跑不再删、台账不重复（UNIQUE 索引 + INSERT OR IGNORE）
+        assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 0
+        cur = await db.execute(
+            "SELECT COUNT(*) AS n FROM finding_suppressions WHERE job_id='job-doc'")
+        assert (await cur.fetchone())["n"] == 1
+
     async def test_same_literal_keeps_heaviest(self, doc_db):
         db = doc_db
         for ftype, sev, desc in (

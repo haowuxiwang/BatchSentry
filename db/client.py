@@ -22,7 +22,7 @@ def _get_init_lock() -> asyncio.Lock:
     return _db_init_lock
 
 # Current schema migration level, persisted via PRAGMA user_version.
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 
 async def get_db() -> aiosqlite.Connection:
@@ -155,6 +155,9 @@ async def migrate(db: aiosqlite.Connection):
 
     if current_version < 23:
         await _migrate_v23(db)
+
+    if current_version < 24:
+        await _migrate_v24(db)
 
     # PRAGMA user_version cannot be parameterized; SCHEMA_VERSION is an int
     # constant defined in this module, so f-string is safe.
@@ -791,6 +794,23 @@ async def _migrate_v23(db: aiosqlite.Connection):
             await db.execute("ALTER TABLE jobs ADD COLUMN allow_external INTEGER")
             logger.info("Migration: added jobs.allow_external")
     await db.commit()
+
+
+async def _migrate_v24(db: aiosqlite.Connection):
+    """v24: ``finding_verdicts`` 裁决台账（阶段③ 0-94，T3-1 拍板 a）。
+
+    为什么新表不复用 findings 列：裁决历史须可追溯、可多次改判 ——
+    ``findings.status``/``reviewer_note`` 是「当前态」，覆盖即丢历史。
+    台账只增不改，每次**显式**裁决追加一行，消费侧按 (job_id, finding_id)
+    取最新一行；pending 不入账（拍板 b「只收显式裁决」），表级 CHECK 拒绝。
+
+    与 ``_migrate_v14`` 同一取舍：**表结构只声明在 db/schema.sql**，本函数
+    不写 DDL —— ``get_db()`` 先跑 ``init_schema()``（schema.sql 全量执行）
+    ⇒ 走到这里表一定已存在，迁移体里的 CREATE 是死代码，还会与 schema.sql
+    各自演化成静默漂移。fail-closed 由 ``init_schema`` 保证：``executescript``
+    外无 try/except，DDL 失败即中止启动，``user_version`` 不前进、下次重试。
+    """
+    logger.info("Migration: v24 finding_verdicts declared in schema.sql (no DDL here)")
 
 
 async def close_db():

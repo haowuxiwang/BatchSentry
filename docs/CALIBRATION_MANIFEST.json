@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "files": {
+    "docs/FINDING_CALIBRATION.json": {
+      "sha256": "7554bf750f6e9ecf2d139cc82d5e0883fe92a4b8015016676b5fa4b5959cb353",
+      "recorded_at": "2026-12-03T00:00:00",
+      "builder": "scripts/build_calibration.py"
+    },
+    "docs/FINDING_CALIBRATION_REAL.json": {
+      "sha256": "52815b64fd9685ee2937435a95a5fcc202fab6c2bea130bf2620b69284a097e1",
+      "recorded_at": "2026-12-03T00:00:00",
+      "builder": "scripts/build_real_calibration.py"
+    },
+    "docs/FINDING_GROUND_TRUTH.json": {
+      "sha256": "dd908d163bc81dc94e395fbeac0a23b76b324d0ed715e36eec9cd7b2194108ae",
+      "recorded_at": "2026-12-03T00:00:00",
+      "builder": "manual (--record)"
+    }
+  }
+}
