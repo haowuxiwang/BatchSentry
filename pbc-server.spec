@@ -106,6 +106,7 @@ hiddenimports = [
     "api.jobs.status",
     "api.jobs.actions",
     "api.review",
+    "api.review_write",  # Round 139: 复核写路径拆分（api/review.py 尾部挂载）
     "api.report",
     "api.settings",
     "api.settings.read",
@@ -124,6 +125,7 @@ hiddenimports = [
     "core.pipeline.stage1",
     "core.pipeline.stage2",
     "core.pipeline.stage3",
+    "core.pipeline.vision_gate",  # Round 139: stage3.py 函数内延迟导入 → 静态分析漏检
     "core.pipeline.engine",
     "core.rules",
     "core.rules.base",
@@ -141,11 +143,15 @@ hiddenimports = [
     "core.cross_page_analyzer",  # shim — kept for apps importing the old name
     "core.ocr_client",
     "core.mineru_client",  # pipeline.py 动态导入（_get_ocr_backend）
+    "core.mineru_markdown",  # Round 139: mineru markdown 解析（mineru_client 引用）
     "core.notify",  # Phase 12 Feishu job notifications
     "core.security",
     "core.health",
     "core.zh_map",
+    "core.review_view",  # Round 139: 复核视图聚合（main.py 引用）
+    "core.finding_types",  # Round 139: findings 类型常量单一真值
     "llm.client",
+    "llm.router",  # Round 139: 多供应商路由（health/client 函数内延迟导入）
     # Phase 7: LLM adapter layer (dynamic import via get_adapter)
     "llm.adapters",
     "llm.adapters.base",

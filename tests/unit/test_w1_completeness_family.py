@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from core.finding_noise import (
+    aggregation_family,
     completeness_family,
     plan_completeness_collapse,
     reduce_completeness_noise,
@@ -71,6 +72,82 @@ class TestFamilyClassifier:
         assert completeness_family(
             _c(7, desc="负责人签名栏为空。")
         ) == "signature"
+        assert completeness_family(
+            _c(7, desc="负责人姓名缺失。")
+        ) == "signature"
+
+    def test_name_missing_is_signature_not_date(self):
+        """有签名栏/有日期但没姓名 ⇒ 签名缺失；不能归入日期族。"""
+        assert completeness_family(
+            _c(30, desc="QC批准人签名栏仅有日期，缺少批准人姓名。")
+        ) == "qa"
+        assert completeness_family(
+            _c(12, desc="只识别到日期（2015.01.20），没有签名姓名。")
+        ) == "signature"
+        assert aggregation_family(
+            _c(30, desc="QC批准人签名栏仅有日期，缺少批准人姓名。")
+        ) == "signature"
+
+    def test_bare_no_name_is_signature(self):
+        """真实 p39：只有裸「无」，没有「无签名」字样，也必须归入签名缺失。"""
+        f = _c(39, desc="步骤4、5、6、7的签名栏均无操作者或负责人姓名。")
+        # 同时涉及操作者与负责人 ⇒ 泛签名族（不进某个单一角色）。
+        assert completeness_family(f) == "signature"
+        assert aggregation_family(f) == "signature"
+
+    def test_substantive_conflicts_not_aggregated(self):
+        """自签自核/位置错乱/异常值：高价值实质冲突，保持逐条可见。"""
+        for desc in (
+            "步骤4中，操作者与复核者为同一人（吴伟胜），缺少独立的复核签名。",
+            "复核者签名栏下方无复核人签名（签名位于表格底部异常位置，可能为位置错乱）。",
+            "签名栏存在异常值 '-3'，可能表示签名缺失或识别错误。",
+        ):
+            assert completeness_family(_c(9, desc=desc)) is None, desc
+
+    def test_aggregation_family_merges_roles_and_dates(self):
+        assert aggregation_family(_c(1, desc="复核者签名栏为空。")) == "signature"
+        assert aggregation_family(_c(2, desc="操作人签名栏为空。")) == "signature"
+        assert aggregation_family(_c(3, desc="QC批准人姓名缺失。")) == "signature"
+        assert aggregation_family(
+            _c(4, desc="复核者签名栏存在但未填写日期。")
+        ) == "date"
+        assert aggregation_family(_c(5, desc="缺少年份信息。")) == "date"
+        assert aggregation_family(_c(6, desc="生产日期字段缺失。")) == "date"
+
+    def test_device_confirm_column_not_signature(self):
+        """设备「确认栏/确认标记」不是人员签名：不得并进签名摘要（51 页 p3）。"""
+        desc = "关键设备清单中所有设备的'确认'栏均为空白，缺少确认人签名或确认标记。"
+        assert completeness_family(_c(3, desc=desc)) is None
+        assert aggregation_family(_c(3, desc=desc)) is None
+
+    def test_version_shares_field_blank_display_family(self):
+        """版本号是页眉行政字段 ⇒ 与批号/批准人同卡，避免措辞漂移单独成族。"""
+        assert completeness_family(
+            _c(1, desc="文件版本号字段缺失。")
+        ) == "missing_version"
+        assert aggregation_family(
+            _c(1, desc="文件版本号字段缺失。")
+        ) == "field_blank"
+
+    def test_field_blank_whitelist(self):
+        for desc in (
+            "批号字段为空。",
+            "上批产品名称/批号未填写。",
+            "发现问题、报告人、处理措施均空白。",
+            "产品质量评价栏为空。",
+            "异常处理栏未填写。",
+        ):
+            assert completeness_family(_c(3, desc=desc)) == "field_blank", desc
+        # 参数读数、检出结果、实质冲突、勾选/错位一律不归类。
+        for desc in (
+            "pH记录数据为空。",
+            "氮气压力未填写。",
+            "鉴别结果缺失。",
+            "批号不一致。",
+            "签名与日期粘连。",
+            "勾选值无法识别。",
+        ):
+            assert completeness_family(_c(3, desc=desc)) is None, desc
 
     def test_blank_row(self):
         assert completeness_family(
@@ -135,16 +212,62 @@ class TestSamePageAndDocAggregation:
         assert summary["aggregate_meta"]["pages"] == [45]
         assert len(summary["aggregate_meta"]["members"]) == 4
         assert rep["aggregated"] == {}
-        assert rep["page_merged"]["missing_year"] == {45: 4}
+        # 展示族：missing_year 归入 date（细粒度判定仍是 missing_year）。
+        assert rep["page_merged"]["date"] == {45: 4}
 
     def test_llm_signature_document_aggregation(self):
         items = [_c(p, desc="复核者签名栏为空。") for p in range(1, 10)]
         kept, rep = reduce_completeness_noise(items, total_pages=51)
         assert len(kept) == 1
-        assert rep["aggregated"]["reviewer"]["count"] == 9
+        # 9 条 reviewer 合并进「签名缺失」展示族。
+        assert rep["aggregated"]["signature"]["count"] == 9
         assert kept[0]["aggregate_meta"]["pages"] == list(range(1, 10))
         # 守恒：9 条成员一条不少地出现在明细里
         assert len(kept[0]["aggregate_meta"]["members"]) == 9
+
+    def test_member_description_keeps_full_original_text(self):
+        """摘要成员必须保留完整原文；截断会让被合并的证据无法复核。"""
+        long_tail = "；尾部证据：" + "原始描述" * 80
+        items = [_c(p, desc=f"复核者签名栏为空。{long_tail}") for p in range(1, 10)]
+        kept, _ = reduce_completeness_noise(items, total_pages=51)
+        assert len(kept) == 1
+        member = kept[0]["aggregate_meta"]["members"][0]
+        assert member["description"] == items[0]["description"]
+        assert member["description"].endswith(long_tail)
+
+    def test_mixed_roles_merge_into_one_signature_card(self):
+        """操作者/复核者/QC 的签名缺失合成一张卡，成员一条不丢。"""
+        items = (
+            [_c(p, desc="复核者签名栏为空。") for p in range(1, 5)] +
+            [_c(p, desc="操作人签名栏为空。") for p in range(5, 8)] +
+            [_c(p, desc="QC批准人姓名缺失。") for p in range(8, 10)]
+        )
+        kept, rep = reduce_completeness_noise(items, total_pages=51)
+        assert len(kept) == 1
+        assert rep["aggregated"]["signature"]["count"] == 9
+        assert kept[0]["aggregate_meta"]["family"] == "signature"
+        assert len(kept[0]["aggregate_meta"]["members"]) == 9
+
+    def test_date_family_uses_lower_threshold(self):
+        """6 条/6 页的日期类缺口也应合成一张卡（门槛 6/5）。"""
+        items = (
+            [_c(p, desc="复核者签名栏存在但未填写日期。") for p in range(1, 4)] +
+            [_c(p, desc="缺少年份信息。") for p in range(4, 6)] +
+            [_c(6, desc="生产日期字段缺失。")]
+        )
+        kept, rep = reduce_completeness_noise(items, total_pages=51)
+        assert len(kept) == 1
+        assert rep["aggregated"]["date"]["count"] == 6
+        assert kept[0]["aggregate_meta"]["family"] == "date"
+
+    def test_field_blank_needs_five_items_and_three_pages(self):
+        four = [_c(p, desc="批号字段为空。") for p in (1, 2, 3, 4)]
+        kept, rep = reduce_completeness_noise(four, total_pages=51)
+        assert len(kept) == 4 and rep["aggregated"] == {}
+        five = four + [_c(5, desc="产品质量评价栏为空。")]
+        kept, rep = reduce_completeness_noise(five, total_pages=51)
+        assert len(kept) == 1
+        assert rep["aggregated"]["field_blank"]["count"] == 5
 
     def test_below_min_group_kept_individual(self):
         items = [_c(p, desc="复核者签名栏为空。") for p in range(1, 8)]
@@ -196,9 +319,30 @@ class TestPersistedPlanner:
         # reviewer 9 → 保留 1 删 8；year 4 → 保留 1 删 3。
         assert len(plan["delete_ids"]) == 8 + 3
         keeper = next(v for v in plan["update"].values()
-                      if v["aggregate_meta"]["family"] == "reviewer")
+                      if v["aggregate_meta"]["family"] == "signature")
         assert keeper["aggregate_meta"]["count"] == 9
         assert keeper["aggregate_meta"]["pages"] == list(range(1, 10))
+
+    def test_mixed_families_collapse_to_three_cards(self):
+        rows = (
+            [_c(p, desc="复核者签名栏为空。", fid=p) for p in range(1, 5)] +
+            [_c(p, desc="操作人签名栏为空。", fid=100 + p) for p in range(5, 8)] +
+            [_c(p, desc="QC批准人姓名缺失。", fid=200 + p) for p in range(8, 10)] +
+            [_c(p, desc="复核者签名栏存在但未填写日期。", fid=300 + p)
+             for p in range(1, 4)] +
+            [_c(p, desc="缺少年份信息。", fid=400 + p) for p in range(4, 6)] +
+            [_c(6, desc="生产日期字段缺失。", fid=500)] +
+            [_c(p, desc="批号字段为空。", fid=600 + p) for p in range(1, 6)]
+        )
+        plan = plan_completeness_collapse(rows, total_pages=51)
+        families = sorted(v["aggregate_meta"]["family"]
+                          for v in plan["update"].values())
+        assert families == ["date", "field_blank", "signature"]
+        counts = {
+            v["aggregate_meta"]["family"]: v["aggregate_meta"]["count"]
+            for v in plan["update"].values()
+        }
+        assert counts == {"signature": 9, "date": 6, "field_blank": 5}
 
     def test_decided_rows_untouched(self):
         rows = [_c(p, desc="复核者签名栏为空。", fid=p, status="confirmed")

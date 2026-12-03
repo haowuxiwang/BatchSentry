@@ -55,6 +55,16 @@ class TestPlanner:
         plan = plan_document_level_collapse([_row(1, 5)])
         assert plan["update"] == {} and plan["delete_ids"] == []
 
+    def test_already_aggregated_row_is_not_remerged(self):
+        """幂等（T9 实测）：摘要行不得被二次折叠 —— 重跑会重建 meta 丢成员页。"""
+        summary = _row(1590, 5)
+        summary["aggregate_meta"] = {
+            "family": "missing_production_date", "count": 2,
+            "members": [{"page": 5}, {"page": 10}],
+        }
+        plan = plan_document_level_collapse([summary, _row(1600, 15)])
+        assert plan["update"] == {} and plan["delete_ids"] == []
+
     def test_reviewed_rows_are_untouched(self):
         """已裁决的行是复核结论 —— 聚合不得让它消失。"""
         plan = plan_document_level_collapse(
@@ -422,7 +432,7 @@ class TestPersistedLlmNoise:
         await db.execute(
             "INSERT INTO findings (job_id, page, type, severity, description, "
             "source, status) VALUES ('job-doc', 12, 'completeness', 'warning', "
-            "'工序负责人栏批号 11270111 缺失。', 'llm_page', 'pending')")
+            "'工序负责人栏批号 93570111 缺失。', 'llm_page', 'pending')")
         await db.commit()
 
         from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise

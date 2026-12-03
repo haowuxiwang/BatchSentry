@@ -41,6 +41,20 @@
   // 数据层：AJAX 翻页 / 静默刷新
   // ============================================================
 
+  // 页驻留埋点：只记录"进入过哪一页"，时间戳由服务端生成，**不参与**判定。
+  // 失败静默 —— 统计缺失不能让复核流程报错。
+  function logPageView(page) {
+    const jobId = R.state && R.state.jobId;
+    const n = Number(page);
+    if (!jobId || !Number.isFinite(n) || n < 1) return;
+    fetch(`/api/jobs/${encodeURIComponent(jobId)}/review-events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "page_view", page: n }),
+      keepalive: true,
+    }).catch(() => {});
+  }
+
   // AJAX 加载页面数据（findings + OCR + measurements + banners）
   async function loadPageData(targetPage) {
     const state = R.state;
@@ -73,6 +87,9 @@
       );
       const measurementsData = mr.ok ? await mr.json() : { measurements: [] };
       if (token !== state.pageLoadToken) return; // 再校验一次（measurements 慢响应）
+
+      // 页级驻留：确认这一页真的展示给了复核员才记（失败不阻塞渲染）
+      logPageView(targetPage);
 
       // 更新 URL（不刷新页面）
       history.pushState(
@@ -350,14 +367,29 @@
         parts.push(`高频驳回类型: ${tops}`);
       }
       if (Array.isArray(s.by_source) && s.by_source.length) {
+        const FM = window.PbcFindingsMap;
         const srcs = s.by_source
           .map((x) => {
             const rate = (x.reject_rate * 100).toFixed(0);
             const flag = x.reject_rate > 0.5 && x.total >= 4 ? "!" : "";
-            return `${x.source}: ${x.rejected}/${x.total}（${rate}%）${flag}`;
+            const label = FM ? FM.sourceZh(x.source) : x.source;
+            return `${label}: ${x.rejected}/${x.total}（${rate}%）${flag}`;
           })
           .join(" · ");
         parts.push(`按来源驳回率: ${srcs}`);
+      }
+      // v21 决策回流：规则级精确率（只显示已有裁决的规则；未归属单列）
+      if (Array.isArray(s.by_rule) && s.by_rule.length) {
+        const rules = s.by_rule
+          .filter((x) => x.decided)
+          .slice(0, 8)
+          .map((x) => {
+            const name = x.rule_id === "unattributed" ? "未归属" : x.rule_id;
+            const pct = (x.precision * 100).toFixed(0);
+            const flag = x.precision < 0.5 && x.decided >= 2 ? "!" : "";
+            return `${name}: ${pct}% (${x.confirmed}/${x.decided})${flag}`;
+          });
+        if (rules.length) parts.push(`按规则精确率: ${rules.join(" · ")}`);
       }
       body.textContent = parts.join("\n");
       body.style.whiteSpace = "pre-line";
@@ -395,6 +427,9 @@
     // 标注模式开关（人工标注提效）。同样防御式：缺席不连带废掉后续初始化。
     if (R.findings && R.findings.annotations) R.findings.annotations.init();
 
+    // 首屏也记一次页级驻留（SSR 渲染不经过 loadPageData）
+    logPageView(state.currentPage || ctx.page);
+
     // #135：首屏也应用一次页面级 UI（此前只有 AJAX/SSE 路径会调
     // updatePageLevelUI，DOMContentLoaded 不触发）⇒ 直接打开或刷新终态
     // 任务的第一页时，parse-error 横幅只有模板里的**通用文案**，
@@ -421,6 +456,12 @@
         pdfLoading.classList.add("is-loaded");
         log.err("PDF page render failed");
       };
+      // W2：缓存命中时图片可能在 defer 脚本执行前就已 complete，onload 永不
+      // 触发 ⇒ 「正在渲染第 N 页」只能等 6s 兜底。注册后同步补查一次。
+      if (pdfImg.complete && pdfImg.naturalWidth > 0) {
+        pdfLoading.classList.add("is-loaded");
+        R.pageview.positionRegionOverlay();
+      }
       R.pageview.updatePdfDisplay(state.currentPage);
       // 兜底：6s 后强制隐藏（渲染失败/极慢时不永久遮挡）
       setTimeout(() => pdfLoading.classList.add("is-loaded"), 6000);

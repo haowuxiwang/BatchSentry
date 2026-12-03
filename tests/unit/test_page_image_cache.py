@@ -131,3 +131,80 @@ class TestPdfRenderZoom:
             rect = type("R", (), {"width": 0.0})()
 
         assert pi._pdf_render_zoom(_Page()) == pi._PDF_RENDER_ZOOM
+
+
+class _FakeCoverageCursor:
+    def __init__(self, rows):
+        self._rows = rows
+
+    async def fetchall(self):
+        return self._rows
+
+
+class _FakeCoverageDb:
+    """最小 db 桩：只覆盖 page_coverage 用到的 execute/fetchall。"""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    async def execute(self, sql, params=None):
+        return _FakeCoverageCursor(self._rows)
+
+
+class TestPageCoverage:
+    """N1 覆盖面诚实化：每页可审核状态（读时推导，SSR 与 SSE 共用）。"""
+
+    async def test_no_cache_all_pending(self):
+        from api.jobs.page_image import page_coverage
+
+        cov = await page_coverage(_FakeCoverageDb([]), "j", 3)
+        assert cov == {1: "pending", 2: "pending", 3: "pending"}
+
+    async def test_states_from_markers(self):
+        import json
+
+        from api.jobs.page_image import page_coverage
+
+        rows = [
+            {"page": 1, "structured_json": json.dumps({"ocr_text": "x"})},
+            {"page": 2, "structured_json": json.dumps({"_parse_error": True})},
+            {"page": 3, "structured_json": json.dumps({"_ocr_empty": True})},
+        ]
+        cov = await page_coverage(_FakeCoverageDb(rows), "j", 4)
+        assert cov == {1: "analyzed", 2: "error", 3: "empty", 4: "pending"}
+
+    async def test_failed_pages_override_cache(self):
+        import json
+
+        from api.jobs.page_image import page_coverage
+
+        rows = [{"page": 1, "structured_json": json.dumps({"ocr_text": "x"})}]
+        cov = await page_coverage(_FakeCoverageDb(rows), "j", 2, [1, 2])
+        assert cov == {1: "failed", 2: "failed"}
+
+    async def test_multi_row_takes_best(self):
+        import json
+
+        from api.jobs.page_image import page_coverage
+
+        rows = [
+            {"page": 1, "structured_json": json.dumps({"_ocr_empty": True})},
+            {"page": 1, "structured_json": json.dumps({"ocr_text": "x"})},
+            {"page": 2, "structured_json": json.dumps({"_parse_error": True})},
+            {"page": 2, "structured_json": json.dumps({"_ocr_empty": True})},
+        ]
+        cov = await page_coverage(_FakeCoverageDb(rows), "j", 2)
+        # analyzed > error > empty：重试成功后不得再显示失败态
+        assert cov == {1: "analyzed", 2: "error"}
+
+    async def test_corrupt_json_is_error_not_analyzed(self):
+        from api.jobs.page_image import page_coverage
+
+        rows = [{"page": 1, "structured_json": "{not json"}]
+        cov = await page_coverage(_FakeCoverageDb(rows), "j", 1)
+        assert cov == {1: "error"}
+
+    async def test_zero_pages_empty_map(self):
+        from api.jobs.page_image import page_coverage
+
+        assert await page_coverage(_FakeCoverageDb([]), "j", 0) == {}

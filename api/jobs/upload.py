@@ -90,6 +90,7 @@ def _is_reserved_device_name(name: str) -> bool:
 async def create_job(
     file: UploadFile = File(...),
     force: bool = False,
+    allow_external: bool | None = None,
     request: Request = None,
 ):
     """Upload a PDF and start OCR + analysis pipeline.
@@ -98,6 +99,11 @@ async def create_job(
     jobs.md5; re-uploading identical content returns 409 unless force=1
     (query param), which lets users re-analyze the same batch record
     intentionally (e.g. after SOP/rule changes).
+
+    allow_external (query, optional): 任务级 LLM 外溢授权（H0 混合路由）。
+    省略 = 跟随全局 llm_external_fallback（默认 False，fail-closed）；
+    true = 显式允许该任务在内部 provider 失败时有序 fallback 到外部云；
+    false = 显式禁止（覆盖全局开关）。显式设置随 upload 审计留痕。
     """
     # Runtime resolution — tests monkeypatch api.jobs.{Path, open,
     # launch_pipeline, _MAX_CONCURRENT_JOBS, _ACTIVE_STATUSES,
@@ -502,10 +508,11 @@ async def create_job(
                 )
             await db.execute(
                 "INSERT INTO jobs (id, filename, status, pdf_path, total_pages, md5, "
-                "created_at, last_activity_at) "
+                "created_at, last_activity_at, allow_external) "
                 "VALUES (?, ?, 'pending', ?, ?, ?, datetime('now','localtime'), "
-                "datetime('now','localtime'))",
-                (job_id, safe_name, str(pdf_path), pdf_page_count or None, content_md5),
+                "datetime('now','localtime'), ?)",
+                (job_id, safe_name, str(pdf_path), pdf_page_count or None, content_md5,
+                 None if allow_external is None else int(allow_external)),
             )
             audit_detail = (
                 f"Uploaded {safe_name} ({total_bytes} bytes, {pdf_page_count} pages, "
@@ -514,8 +521,12 @@ async def create_job(
             # 大文件软告警留痕（GMP 追溯：影响复核员对耗时的预期，须可回溯）
             if page_warning:
                 audit_detail += f" [告警] {page_warning}"
+            # 外溢授权留痕（仅显式设置时；NULL=跟随全局，无独立决策可记）
+            if allow_external is not None:
+                audit_detail += f" [allow_external={int(allow_external)}]"
             await insert_audit(
                 db, job_id, "pipeline_start", detail=audit_detail,
+                operator="local_user",
             )
             await db.commit()
         except HTTPException:

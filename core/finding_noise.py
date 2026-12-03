@@ -211,25 +211,109 @@ FAMILY_VERSION = "missing_version"
 FAMILY_PRODUCTION_DATE = "missing_production_date"
 FAMILY_YEAR = "missing_year"
 FAMILY_BLANK_ROW = "blank_row"
+#: 2026-11-24：**展示族**（不是新判定）。签名角色与日期子类各自只有 3-7 条，
+#: 单族永远到不了 8 条/8 页的整单门槛，于是 33 条 completeness 逐页铺卡。
+#: 按复核员真正关心的四类收敛：签名缺失、日期缺失、行政字段空白、空白行。
+FAMILY_DATE = "date"
+FAMILY_FIELD_BLANK = "field_blank"
 
 #: 参与 completeness 聚合的全部家族（time/operator/reviewer/qa + 上述）。
 COMPLETENESS_FAMILIES: frozenset[str] = frozenset({
     "time", "operator", "reviewer", "qa",
     FAMILY_SIGNATURE, FAMILY_SIGNATURE_DATE, FAMILY_VERSION,
     FAMILY_PRODUCTION_DATE, FAMILY_YEAR, FAMILY_BLANK_ROW,
+    FAMILY_DATE, FAMILY_FIELD_BLANK,
 })
+
+#: 细粒度家族 → 展示族。**只改展示粒度，不改判定与严重度**；成员原文、
+#: 页码、原家族描述全部保留在 `aggregate_meta.members` 里。
+_AGGREGATION_FAMILY: dict[str, str] = {
+    "operator": FAMILY_SIGNATURE,
+    "reviewer": FAMILY_SIGNATURE,
+    "qa": FAMILY_SIGNATURE,
+    FAMILY_SIGNATURE: FAMILY_SIGNATURE,
+    FAMILY_SIGNATURE_DATE: FAMILY_DATE,
+    FAMILY_YEAR: FAMILY_DATE,
+    FAMILY_PRODUCTION_DATE: FAMILY_DATE,
+    FAMILY_BLANK_ROW: FAMILY_BLANK_ROW,
+    # 版本号是**页眉行政字段**，与批号/批准人同属"每页同构、缺了不影响参数
+    # 判定"。此前单独成族（missing_version）要走 8 条/8 页门槛，51 页真实
+    # 语料里只有 2 条（且另两轮 OCR 措辞不同就完全落空）⇒ 同语义条目因措辞
+    # 漂移而分裂。并入行政字段族后，判据仍由 `completeness_family` 产出
+    # （细粒度 kind 保留在成员原文与审计里），只改展示与门槛。
+    FAMILY_VERSION: FAMILY_FIELD_BLANK,
+    FAMILY_FIELD_BLANK: FAMILY_FIELD_BLANK,
+    "time": "time",
+}
+
+#: 展示族的门槛**上限**（只能放宽，不能收紧）。签名族沿用全局门槛；日期族
+#: 在 51 页实测 6-8 条/6-8 页，沿用 8/8 会继续散落；行政字段空白本身比签名
+#: 少，门槛 5 条/3 页（白名单保证不会吞参数读数）。文档很小时全局门槛已经
+#: 很低，取 `min` 保证不会反过来抬高。
+_FAMILY_MIN_GROUP_CAP: dict[str, int] = {
+    FAMILY_DATE: 6,
+    FAMILY_FIELD_BLANK: 5,
+    FAMILY_BLANK_ROW: 3,
+}
+_FAMILY_MIN_PAGES_CAP: dict[str, int] = {
+    FAMILY_DATE: 5,
+    FAMILY_FIELD_BLANK: 3,
+    FAMILY_BLANK_ROW: 3,
+}
 
 _SIGNATURE_WORDS = ("签名", "签字", "签署", "签章")
 _ROLE_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("reviewer", ("复核者", "复核人", "复查人")),
     ("operator", ("操作者", "操作人", "执行人")),
     ("qa", ("QA", "QC", "批准人", "放行人")),
+    # 负责人/工艺员不是固定角色，但确实是签名栏；归泛签名族，避免
+    # 「负责人姓名缺失」这类没有「签名」二字的描述落到 family=None。
+    (FAMILY_SIGNATURE, ("负责人", "工艺员", "检查人")),
 )
 # ⚠️ 不要复用文件后段文档级事实的 `_MISSING_WORDS`（那是更窄的词表，
 # 模块加载时同名赋值会覆盖本表 —— 首次实现就踩过：签名缺失全被判 None）。
 _SIGNATURE_DEFECT_WORDS = (
     "为空", "空白", "缺失", "未填写", "未签名", "无签名", "未签",
     "缺少", "未能识别", "不完整", "未识别到", "未提供", "留空",
+    # 2026-11-24：真实 LLM 文案大量用「没有签名姓名」「只识别到日期，
+    # 没有签名」。缺这个词会让 5 条签名缺失落到 family=None（p12/p29-p32）。
+    "没有",
+)
+#: 「有签名栏/有日期，但没有姓名」—— 这是**签名缺失**，不是签名缺日期。
+#: 必须先于 `_SIGNATURE_DATE_RE` 判定：p30「QC批准人签名栏仅有日期，缺少
+#: 批准人姓名」按日期族聚合会掩盖真正缺的是人。
+_SIGNATURE_NAME_MISSING_RE = re.compile(
+    r"(?:姓名|签名人|签字人)[^。；;]{0,12}(?:缺失|缺少|为空|空白|未填|未签|无)"
+    r"|(?:缺少|缺失|没有|无|未见|未识别到)[^。；;]{0,12}(?:姓名|签名人|签字人)"
+    r"|(?:只识别到|仅有|只有)[^。；;]{0,16}(?:日期|时间)[^。；;]{0,16}"
+    r"(?:没有|无|缺少|未识别到)[^。；;]{0,8}(?:姓名|签名)"
+)
+
+#: 高价值、不得折叠的证据形态。勾选矛盾/数据错位/参数读数空白必须逐条
+#: 对照原页；把它们卷进签名或字段摘要等于隐藏最需要人看的证据。
+_NON_AGGREGATABLE_WORDS: tuple[str, ...] = (
+    "勾选", "复选框", "打勾", "错位", "错乱", "粘连", "串行", "重叠",
+    "偏移", "格式异常", "顺序颠倒",
+    # 同一人自签自核是实质冲突，不是模板缺口；折叠会把它藏进签名摘要。
+    "同一人", "自检自核", "职责分离", "异常值",
+)
+
+#: 参数/测量类词。出现即不参与字段空白聚合（pH、压力、鉴别结果等）。
+_HIGH_VALUE_FIELD_WORDS: tuple[str, ...] = (
+    "pH", "PH", "压力", "温度", "鉴别", "读数", "测量", "参数",
+    "用量", "重量", "体积", "浓度", "转速", "树脂使用次数", "效价",
+    "水分", "含量", "收率", "纯度",
+)
+
+#: 行政/模板字段白名单（只收「每页同构、缺了不影响参数判定」的字段）。
+#: 批号只在「空白/缺失」时归类；「批号不一致」是实质冲突，不含空白词，不会进来。
+_FIELD_BLANK_FIELDS: tuple[str, ...] = (
+    "批号", "上批产品", "批准人", "发现问题", "报告人",
+    "处理措施", "处理人", "产品质量评价", "异常处理", "偏差处理",
+)
+_FIELD_BLANK_DEFECT_WORDS: tuple[str, ...] = (
+    "为空", "空白", "缺失", "未填写", "未填", "未见", "未识别到",
+    "缺少", "无内容", "留空",
 )
 # 签名缺日期：必须出现"签名…日期/时间…缺失"或"缺少签名日期"这类**同句**
 # 短语。不能用"描述里同时有签名和日期"来判定 —— 真实 p4 的日期已填，
@@ -274,8 +358,19 @@ def completeness_family(finding: dict) -> str | None:
     desc = str(finding.get("description") or "")
     if not desc:
         return None
+    # 勾选矛盾/数据错位/参数读数：高价值证据，逐条对照原页，绝不折叠。
+    if any(w in desc for w in _NON_AGGREGATABLE_WORDS):
+        return None
+    if any(w in desc for w in _HIGH_VALUE_FIELD_WORDS):
+        return None
     if any(w in desc for w in _BLANK_ROW_WORDS):
         return FAMILY_BLANK_ROW
+    # 设备/设施的「确认栏」「确认标记」不是人员签名。51 页实测 p3：「关键设备
+    # 清单中所有设备的'确认'栏均为空白，缺少确认人签名或确认标记」被归入签名
+    # 族，与 25 条人员签名缺失同卡 ⇒ 复核员会以为缺的是签名人。不归类 ⇒ 保留
+    # 逐条卡片对照原页（不折叠高价值证据，符合本函数既有取向）。
+    if "设备" in desc and ("确认栏" in desc or "确认标记" in desc):
+        return None
     if _YEAR_MISSING_RE.search(desc):
         return FAMILY_YEAR
     if "版本号" in desc and any(w in desc for w in _SIGNATURE_DEFECT_WORDS):
@@ -287,27 +382,70 @@ def completeness_family(finding: dict) -> str | None:
     if "批次信息" in desc and any(w in desc for w in ("缺失", "缺少", "未见", "未填写")):
         return FAMILY_PRODUCTION_DATE
 
+    # 「有签名栏/有日期，但没有姓名」是签名缺失，不是签名缺日期。
+    # 必须先于 `_SIGNATURE_DATE_RE`：否则 p30「签名栏仅有日期，缺少批准人
+    # 姓名」会被归入日期族，真正缺的人被摘要掩盖。
+    name_missing = bool(_SIGNATURE_NAME_MISSING_RE.search(desc))
+
     # 签名缺日期（必须先于角色签名判定：p8/p18/p46 都是"签名栏存在但无日期"）。
-    if _SIGNATURE_DATE_RE.search(desc):
+    if not name_missing and _SIGNATURE_DATE_RE.search(desc):
         return FAMILY_SIGNATURE_DATE
 
     has_signature_context = (
         any(w in desc for w in _SIGNATURE_WORDS)
         or ("姓名" in desc and any(r in desc for _, words in _ROLE_WORDS for r in words))
     )
-    if not has_signature_context:
+    if has_signature_context:
+        # `name_missing` 本身就是缺陷证据（真实 p39：签名栏均无操作者或
+        # 负责人姓名 —— 只有裸「无」，不在 `_SIGNATURE_DEFECT_WORDS` 里）。
+        if (not name_missing
+                and not any(w in desc for w in _SIGNATURE_DEFECT_WORDS)
+                and "不完整" not in desc):
+            return None
+        roles = [
+            key for key, words in _ROLE_WORDS
+            if any(w in desc for w in words)
+        ]
+        if len(roles) == 1:
+            return roles[0]
+        # 同一条描述同时涉及多个角色（如"操作者和复核者签名栏均为空白"）⇒ 泛签名
+        # 家族，避免把两个人混进"未识别到复核人签名"的摘要里。
+        return FAMILY_SIGNATURE
+
+    # 行政/模板字段空白（批号、批准人、发现问题/处理措施等）。
+    # 白名单 + 空白词双命中才归类；参数读数已在上方 `_HIGH_VALUE_FIELD_WORDS`
+    # 早退，不会被这张摘要吞掉。
+    if (any(f in desc for f in _FIELD_BLANK_FIELDS)
+            and any(w in desc for w in _FIELD_BLANK_DEFECT_WORDS)):
+        return FAMILY_FIELD_BLANK
+    return None
+
+
+def _aggregation_family_name(family: str) -> str:
+    """细粒度家族 → 展示族（纯查表，不做二次判定）。"""
+    return _AGGREGATION_FAMILY.get(family, family)
+
+
+def aggregation_family(finding: dict) -> str | None:
+    """该 finding 在摘要卡里归属的**展示族**；None = 不参与聚合。
+
+    与 `completeness_family` 的分工：后者保留角色/日期子类的细粒度判定
+    （供测试、审计与成员原文使用），本函数只决定"合并到哪张卡"。
+    """
+    family = completeness_family(finding)
+    if family is None:
         return None
-    if not any(w in desc for w in _SIGNATURE_DEFECT_WORDS) and "不完整" not in desc:
-        return None
-    roles = [
-        key for key, words in _ROLE_WORDS
-        if any(w in desc for w in words)
-    ]
-    if len(roles) == 1:
-        return roles[0]
-    # 同一条描述同时涉及多个角色（如"操作者和复核者签名栏均为空白"）⇒ 泛签名
-    # 家族，避免把两个人混进"未识别到复核人签名"的摘要里。
-    return FAMILY_SIGNATURE
+    return _aggregation_family_name(family)
+
+
+def _family_thresholds(
+    family: str, *, min_group: int, min_pages: int,
+) -> tuple[int, int]:
+    """展示族的条数/页数门槛（族上限只放宽，不收紧调用方参数）。"""
+    return (
+        min(min_group, _FAMILY_MIN_GROUP_CAP.get(family, min_group)),
+        min(min_pages, _FAMILY_MIN_PAGES_CAP.get(family, min_pages)),
+    )
 
 
 def noise_group_key(finding: dict) -> str | None:
@@ -327,6 +465,20 @@ def noise_group_key(finding: dict) -> str | None:
         return family
     ftype = finding.get("type") or ""
     return ftype if ftype in AGGREGATABLE_TYPES else None
+
+
+def is_extraction_uncertain(finding: dict, page_flagged: bool) -> bool:
+    """N2：该条目的"缺失"可能只是 OCR 没抽到（抽取存疑）。
+
+    与 ``reduce_completeness_noise`` 的写入期降级共用同一判据：
+    依赖抽取的 completeness 家族（EXTRACTION_KINDS）落在 OCR 不完整页上。
+    写入期把 ``extraction_uncertain`` 放进内存 dict，但 findings 表没有该列
+    （读时推导，同 region_ref 先例）—— 读路径靠本函数重建，判据演进时
+    旧 job 自动跟进，无需迁移。
+    """
+    if finding.get("extraction_uncertain"):
+        return True
+    return page_flagged and completeness_family(finding) in EXTRACTION_KINDS
 
 
 def reduce_completeness_noise(
@@ -350,8 +502,10 @@ def reduce_completeness_noise(
     3. **同页合并**：未达整单门槛、但同一页同一家族 ≥ ``min_page_group`` 条
        （r15 实测 p45 缺年份 4 条、p39 勾选 4 条）→ 合并为一条页级摘要。
 
-    只有 ``completeness_family`` 白名单内的条目参与；关键参数、参数越界、
-    critical、证据不足（unreadable）一律原样保留。
+    只有 ``aggregation_family`` 白名单内的条目参与；细粒度 family 仍用于
+    降级与成员原文，合并到哪张卡由展示族（签名/日期/字段空白/空白行）决定。
+    关键参数、参数越界、critical、勾选/数据错位、证据不足（unreadable）中的
+    高价值项一律原样保留。
 
     Returns:
         (kept, report)。report 含 downgraded / aggregated（整单）/
@@ -366,12 +520,14 @@ def reduce_completeness_noise(
     for f in findings:
         family = completeness_family(f)
         if family is not None:
-            # 策略 1：抽取依赖项 + OCR 告警页 → 降级为 info（不删）
-            if family in EXTRACTION_KINDS and f.get("severity") == "warning" \
-                    and f.get("page") in flagged:
+            # 策略 1：抽取依赖项 + OCR 告警页 → 降级为 info（不删）。
+            # 判据与读路径 is_extraction_uncertain 共享（N2：同一判定两处用）。
+            if f.get("severity") == "warning" \
+                    and is_extraction_uncertain(f, f.get("page") in flagged):
                 f = {**f, "severity": "info", "extraction_uncertain": True}
                 downgraded += 1
-            families.setdefault(family, []).append(f)
+            # 细粒度家族只用于判定，摘要按展示族合并（签名/日期/字段/空白行）。
+            families.setdefault(_aggregation_family_name(family), []).append(f)
             continue
         # 非 completeness 的旧聚合通道（spec_unverifiable）保持原口径。
         key = noise_group_key(f)
@@ -389,7 +545,10 @@ def reduce_completeness_noise(
         items = families[family]
         pages = sorted({p for f in items if (p := f.get("page")) is not None})
         page_floor = max(min_pages, math.ceil(denom * min_page_ratio))
-        if len(items) >= min_group and len(pages) >= page_floor:
+        group_min, group_pages = _family_thresholds(
+            family, min_group=min_group, min_pages=page_floor,
+        )
+        if len(items) >= group_min and len(pages) >= group_pages:
             summary = _summary_for(
                 family, len(items), pages,
                 evidence_strength=_shared_evidence_strength(items),
@@ -469,6 +628,8 @@ _KIND_LABEL = {
     FAMILY_PRODUCTION_DATE: "缺少生产日期/批次页眉信息",
     FAMILY_YEAR: "日期/时间读数缺少年份或日期",
     FAMILY_BLANK_ROW: "表格存在空白行/未用行",
+    FAMILY_DATE: "日期信息缺失（签名日期/生产日期/年份）",
+    FAMILY_FIELD_BLANK: "行政/模板字段空白（版本号、批号、批准人、异常处理等）",
     "spec_unverifiable": "实测值与规格单位不一致且无换算规则",
 }
 
@@ -500,10 +661,12 @@ def _aggregate_meta(kind: str, items: list[dict], pages: list[int],
         if page is None:
             continue
         page_counts[str(page)] = page_counts.get(str(page), 0) + 1
+    # 原文不截断：摘要卡会把逐条 finding 删除/合并，`members` 是唯一留存的
+    # 证据文本。复核页默认折叠，展开后必须能读到每一条的完整原文。
     members = [
         {
             "page": int(f["page"]) if f.get("page") is not None else None,
-            "description": str(f.get("description") or "")[:160],
+            "description": str(f.get("description") or ""),
             "severity": str(f.get("severity") or "info"),
         }
         for f in items[:_MEMBER_LIMIT]
@@ -771,6 +934,10 @@ def plan_document_level_collapse(
             continue
         if str(r.get("source") or "") not in ("llm_page", "llm_cross"):
             continue
+        # 幂等：已经是摘要的行不能再被当成成员二次折叠 —— 否则重跑会重建
+        # aggregate_meta，丢掉原成员页证据（T9 实测：第二遍丢第 15、44 页）。
+        if r.get("aggregate_meta"):
+            continue
         eligible.append(r)
 
     groups: dict[str, list[dict]] = {}
@@ -826,7 +993,8 @@ def plan_completeness_collapse(
     r15 实测 44 条 LLM completeness（签名/日期/版本/空白行）因此一条都没被
     聚合，是主清单噪声的最大来源。
 
-    判据与内存路径**共用** `completeness_family` 与同一组阈值，不另造词表。
+    判据与内存路径**共用** `completeness_family`（细粒度判定）与
+    `aggregation_family`（展示族）及同一组阈值，不另造词表。
 
     Returns:
         ``{"update": {finding_id: {...}}, "delete_ids": [...],
@@ -845,7 +1013,7 @@ def plan_completeness_collapse(
             continue
         if str(r.get("ocr_text") or "").startswith("aggregated "):
             continue
-        if completeness_family(r) is None:
+        if aggregation_family(r) is None:
             continue
         eligible.append(r)
 
@@ -855,7 +1023,9 @@ def plan_completeness_collapse(
 
     families: dict[str, list[dict]] = {}
     for r in eligible:
-        families.setdefault(str(completeness_family(r)), []).append(r)
+        family = aggregation_family(r)
+        if family is not None:
+            families.setdefault(family, []).append(r)
 
     def _merge(items: list[dict], summary: dict, key: str) -> None:
         keep = min(items, key=lambda f: (f.get("page") or 0, f.get("id") or 0))
@@ -883,7 +1053,10 @@ def plan_completeness_collapse(
 
     for family, items in sorted(families.items()):
         pages = sorted({p for f in items if (p := f.get("page")) is not None})
-        if len(items) >= min_group and len(pages) >= page_floor:
+        group_min, group_pages = _family_thresholds(
+            family, min_group=min_group, min_pages=page_floor,
+        )
+        if len(items) >= group_min and len(pages) >= group_pages:
             _merge(items, _summary_for(
                 family, len(items), pages,
                 evidence_strength=_shared_evidence_strength(items),

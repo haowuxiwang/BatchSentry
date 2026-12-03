@@ -77,18 +77,21 @@
   // 流式更新页码导航圆点 — SSE 推送 page_finding_counts 时调用，
   // 每页 findings 生成后圆点立即点亮，无需等整批完成。
   // 所有文本走 textContent，无 innerHTML（XSS 防御）。
-  function updatePageNavDots(counts) {
+  function updatePageNavDots(counts, coverage) {
     if (!counts) return;
     document.querySelectorAll(".page-nav-item").forEach((el) => {
       const p = parseInt(el.dataset.page);
       const c = counts[p] || { critical: 0, warning: 0, info: 0, total: 0 };
+      // N1：每页可审核状态（failed/error/empty/analyzed/pending），与 SSR 同源
+      const cov = (coverage && coverage[p]) || "pending";
       // 对抗审查 P2：counts 无变化时跳过重建（SSE 每 3s 全量 tick，
       // 51 页 × 每页删建 DOM 纯属浪费）；以 data-dots-sig 记录上次签名。
       // ⚠️ 签名必须覆盖**渲染输出依赖的全部输入**，包括 total：info 分支
       // 显示的是 `c.total` 而非 `c.info`，且 total 可以 ≠ critical+warning
       // +info（后端 `_page_finding_counts` 对未知 severity 只累加 total，
       // severity 列无 CHECK 约束）。漏掉 total 会让数字永远停在首帧。
-      const sig = `${c.critical}-${c.warning}-${c.info}-${c.total}`;
+      // N1：coverage 也进签名 —— counts 不变时页状态仍可能 pending→analyzed。
+      const sig = `${c.critical}-${c.warning}-${c.info}-${c.total}-${cov}`;
       if (el.dataset.dotsSig === sig) return;
       el.dataset.dotsSig = sig;
       // 移除旧的圆点容器，重建当前值。选择器与 SSR 模板共用同一标记
@@ -119,6 +122,32 @@
           n.textContent = String(c.total);
           dotsEl.appendChild(n);
         }
+      } else {
+        // N1 覆盖面诚实化：无 finding 的页不再"无点"——按 coverage 画状态点
+        // （类名/文案与 templates/review.html 的 SSR 分支逐字一致）。
+        const dot = document.createElement("span");
+        if (cov === "failed") {
+          dot.setAttribute("data-dot", "failed");
+          dot.className = "w-1 h-1 rounded-full border border-destructive";
+          dot.title = "分析失败，未产出结果 — 请人工核对 PDF 原文";
+        } else if (cov === "error") {
+          dot.setAttribute("data-dot", "error");
+          dot.className = "w-1 h-1 rounded-full bg-warning";
+          dot.title = "LLM 解析失败，清单为空不代表本页无问题";
+        } else if (cov === "analyzed") {
+          dot.setAttribute("data-dot", "pass");
+          dot.className = "w-1 h-1 rounded-full bg-success";
+          dot.title = "已分析，未发现问题（限已启用的检查项）";
+        } else if (cov === "empty") {
+          dot.setAttribute("data-dot", "empty");
+          dot.className = "w-1 h-1 rounded-full bg-muted-foreground/30";
+          dot.title = "无 OCR 内容（空白/低质量页），未执行分析";
+        } else {
+          dot.setAttribute("data-dot", "pending");
+          dot.className = "w-1 h-1 rounded-full border border-border";
+          dot.title = "尚未分析";
+        }
+        dotsEl.appendChild(dot);
       }
       el.appendChild(dotsEl);
     });

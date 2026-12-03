@@ -85,7 +85,7 @@ class TestEnsurePageText:
             "markdown": {"text": ""},
             "prunedResult": {"parsing_res_list": [
                 {"text": "设备编码 EQ-01"},
-                {"content": "批号 112701 含量 99.2%"},
+                {"content": "批号 935701 含量 99.2%"},
             ]},
         }]
         ocr_client._ensure_page_text(pages)

@@ -519,6 +519,15 @@ class AppConfig:
     # None = 不发送该参数（走网关默认）；True/False = 显式开启/关闭。
     # 只对 openai 协议有效；发给不支持该字段的云厂商会 400，故默认 None。
     llm_enable_thinking: bool | None
+    # ── 混合路由（H0，Round46）：LLM 内外部切换策略 ──────────────────
+    # 默认 False = fail-closed：内部 provider 失败时受限数据（真实批记录）
+    # **绝不静默外溢**到外部云；须显式授权（全局 env/settings 或任务级
+    # allow_external）后才允许有序 fallback，且每跳写 llm_fallback 审计。
+    llm_external_fallback: bool = False
+    llm_fallback_order: str = ""  # 逗号分隔 provider 名；空 = 注册表顺序
+    llm_internal_providers: str = "internal"  # 数据驻留内的 provider 名集合
+    llm_breaker_fails: int = 3  # per-provider 熔断：连续失败阈值
+    llm_breaker_cooldown: int = 60  # 熔断 open TTL（秒），到期 half-open 试探
 
 
 def _load_provider(name: str) -> ProviderConfig:
@@ -612,6 +621,56 @@ def _env_tristate(key: str) -> bool | None:
         return False
     logger.warning(f"Invalid {key}={raw!r} (expected true/false/auto), using auto")
     return None
+
+
+# ============================================================
+# Vision cross-check gate (P1a / #159) — opt-in，默认关闭
+# ============================================================
+
+@dataclass
+class VisionConfig:
+    """定向视觉互证配置。
+
+    provider 是临时 ProviderConfig：复用某个**已注册** provider 的
+    protocol/base_url/api_key，模型独立指定（VISION_MODEL）——
+    文本主力模型未必能读图，互证模型必须单独选。
+    """
+    provider: ProviderConfig
+    max_pages: int
+    max_cells: int
+
+
+def load_vision_config() -> VisionConfig | None:
+    """读取视觉互证配置；缺任一必填项返回 None（整个门禁 no-op）。
+
+    env:
+      VISION_PROVIDER: 已注册 provider 名（复用其端点与 Key）
+      VISION_MODEL:    视觉模型标识（必填）
+      VISION_MAX_PAGES / VISION_MAX_CELLS: 成本上限（默认 3 页 / 每页 8 格）
+
+    与 _env_int 同策略：误配置不崩、只是不生效。日志不打印端点/模型名。
+    """
+    name = os.getenv("VISION_PROVIDER", "").strip().lower()
+    model = os.getenv("VISION_MODEL", "").strip()
+    if not name or not model:
+        return None
+    base = _load_all_providers().get(name)
+    if base is None or not base.api_key:
+        logger.warning(
+            "VISION_PROVIDER 未注册或缺少 API Key — 视觉互证不启用"
+        )
+        return None
+    return VisionConfig(
+        provider=ProviderConfig(
+            name="_vision_gate",
+            protocol=base.protocol,
+            api_key=base.api_key,
+            base_url=base.base_url,
+            model=model,
+        ),
+        max_pages=max(1, _env_int("VISION_MAX_PAGES", 3)),
+        max_cells=max(1, _env_int("VISION_MAX_CELLS", 8)),
+    )
 
 
 # ── 上传限额（单一真值）──────────────────────────────────────────────
@@ -979,6 +1038,13 @@ def load_config():
             # 思考模式（vLLM 网关常见）：默认 auto = 不下发参数，保持网关默认行为。
             # 27B 级模型开思考会显著拉长延迟/token 数，内部部署可按需关闭。
             llm_enable_thinking=_env_tristate("LLM_ENABLE_THINKING"),
+            # 混合路由（H0）：外溢默认 off（fail-closed），显式授权才开。
+            llm_external_fallback=os.getenv("LLM_EXTERNAL_FALLBACK", "false").lower()
+            in ("1", "true", "yes", "on"),
+            llm_fallback_order=os.getenv("LLM_FALLBACK_ORDER", ""),
+            llm_internal_providers=os.getenv("LLM_INTERNAL_PROVIDERS", "internal"),
+            llm_breaker_fails=max(1, _env_int("LLM_BREAKER_FAILS", 3)),
+            llm_breaker_cooldown=max(1, _env_int("LLM_BREAKER_COOLDOWN", 60)),
         ),
     }
 
@@ -1029,6 +1095,28 @@ def update_config(updates: dict):
             config["app"].llm_enable_thinking = str(raw).strip().lower() in (
                 "1", "true", "yes", "on",
             )
+
+    # 混合路由（H0）：路由决策每次调用时读 config，无需 reset_llm_client。
+    if "llm_external_fallback" in updates:
+        config["app"].llm_external_fallback = str(
+            updates["llm_external_fallback"]
+        ).strip().lower() in ("1", "true", "yes", "on")
+    if "llm_fallback_order" in updates:
+        config["app"].llm_fallback_order = str(updates["llm_fallback_order"])
+    if "llm_internal_providers" in updates:
+        config["app"].llm_internal_providers = str(updates["llm_internal_providers"])
+    if "llm_breaker_fails" in updates:
+        try:
+            config["app"].llm_breaker_fails = max(1, int(updates["llm_breaker_fails"]))
+        except (TypeError, ValueError):
+            config["app"].llm_breaker_fails = 3
+    if "llm_breaker_cooldown" in updates:
+        try:
+            config["app"].llm_breaker_cooldown = max(
+                1, int(updates["llm_breaker_cooldown"])
+            )
+        except (TypeError, ValueError):
+            config["app"].llm_breaker_cooldown = 60
 
     # Add new providers to the registry on the fly (Settings UI "add provider")
     if "llm_providers_add" in updates:

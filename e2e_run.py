@@ -7,7 +7,7 @@ Rounds:
   pdf         — upload e2e_test.pdf with paddle backend (rules + gmp_basis assertions)
   img         — upload test1.jpg (image->pdf conversion path)
   mineru      — re-upload e2e_test.pdf with mineru backend (dual-engine)
-  real        — 丝裂霉素提取批记录.pdf (real handwriting, paddle primary; per-page
+  real        — 康泰霉素提取批记录.pdf (real handwriting, paddle primary; per-page
                 sparse detection <40 chars + baseline+per-page budget)
   real-mineru — same real pdf with mineru backend (dual-engine completeness)
   cancel      — upload then cancel immediately (OCRCancelled abort semantics;
@@ -449,7 +449,7 @@ def main():
                     r = c.post(f"{API}/api/settings", json={"ocr_backend": "paddle"})
                     print(f"[e2e] switch to paddle -> {r.status_code}")
                     results["real"] = run_upload(
-                        c, os.environ.get("E2E_PDF", "丝裂霉素提取批记录.pdf"),
+                        c, os.environ.get("E2E_PDF", "康泰霉素提取批记录.pdf"),
                         "application/pdf", expect_types=[], force=True,
                         page_chars=True, budget_kind="real",
                         expect_backend="paddle")
@@ -458,7 +458,7 @@ def main():
                     r = c.post(f"{API}/api/settings", json={"ocr_backend": "mineru"})
                     print(f"[e2e] switch to mineru -> {r.status_code}")
                     results["real-mineru"] = run_upload(
-                        c, os.environ.get("E2E_PDF", "丝裂霉素提取批记录.pdf"),
+                        c, os.environ.get("E2E_PDF", "康泰霉素提取批记录.pdf"),
                         "application/pdf", expect_types=[], force=True,
                         page_chars=True, budget_kind="real",
                         expect_backend="mineru")
@@ -488,6 +488,13 @@ def main():
                     r = c.post(f"{API}/api/settings", json={"ocr_backend": "paddle"})
                     print(f"[e2e] switch to paddle -> {r.status_code}")
                     results["robust"] = run_robust(c, expect_backend="paddle")
+                elif rnd == "fullchain":
+                    # P1b：上传→pipeline→复核→导出→报告分层 全链路断言
+                    r = c.post(f"{API}/api/settings", json={"ocr_backend": "paddle"})
+                    print(f"[e2e] switch to paddle -> {r.status_code}")
+                    results["fullchain"] = run_fullchain(
+                        c, os.environ.get("E2E_PDF_SMALL", "e2e_test.pdf"),
+                        expect_backend="paddle")
             print("\n[e2e] SUMMARY:", json.dumps(
                 {k: {kk: vv for kk, vv in v.items() if kk != "findings"}
                  for k, v in results.items()}, ensure_ascii=False, indent=2))
@@ -683,6 +690,127 @@ def run_upload(c, path, mime, expect_types, force, timeout_s=None, page_chars=Fa
             "sparse_pages": len(sparse_pages),
             "sse_events": sse_stats["events"],
             "sse_phases": phases, "sse_ok": sse_ok}
+
+
+def fullchain_assertions(c, job_id):
+    """P1b 断言体（不含上传）：复核写路径 → 导出 → 报告分层。返回 errs。
+
+    独立成函数是为了让 devlogs/_verify/e2e_dual.py 对**已跑完的 job**
+    复用同一份断言（51 页真实件不必为断言再上传一遍）。
+    """
+    errs: list[str] = []
+    fs = findings_of(c, job_id)
+    pending = [f for f in fs if f.get("status") == "pending"]
+    if len(pending) < 2:
+        return [f"pending findings < 2 ({len(pending)})"]
+    fc, fr = pending[0], pending[1]
+
+    # ── 2. 复核写路径 + 读回 + 审计 ─────────────────────────────
+    for f, st in ((fc, "confirmed"), (fr, "rejected")):
+        r = c.post(f"{API}/api/jobs/{job_id}/findings/{f['id']}",
+                   data={"status": st, "reviewer_note": f"e2e fullchain {st}"},
+                   timeout=15)
+        if r.status_code != 200 or not (r.json() or {}).get("ok"):
+            errs.append(f"review {st} -> {r.status_code} {r.text[:120]}")
+            continue
+        rr = c.get(f"{API}/api/jobs/{job_id}/findings/{f['id']}", timeout=15)
+        got = (rr.json() or {}).get("status") if rr.status_code == 200 else None
+        if got != st:
+            errs.append(f"review readback {f['id']}: want {st} got {got}")
+    ra = c.get(f"{API}/api/jobs/{job_id}/audit",
+               params={"limit": 50}, timeout=15)
+    entries = (ra.json() or {}).get("entries", []) if ra.status_code == 200 else []
+    for f in (fc, fr):
+        if not any(e.get("action") == "finding_update"
+                   and e.get("finding_id") == f["id"] for e in entries):
+            errs.append(f"audit missing finding_update for {f['id']}")
+
+    # ── 3/4. JSON 导出：分层计数 + 口径一致 + 复核状态落导出 ────
+    rj = c.get(f"{API}/api/jobs/{job_id}/report.json", timeout=60)
+    if rj.status_code != 200:
+        errs.append(f"report.json -> {rj.status_code}")
+    else:
+        rep = rj.json()
+        ac, tc = rep.get("assurance_counts"), rep.get("tier_counts")
+        if not isinstance(ac, dict) or not isinstance(tc, dict):
+            errs.append("report.json missing assurance_counts/tier_counts")
+        else:
+            if sum(ac.values()) != rep.get("count"):
+                errs.append(f"assurance sum {sum(ac.values())} != count {rep.get('count')}")
+            if sum(tc.values()) != rep.get("count"):
+                errs.append(f"tier sum {sum(tc.values())} != count {rep.get('count')}")
+            # 与复核页列表端点同口径（两侧都由 core.finding_quality 推导）。
+            # 注意：列表端点的 counts 是**当前视图**口径（分页切片后计数，
+            # 前端 review-findings.js 也只统计本次渲染集）——必须翻页聚合
+            # 出全集 counts 再与导出（全 job 口径）比较，拿 limit=1 的
+            # 单页 counts 直接比是口径错配（Round 44 ext2 实测教训）。
+            lac: dict = {}
+            off = 0
+            for _ in range(_FINDINGS_MAX_PAGES):
+                rl = c.get(f"{API}/api/jobs/{job_id}/findings",
+                           params={"limit": _FINDINGS_PAGE_LIMIT, "offset": off},
+                           timeout=15)
+                if rl.status_code != 200:
+                    errs.append(f"review list -> {rl.status_code}")
+                    lac = None
+                    break
+                rd = rl.json() or {}
+                for k, v in (rd.get("assurance_counts") or {}).items():
+                    lac[k] = lac.get(k, 0) + v
+                off += _FINDINGS_PAGE_LIMIT
+                if not rd.get("has_more"):
+                    break
+            if lac is not None and lac != ac:
+                errs.append(f"assurance mismatch review={lac} export={ac}")
+        by_id = {f.get("id"): f for f in rep.get("findings", [])}
+        for f, st in ((fc, "confirmed"), (fr, "rejected")):
+            got = (by_id.get(f["id"]) or {}).get("status")
+            if got != st:
+                errs.append(f"export status {f['id']}: want {st} got {got}")
+
+    # ── 5. Markdown 导出：三层保障章节 + 绿色通过清单 ───────────
+    rm = c.get(f"{API}/api/jobs/{job_id}/report.md", timeout=60)
+    if rm.status_code != 200:
+        errs.append(f"report.md -> {rm.status_code}")
+    else:
+        md = rm.text
+        if "免复核（auto）" not in md or "需复核（manual）" not in md:
+            errs.append("report.md missing assurance section")
+        if isinstance(ac, dict) and ac.get("auto", 0) > 0 \
+                and "绿色通过清单" not in md:
+            errs.append("report.md missing green-pass list while auto>0")
+
+    return errs
+
+
+def run_fullchain(c, path, mime="application/pdf", expect_backend=None,
+                  budget_kind="pdf"):
+    """P1b 全链路：上传 → pipeline → 复核 → 导出 → 报告分层。
+
+    run_upload 只验到"终态 + findings 清单"；复核**写路径**、导出分层、
+    以及复核页/导出两侧的口径一致性此前没有端到端断言。本轮补齐：
+
+    1. 复用 run_upload 跑到终态（其全部判据继承）；
+    2. 各挑一条 pending finding 做 confirmed / rejected（Form 编码，与
+       前端同路径），读回状态 + 审计轨迹（finding_update）；
+    3. GET report.json：assurance_counts / tier_counts 必须存在，且
+       计数和 == findings 总数；与复核页列表端点**翻页聚合出的全集**
+       assurance_counts 逐项相等（同口径护栏；列表端点单页 counts 是
+       当前视图口径，不能拿单页直接比）；
+    4. 复核状态必须反映进导出（report.json 对应条目 status）；
+    5. GET report.md：三层保障章节存在；auto>0 时绿色通过清单存在。
+    """
+    base = run_upload(c, path, mime, expect_types=[], force=True,
+                      expect_backend=expect_backend, budget_kind=budget_kind)
+    job_id = base.get("job_id")
+    if not base.get("ok") or not job_id:
+        base["fullchain"] = "skipped (upload round failed)"
+        return base
+    errs = fullchain_assertions(c, job_id)
+    base["ok"] = bool(base.get("ok")) and not errs
+    base["fullchain"] = "OK" if not errs else errs
+    print(f"[e2e] {path}: fullchain -> {'OK' if not errs else errs}")
+    return base
 
 
 def run_cancel(c, path, mime="application/pdf"):

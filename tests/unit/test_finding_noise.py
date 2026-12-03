@@ -121,7 +121,9 @@ class TestAggregation:
         items = ([_c(p, "step_no=1 time=空") for p in range(1, 6)] * 2 +
                  [_c(p, "step_no=1 qa=空", "info") for p in range(1, 6)] * 2)
         kept, rep = reduce_completeness_noise(items, total_pages=5)
-        assert set(rep["aggregated"]) == {"time", "qa"}
+        # qa/operator/reviewer 在**展示层**统一并入签名族（2026-11-24），
+        # 但 time 与签名仍是两张互不干扰的摘要 —— 本用例锁的是"不同族不串组"。
+        assert set(rep["aggregated"]) == {"time", "signature"}
         assert len(kept) == 2  # 两条摘要
 
     def test_non_structural_preserved_alongside_aggregation(self):
@@ -338,3 +340,34 @@ class TestSelfReferentialMarkerContract:
 
         assert "handwritten" in CANONICAL_TYPES
         assert SELF_REFERENTIAL_TYPES <= set(CANONICAL_TYPES)
+
+
+class TestIsExtractionUncertain:
+    """N2：读路径重建"抽取存疑"判据（与写入期降级同源）。"""
+
+    def test_time_completeness_on_flagged_page(self):
+        from core.finding_noise import is_extraction_uncertain
+
+        f = {"type": "completeness", "ocr_text": "time=空",
+             "description": "缺少时间", "severity": "warning"}
+        assert is_extraction_uncertain(f, True) is True
+        assert is_extraction_uncertain(f, False) is False
+
+    def test_structural_family_not_uncertain(self):
+        from core.finding_noise import is_extraction_uncertain
+
+        f = {"type": "completeness", "ocr_text": "operator=空",
+             "description": "缺少操作人签名", "severity": "warning"}
+        # 操作人/复核是结构性存在判断，OCR 差也在 → 不属于"抽取存疑"
+        assert is_extraction_uncertain(f, True) is False
+
+    def test_existing_flag_short_circuits(self):
+        from core.finding_noise import is_extraction_uncertain
+
+        assert is_extraction_uncertain({"extraction_uncertain": True}, False) is True
+
+    def test_non_completeness_not_uncertain(self):
+        from core.finding_noise import is_extraction_uncertain
+
+        f = {"type": "time_reversal", "description": "时间倒序"}
+        assert is_extraction_uncertain(f, True) is False

@@ -844,7 +844,7 @@ core/kb/retriever.py:19   from core.kb import store             →  core.kb
 >  PDFs with multi-page OCR results can hit ~2GB."
 
 实测（`devlogs/_verify/probe_concurrency_memory.py`，样本 = 仓库里**真实存在**的
-138 MB / 51 页扫描件 `output/2878c84d-999/丝裂霉素提取批记录.pdf`，与真实 DB）：
+138 MB / 51 页扫描件 `output/2878c84d-999/康泰霉素提取批记录.pdf`，与真实 DB）：
 
 | 项 | 实测 | 性质 |
 |---|---|---|

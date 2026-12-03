@@ -20,7 +20,7 @@ from core.rules.llm_finding_guard import apply_review
 #: 实测 p3 的原文（截取「关键设备清单」那张表，保留 rowspan 与 colspan 形态）。
 REAL_P3 = (
     '<table><tr><td colspan="2"> 1m^3 </td></tr>'
-    '<tr><td colspan="5">丝裂霉素提取关键设备清单</td></tr>'
+    '<tr><td colspan="5">康泰霉素提取关键设备清单</td></tr>'
     '<tr><td>设备名称</td><td>设备位号</td><td>设备编号</td><td>楼号</td><td>确认</td></tr>'
     '<tr><td>预处理罐</td><td>R2101</td><td>110301-103T-0017</td><td>Y33</td><td></td></tr>'
     '<tr><td>陶瓷膜机组</td><td>S2101</td><td>091004-103T-0005</td><td>Y33</td><td></td></tr>'

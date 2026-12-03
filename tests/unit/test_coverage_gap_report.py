@@ -173,3 +173,31 @@ def test_job_field_handles_missing_dict_key():
     )
     assert "失败原因" not in md
     assert "# GMP 批生产记录合规检查报告" in md
+
+
+@pytest.mark.asyncio
+async def test_report_renders_per_rule_precision(test_db):
+    """v21 决策回流：报告必须把规则级精确率写出来（否则复核标签无法闭环）。"""
+    report_mod._report_cache.clear()
+    await _seed_job(test_db, total_pages=1)
+    await _seed_page(test_db, page=1)
+    rows = [
+        ("R1a", "confirmed", "参数越界-a"),
+        ("R1a", "rejected", "参数越界-b"),
+        ("R2", "confirmed", "年份矛盾"),
+    ]
+    for rid, status, desc in rows:
+        await test_db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status, rule_id) VALUES ('r-job', 1, 'param_out_of_spec', "
+            "'warning', ?, 'rule', ?, ?)",
+            (desc, status, rid),
+        )
+    await test_db.commit()
+
+    md = await report_mod._generate_report_md_cached("r-job")
+    assert "### 按规则精确率（决策回流）" in md
+    assert "`R1a`" in md
+    assert "精确率 50.0%" in md
+    assert "确认 1 / 驳回 1 / 修正 0" in md
+    report_mod._report_cache.clear()

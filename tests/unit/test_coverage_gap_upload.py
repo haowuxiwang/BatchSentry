@@ -124,3 +124,48 @@ async def test_launch_failure_marks_job_error(test_db, test_client, sample_pdf, 
     ).fetchone()
     assert row["status"] == "error"
     assert row["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_allow_external_persisted_and_audited(
+        test_db, test_client, sample_pdf, monkeypatch):
+    """H0：upload ?allow_external= 任务级外溢授权。
+
+    true/false ⇒ jobs.allow_external 落 1/0 且 upload 审计留痕；
+    省略 ⇒ NULL（跟随全局 llm_external_fallback，默认 fail-closed），
+    审计不追加授权字段（无独立决策可记）。
+    """
+    monkeypatch.setattr(jobs_mod, "launch_pipeline", lambda job_id, pdf_path: None)
+    with open(sample_pdf, "rb") as f:
+        content = f.read()
+
+    async def _upload(query: str) -> str:
+        # 同一内容重复上传需 force（md5 去重）
+        r = await test_client.post(
+            f"/api/jobs?force=true{query}",
+            files={"file": ("batch.pdf", content, "application/pdf")},
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["job_id"]
+
+    jid_yes = await _upload("&allow_external=true")
+    jid_no = await _upload("&allow_external=false")
+    jid_null = await _upload("")
+
+    cur = await test_db.execute(
+        "SELECT id, allow_external FROM jobs ORDER BY created_at, id")
+    rows = {r["id"]: r["allow_external"] for r in await cur.fetchall()}
+    assert rows[jid_yes] == 1
+    assert rows[jid_no] == 0
+    assert rows[jid_null] is None
+
+    async def _detail(jid: str) -> str:
+        cur = await test_db.execute(
+            "SELECT detail FROM audit_log WHERE job_id = ? AND action = 'pipeline_start'",
+            (jid,),
+        )
+        return (await cur.fetchone())["detail"]
+
+    assert "[allow_external=1]" in await _detail(jid_yes)
+    assert "[allow_external=0]" in await _detail(jid_no)
+    assert "allow_external" not in await _detail(jid_null)

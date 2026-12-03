@@ -71,7 +71,9 @@ async def _audit_log(db, job_id: str, action: str, detail: str = ""):
         async with db_lock:
             # 0-88：链式审计（读末链 → 算哈希 → INSERT 不 commit），
             # 本函数保留自己的 commit（调用方依赖"审计即时落盘"）。
-            await insert_audit(db, job_id, action, detail=detail)
+            # P2a：pipeline 通道（机器写入；无认证 ⇒ 归因通道非自然人）。
+            await insert_audit(db, job_id, action, detail=detail,
+                               operator="pipeline")
             await db.commit()
     except Exception as e:
         record_audit_failure(job_id, action, e)

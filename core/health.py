@@ -148,9 +148,18 @@ async def probe_all() -> dict:
         asyncio.to_thread(ocr_probe),
         probe_llm(),
     )
+    # H2：路由自述 —— 纯 provider 名/布尔/计数，不含端点/模型名/密钥
+    from llm import router as llm_router
+    app = config["app"]
     return {
         "ocr_backend": backend,
         "ocr": ocr_result,
         "llm": llm_result,
+        "routing": {
+            "external_fallback": bool(app.llm_external_fallback),
+            "fallback_order": app.llm_fallback_order,
+            "internal_providers": app.llm_internal_providers,
+            "breakers": llm_router.breaker.snapshot(),
+        },
         "all_ok": ocr_result["ok"] and llm_result["ok"],
     }

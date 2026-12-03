@@ -114,6 +114,7 @@ async def retry_job(job_id: str, request: Request = None):
                 await insert_audit(
                     db, job_id, "retry_reset",
                     detail=format_reset_detail(stale),
+                    operator="local_user",
                 )
             # P1-6: review → pending = 全量重新分析。review 是完整终态，其分析
             # 产物（findings + structured_json）代表上一次完整结果 — 用户重试
@@ -144,11 +145,11 @@ async def retry_job(job_id: str, request: Request = None):
                         "INSERT INTO findings_archive ("
                         " finding_id, job_id, page, type, severity, description, ocr_text,"
                         " operator, reviewer_note, status, corrected_text, source,"
-                        " user_rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason,"
+                        " user_rule_id, rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason,"
                         " created_at, reviewed_at, archive_reason"
                         ") SELECT id, job_id, page, type, severity, description, ocr_text,"
                         " operator, reviewer_note, status, corrected_text, source,"
-                        " user_rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason,"
+                        " user_rule_id, rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason,"
                         " created_at, reviewed_at, ?"
                         " FROM findings WHERE job_id = ?",
                         ("review_retry_full_reanalysis", job_id),
@@ -167,6 +168,7 @@ async def retry_job(job_id: str, request: Request = None):
                     db, job_id, "analysis_reset",
                     detail=(f"从 review 重试：归档并清空 findings {total} 条（{dist_txt}）"
                             f"与结构化分析（全量重新分析，保留 OCR 缓存）"),
+                    operator="local_user",
                 )
             await db.commit()
         logger.info(f"[{job_id}] Retry requested from status={job['status']}")
@@ -347,6 +349,7 @@ async def delete_job(job_id: str, keep_pdf: bool = False, request: Request = Non
         await insert_audit(
             db, job_id, "job_deleted",
             detail=f"filename={row['filename']} status={row['status']} keep_pdf={keep_pdf} soft_delete=True",
+            operator="local_user",
         )
         logger.info(f"[{job_id}] Delete requested: filename={row['filename']} keep_pdf={keep_pdf}")
 

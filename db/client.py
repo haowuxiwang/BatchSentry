@@ -22,7 +22,7 @@ def _get_init_lock() -> asyncio.Lock:
     return _db_init_lock
 
 # Current schema migration level, persisted via PRAGMA user_version.
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 23
 
 
 async def get_db() -> aiosqlite.Connection:
@@ -146,6 +146,15 @@ async def migrate(db: aiosqlite.Connection):
 
     if current_version < 20:
         await _migrate_v20(db)
+
+    if current_version < 21:
+        await _migrate_v21(db)
+
+    if current_version < 22:
+        await _migrate_v22(db)
+
+    if current_version < 23:
+        await _migrate_v23(db)
 
     # PRAGMA user_version cannot be parameterized; SCHEMA_VERSION is an int
     # constant defined in this module, so f-string is safe.
@@ -689,6 +698,99 @@ async def _migrate_v20(db: aiosqlite.Connection):
         await db.commit()
     except Exception as e:
         logger.warning(f"Migration skip findings.aggregate_meta: {e}")
+
+
+async def _migrate_v21(db: aiosqlite.Connection):
+    """v21: ``findings.rule_id`` —— 内置规则的落库溯源（决策回流的前提）。
+
+    **为什么需要**：findings 此前只有 ``type``，同一 type 由多条规则产出
+    （如 completeness = R6/R8/R8b/R-M2）。复核员的 confirm/reject 只能聚合成
+    "按 type/按来源"的粗粒度比率，无法回答"哪条规则在制造噪声"，也就无法
+    做规则级阈值调优。``rule_id`` 由规则执行入口统一盖章（engine.py），
+    在写入期随行落库；历史行保持 NULL（不按 type 猜规则 —— 猜错会污染
+    审计口径），统计中归入 ``unattributed``。
+
+    同步给 ``findings_archive``：归档要能回答"当时这条结论是哪条规则发的"。
+    取 ``_migrate_v15`` 的同一做法（探表 → 探列 → ALTER）；幂等。
+
+    与 v15/v20 不同，本迁移 **fail-closed**：``rule_id`` 是 stage3 规则
+    findings 落库的硬依赖（INSERT 显式带该列），ALTER 失败若被吞掉，
+    ``user_version`` 仍会推进到 21 ⇒ 永不重迁移、规则落库永久报错。
+    因此异常直接上抛，迁移中止、版本号不推进，下次启动重试。
+    """
+    for table in ("findings", "findings_archive"):
+        cur = await db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        )
+        if await cur.fetchone() is None:
+            continue
+        cur = await db.execute(f"PRAGMA table_info({table})")
+        # row[1] = name 列：兼容 tuple 与 aiosqlite.Row 两种行工厂
+        # （fail-closed 后不能再靠吞错掩盖行类型差异）。
+        cols = {row[1] for row in await cur.fetchall()}
+        if "rule_id" not in cols:
+            await db.execute(
+                f"ALTER TABLE {table} ADD COLUMN rule_id TEXT")
+            logger.info(f"Migration: added {table}.rule_id")
+    await db.commit()
+
+
+async def _migrate_v22(db: aiosqlite.Connection):
+    """v22: P2a 追溯完整性 —— LLM 全文留痕 + 审计操作者通道。
+
+    - ``llm_call_audit.prompt_text / response_text``：此前只存 prompt_version，
+      无法复算"模型当时看到了什么、答了什么"。全文落本地库（gitignore），
+      与 page_cache.raw_html 同一隐私口径。
+    - ``audit_log.operator``：操作者通道（pipeline / local_user）。无认证 ⇒
+      只能归因到通道，不能归因到自然人（诚实边界，见 db/audit.py）。
+      非 NULL 时进入 v2 哈希载荷 —— 链外字段等于可被无痕篡改。
+
+    与 v21 同纪律 **fail-closed**：两处 INSERT 都显式带新列，ALTER 失败
+    若被吞掉，user_version 仍推进 ⇒ 永不重迁移、写入永久报错。异常上抛，
+    版本号不推进，下次启动重试。
+    """
+    cur = await db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='llm_call_audit'")
+    if await cur.fetchone() is not None:
+        cur = await db.execute("PRAGMA table_info(llm_call_audit)")
+        cols = {row[1] for row in await cur.fetchall()}
+        for col in ("prompt_text", "response_text"):
+            if col not in cols:
+                await db.execute(
+                    f"ALTER TABLE llm_call_audit ADD COLUMN {col} TEXT")
+                logger.info(f"Migration: added llm_call_audit.{col}")
+    cur = await db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='audit_log'")
+    if await cur.fetchone() is not None:
+        cur = await db.execute("PRAGMA table_info(audit_log)")
+        cols = {row[1] for row in await cur.fetchall()}
+        if "operator" not in cols:
+            await db.execute("ALTER TABLE audit_log ADD COLUMN operator TEXT")
+            logger.info("Migration: added audit_log.operator")
+    await db.commit()
+
+
+async def _migrate_v23(db: aiosqlite.Connection):
+    """v23: H0 混合路由 —— 任务级外溢授权 ``jobs.allow_external``。
+
+    NULL = 跟随全局 llm_external_fallback（默认 False，fail-closed）；
+    1/0 = 上传时显式授权/禁止该任务的 LLM 外溢。外发 = 数据出境事件，
+    授权本身随 upload 审计留痕（GMP：谁/何时/为何外发可追溯）。
+
+    与 v21/v22 同纪律 **fail-closed**：upload INSERT 显式带该列，ALTER
+    失败若被吞掉，user_version 仍推进 ⇒ 永不重迁移、上传永久报错。
+    异常上抛，版本号不推进，下次启动重试。
+    """
+    cur = await db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'")
+    if await cur.fetchone() is not None:
+        cur = await db.execute("PRAGMA table_info(jobs)")
+        cols = {row[1] for row in await cur.fetchall()}
+        if "allow_external" not in cols:
+            await db.execute("ALTER TABLE jobs ADD COLUMN allow_external INTEGER")
+            logger.info("Migration: added jobs.allow_external")
+    await db.commit()
 
 
 async def close_db():

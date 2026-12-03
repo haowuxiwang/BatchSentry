@@ -18,7 +18,19 @@ from config import config, UPLOAD_LIMITS
 from db.client import get_db, close_db
 from logging_config import setup_logging, generate_request_id, request_id_var
 from core.pipeline import recover_stuck_jobs
-from core.finding_quality import attach_review_tier, tier_counts
+from core.finding_quality import (
+    assurance_counts,
+    attach_assurance,
+    attach_review_tier,
+    tier_counts,
+)
+from core.review_view import (
+    attach_doc_scope_extras,
+    decode_page_cache_row,
+    extract_page_metrics,
+    flagged_pages_from_rows,
+    summarize_coverage,
+)
 from core.rules.registry import rule_coverage
 
 setup_logging()
@@ -27,7 +39,7 @@ logger = logging.getLogger(__name__)
 # Application version — single source of truth.
 # Avoids duplicate hardcoded "1.1.0" in FastAPI(app=...) and /health endpoint.
 # 与 package.json 的 version 必须一致（tests/unit/test_version_consistency.py 机检）。
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.3.0"
 
 
 # Phase 5B: resolve resource paths under both dev and PyInstaller frozen mode.
@@ -533,6 +545,9 @@ def render_page_links(text: str, job_id: str) -> str:
     # Step 1: escape HTML entities to neutralize any tag in the source text
     from markupsafe import escape as _escape
     escaped = _escape(str(text))
+    # Step 1.5 (W2): 规则描述含 **强调**（markdown 子集，如 core/blank_form.py）。
+    # 转义后包 <strong> —— 与 JS PbcFindingsMap.renderBold 同口径（机检 parity）。
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", str(escaped))
     # Step 2: insert clickable links on the escaped text
     # UX P1-1: 去掉 target="_blank" — Electron 中 target=_blank 会经
     # setWindowOpenHandler 把 http(s) 交给系统浏览器打开（跳出应用，
@@ -547,6 +562,11 @@ def render_page_links(text: str, job_id: str) -> str:
 
 
 templates.env.filters["render_page_links"] = render_page_links
+
+# W2：证据行显示层人性化（repr 调试串 → 中文标签），与 JS 侧同口径
+from core.zh_map import humanize_evidence  # noqa: E402
+
+templates.env.filters["humanize_evidence"] = humanize_evidence
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -775,31 +795,13 @@ async def review_page(job_id: str, request: Request, page: int = 1):
         (job_id, page),
     )
     row = await cursor.fetchone()
-    raw_html = row["raw_html"] if row else ""
-    ocr_diagnostics = None
-    if row and row["ocr_diagnostics"]:
-        try:
-            ocr_diagnostics = json.loads(row["ocr_diagnostics"])
-        except (TypeError, json.JSONDecodeError):
-            pass
-    structured_json = row["structured_json"] if row else None
-    # P0-3：本页区域级证据锚（与 AJAX 端点同源同函数 —— SSR 首屏与翻页后
-    # 刷新必须是同一套锚，否则会出现"翻页前能定位、翻页后不能"的假缺陷）
-    regions_payload = None
-    if row and row["regions_json"]:
-        try:
-            _rp = json.loads(row["regions_json"])
-            if isinstance(_rp, dict) and _rp.get("regions"):
-                regions_payload = _rp
-        except (TypeError, json.JSONDecodeError):
-            pass
-    # Strip HTML tags for display — keep line breaks so tables stay readable.
-    # Full raw_html goes to the template separately as ocr_raw_html and is
-    # converted client-side by review.js htmlToText (same path as AJAX paging,
-    # no 5000-char truncation — F1 fix).
-    ocr_text = re.sub(r"<[^>]+>", " ", raw_html) if raw_html else ""
-    ocr_text = re.sub(r"[ \t]+", " ", ocr_text)
-    ocr_text = re.sub(r"\n{3,}", "\n\n", ocr_text).strip()
+    # 行解码 / OCR 文本剥离 / 区域锚 payload（纯装配，core.review_view）
+    _pv = decode_page_cache_row(row)
+    raw_html = _pv["raw_html"]
+    ocr_diagnostics = _pv["ocr_diagnostics"]
+    structured_json = _pv["structured_json"]
+    regions_payload = _pv["regions_payload"]
+    ocr_text = _pv["ocr_text"]
 
     # Phase 3: get findings for THIS page, ordered by severity then source.
     # Critical + rule findings surface at the top so reviewers see them first.
@@ -848,63 +850,21 @@ async def review_page(job_id: str, request: Request, page: int = 1):
             regions_payload or {},
         )
 
-    # Phase 3: extract measurement matrix from structured_json so the template
-    # can render the 9×8 cell grid with in_spec colors without an extra API call.
-    measurements = []
-    matrix_columns: list[str] = []
-    if structured_json:
-        import json as _json
-        try:
-            data = _json.loads(structured_json)
-        except _json.JSONDecodeError:
-            data = {}
-        # Phase 5C: extract page-level confidence + parse_error flag for the
-        # template so reviewers can see when LLM parsing failed or was unsure.
-        page_parse_error = bool(data.get("_parse_error"))
-        page_ocr_empty = bool(data.get("_ocr_empty"))
-        page_ocr_sparse = bool(data.get("_ocr_sparse"))
-        # Todo 11: 截断透出 — HTML 超上限被截 → 复核横幅提示以 PDF 原图为准
-        page_ocr_truncated = bool(data.get("_ocr_truncated"))
-        # C3 修复（Round 3）：OCR 不完整警告（MinerU 低置信度丢弃块）透出
-        # 到 review 横幅 — LLM 已被系统警告降级置信度，复核者需知道缺失原因
-        page_ocr_warning = str(data.get("_ocr_warning") or "")
-        # 幻觉防护：LLM 提取数值未在 OCR 原文找到 — 横幅提醒复核重点核对
-        page_grounding_warn = data.get("_grounding_warn") or []
-        # 对抗审查 P1：LLM 输出截断已被 _repair_truncated_json 静默恢复 /
-        # schema 校验重试后仍不合规 — 此前这两个标记无任何消费终端，
-        # 复核者看不到"数据可能缺失"，必须与 OCR 横幅同等透出
-        page_llm_truncated = bool(data.get("_truncated_warn"))
-        page_schema_warn = data.get("_schema_warn") or []
-        page_confidence = data.get("overall_confidence") or ""
-        # #135：把**具体失败原因**随 SSR 注入，让首屏横幅就能显示
-        # "401 凭据失效"这类全局原因，而不只是一句通用文案。
-        # 此前 `_error` 只由 review.js 在 AJAX/SSE 后写入，而
-        # DOMContentLoaded 不触发 updatePageLevelUI ⇒ 直接打开/刷新终态任务
-        # 的第一页，复核者看不到真实原因（#127 假阴性的界面侧同源问题）。
-        page_parse_error_reason = str(data.get("_error") or "")
-        col_set: dict[str, None] = {}
-        for step in data.get("steps", []) or []:
-            for m in step.get("measurements", []) or []:
-                values = m.get("values") or {}
-                for col in values.keys():
-                    col_set.setdefault(col, None)
-                measurements.append({
-                    "step_no": step.get("step_no"),
-                    "time": m.get("time"),
-                    "values": values,
-                })
-        matrix_columns = list(col_set.keys())
-    else:
-        page_parse_error = False
-        page_ocr_empty = False
-        page_ocr_sparse = False
-        page_ocr_truncated = False
-        page_ocr_warning = ""
-        page_grounding_warn = []
-        page_llm_truncated = False
-        page_schema_warn = []
-        page_confidence = ""
-        page_parse_error_reason = ""
+    # Phase 3/5C：测量矩阵 + 页级透明度旗标（纯装配下沉 core.review_view，
+    # 各旗标语义与降级规则的注释随代码搬移，见该模块 docstring）
+    _pm = extract_page_metrics(structured_json)
+    measurements = _pm["measurements"]
+    matrix_columns = _pm["matrix_columns"]
+    page_parse_error = _pm["page_parse_error"]
+    page_ocr_empty = _pm["page_ocr_empty"]
+    page_ocr_sparse = _pm["page_ocr_sparse"]
+    page_ocr_truncated = _pm["page_ocr_truncated"]
+    page_ocr_warning = _pm["page_ocr_warning"]
+    page_grounding_warn = _pm["page_grounding_warn"]
+    page_llm_truncated = _pm["page_llm_truncated"]
+    page_schema_warn = _pm["page_schema_warn"]
+    page_confidence = _pm["page_confidence"]
+    page_parse_error_reason = _pm["page_parse_error_reason"]
 
     # Count findings by severity (all pages, for status bar)
     cursor = await db.execute(
@@ -933,16 +893,39 @@ async def review_page(job_id: str, request: Request, page: int = 1):
     # 模板契约是"可迭代列表"（`{% if ... and failed_pages %}` + join），
     # 故把"未知"（None）落成空列表再交给模板。API 侧保留 None/[] 之分。
     failed_pages = _parse_failed_pages(job["failed_pages"]) or []
+    # N1 覆盖面诚实化：每页可审核状态 + "可审核 X/Y" 汇总（与 SSE 同源，
+    # 读时推导）。旧导航只给有 finding 的页画点，失败/空白/未分析页与
+    # "已分析且干净"视觉上不可区分 —— 复核员会把"没点"读成"没问题"。
+    from api.jobs.page_image import page_coverage as _page_coverage
+    page_coverage_map = await _page_coverage(db, job_id, total_pages, failed_pages)
+    coverage_summary = summarize_coverage(page_coverage_map, total_pages)
 
     # 三色复核分级（M6/T6.4）：本页 finding 按来源分层（规则=红 / LLM=蓝），
     # 并给出全 job 的规则覆盖面（系统校验通过=绿）。tier 由 core 单一来源
     # 计算，SSR 与 AJAX 共用同一函数（前端不各持映射表）。
     attach_review_tier(findings)
-    tier_count = tier_counts(findings)
     # 文档级摘要（跨页汇总）与"本页问题清单"分开渲染：一条「全份记录共 68 处」
     # 挂在第 5 页下会被读成"这 68 处都在第 5 页"。判据单源在 core.finding_quality。
-    doc_scope_findings = [f for f in findings if is_document_scope(f)]
+    #
+    # 取数范围是**全 job**而不是本页：摘要只锚在 pages[0]，按页取会让复核员
+    # 翻到别的页就看不到「全份记录」（只能靠跨页总览碰运气发现）。AJAX 走
+    # 同一个 helper（api.review.load_document_scope_findings），两条路径同源。
+    from api.review import load_document_scope_findings
+
+    doc_scope_findings = await load_document_scope_findings(db, job_id)
     findings = [f for f in findings if not is_document_scope(f)]
+    attach_doc_scope_extras(doc_scope_findings)
+    attach_review_tier(doc_scope_findings)
+    tier_count = tier_counts(findings + doc_scope_findings)
+    # N2 复核保障分层（读时推导，与 AJAX list_findings 同一 core 判据）：
+    # auto=免复核 / suggest=建议采纳 / manual=需复核。徽章不改 status。
+    _pc_cursor = await db.execute(
+        "SELECT page, structured_json FROM page_cache WHERE job_id = ?", (job_id,)
+    )
+    _flagged_pages = flagged_pages_from_rows(await _pc_cursor.fetchall())
+    attach_assurance(findings, _flagged_pages)
+    attach_assurance(doc_scope_findings, _flagged_pages)
+    assurance_count = assurance_counts(findings + doc_scope_findings)
     # B12-2：证据不足（未识别到签名/勾选）的条目与主清单分流。SSR 必须与
     # AJAX/报告用同一 core 判据 —— 否则首屏会把"没读到"当"记录缺失"展示。
     from core.finding_quality import group_findings, split_manual_check
@@ -991,6 +974,9 @@ async def review_page(job_id: str, request: Request, page: int = 1):
         "severity_counts": severity_counts,
         "page_finding_counts": page_finding_counts,
         "tier_counts": tier_count,
+        "page_coverage": page_coverage_map,
+        "coverage_summary": coverage_summary,
+        "assurance_counts": assurance_count,
         "rule_coverage": coverage,
         "failed_pages": failed_pages,
         "pdf_url": f"/api/jobs/{job_id}/pdf",

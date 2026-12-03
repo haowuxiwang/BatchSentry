@@ -96,6 +96,19 @@
     msg.className = "text-[12px] " + (kind === "err" ? "text-destructive" : "text-muted-foreground");
   }
 
+  // 后端错误详情可能是字符串、{message} 或校验错误数组 —— 提取可读文案，
+  // 不把整个 JSON 对象甩给用户（此前 JSON.stringify(data.detail||data)）。
+  function readableDetail(data) {
+    const d = data && data.detail;
+    if (typeof d === "string" && d) return d;
+    if (d && typeof d === "object") {
+      if (typeof d.message === "string" && d.message) return d.message;
+      if (Array.isArray(d.errors) && d.errors.length) return d.errors.join("；");
+    }
+    if (data && typeof data.message === "string" && data.message) return data.message;
+    return "请检查填写内容后重试";
+  }
+
   async function saveFeishu() {
     const modeEl = document.getElementById("feishu-mode");
     const urlEl = document.getElementById("feishu-url");
@@ -140,7 +153,7 @@
       });
       const data = await r.json();
       if (!r.ok) {
-        feishuMsg(`✗ 保存失败: ${JSON.stringify(data.detail || data)}`, "err");
+        feishuMsg(`✗ 保存失败: ${readableDetail(data)}`, "err");
         return;
       }
       // P2 修复：掩码值被跳过（未修改）时后端会回显 skipped —— 此前被
@@ -160,7 +173,7 @@
     const modeEl = document.getElementById("feishu-mode");
     const mode = modeEl ? modeEl.value : "webhook";
     const cleared = mode === "app_bot"
-      ? ["App ID", "App Secret", "open_id", "手机号"]
+      ? ["App ID", "App Secret", "接收者 ID", "手机号"]
       : ["Webhook 地址", "签名密钥"];
     const ok = await window.PBC.confirmDialog({
       title: `确认清除飞书通知凭据（${mode === "app_bot" ? "自建应用" : "Webhook"}）？`,
@@ -192,7 +205,7 @@
       });
       const data = await r.json();
       if (!r.ok) {
-        feishuMsg(`✗ 清除失败: ${JSON.stringify(data.detail || data)}`, "err");
+        feishuMsg(`✗ 清除失败: ${readableDetail(data)}`, "err");
         return;
       }
       feishuMsg(`✓ 已清除（${data.updated} 项）`);

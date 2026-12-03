@@ -99,6 +99,23 @@
     return `${y}年${Number(mo)}月${Number(d)}日 ${hh}:${mi}`;
   }
 
+  /* 遗留 DB 行的错误文案人性化（V6 视觉精修）。
+   *
+   * 后端文案已在 R103 修复（core/pipeline/state.py _interruption_message），
+   * 但修复**之前**写入数据库的旧行仍是开发术语（内部状态枚举、看门狗阈值
+   * 秒数），列表会原样透传给用户。这里只做**显示层**兜底：识别两种旧模式
+   * 换成人话，其余消息逐字透传（新文案与后端单一真值保持一致）；原始文案
+   * 保留在 title 上，报障时仍可取到。纯函数，无状态。
+   */
+  function humanizeError(msg) {
+    const s = String(msg == null ? "" : msg);
+    if (/^运行时看门狗：/.test(s))
+      return "任务长时间无进展，已自动停止。点「重试」可重新开始分析。";
+    if (/^应用重启恢复：/.test(s))
+      return "任务被中断。点「重试」可从中断处继续，已完成的分析不会丢失。";
+    return s;
+  }
+
   /* 摘要行文案（时间 · 失败页 N 页（…））。
    *
    * #134(P0)：抽成单一函数 —— 之前"静态渲染"与"实时更新"各写一份，
@@ -115,6 +132,8 @@
       fmtWhen(job.created_at) +
       (failedPages.length
         ? ` · 失败页 ${failedPages.length} 页（${failedPages
+            .slice()
+            .sort((a, b) => a - b)
             .slice(0, 12)
             .join(",")}${failedPages.length > 12 ? "…" : ""}）`
         : "")
@@ -140,7 +159,7 @@
     // attribute, so a filename like `x');alert(document.cookie);//.pdf`
     // broke out of the JS string literal.  In Electron this would be RCE.
     const li = document.createElement("li");
-    li.className = "stagger-in group hover:bg-muted/20 transition-colors";
+    li.className = "stagger-in group hover:bg-muted/60 transition-colors";
     li.style.setProperty("--i", String(i + 3));
     li.dataset.jobId = job.id;
     li.dataset.filename = job.filename;
@@ -178,7 +197,7 @@
     const errEl = document.createElement("div");
     errEl.className =
       "job-error text-meta text-destructive mt-0.5 truncate";
-    errEl.textContent = job.error_message || "";
+    errEl.textContent = humanizeError(job.error_message);
     errEl.title = job.error_message || "";
     if (!["error", "partial_review"].includes(st) || !job.error_message)
       errEl.classList.add("hidden");
@@ -209,7 +228,7 @@
       (st === "ocr_running" || st === "ocr_done") &&
       sh && sh.total > 0
     ) {
-      pagesEl.textContent = `空页自愈 ${sh.done}/${sh.total}`;
+      pagesEl.textContent = `自动恢复 ${sh.done}/${sh.total}`;
     } else if ((st === "ocr_running" || st === "ocr_done") && prog.total > 0) {
       // 分片模式（MinerU + OCR_SLICES>1）下分析与 OCR 并行 — 同时显示两路进度
       pagesEl.textContent =
@@ -219,7 +238,7 @@
     } else if (st === "analyzing" && job.phase === "cross") {
       pagesEl.textContent = `跨页分析中 · ${job.pages_analyzed || 0}/${job.total_pages || "?"} 页`;
     } else {
-      pagesEl.textContent = `${job.total_pages || "?"} 页`;
+      pagesEl.textContent = job.total_pages ? `${job.total_pages} 页` : "";
     }
     // cr-19：实际使用的 OCR 后端标签（failover 后与配置不同，GMP 追溯可见）
     const ocrTagEl = document.createElement("span");
@@ -258,7 +277,7 @@
     if (isActive) {
       deleteBtn.className =
         "btn-press text-meta px-2 py-1 rounded text-muted-foreground/30 cursor-not-allowed";
-      deleteBtn.title = `任务${stZh}中，请先取消并等待进入终态后再删除`;
+      deleteBtn.title = `任务当前为「${stZh}」，请先取消并等待进入终态后再删除`;
       deleteBtn.disabled = true;
     } else {
       deleteBtn.className =
@@ -278,7 +297,7 @@
 
   function renderArchivedRow(job) {
     const li = document.createElement("li");
-    li.className = "group hover:bg-muted/20 transition-colors";
+    li.className = "group hover:bg-muted/60 transition-colors";
     li.dataset.jobId = job.id;
     li.dataset.filename = job.filename;
     li.dataset.createdAt = job.created_at || "";
@@ -307,7 +326,7 @@
 
     const pagesEl = document.createElement("span");
     pagesEl.className = "text-meta text-muted-foreground";
-    pagesEl.textContent = `${job.total_pages || "?"} 页`;
+    pagesEl.textContent = job.total_pages ? `${job.total_pages} 页` : "";
 
     link.appendChild(info);
     link.appendChild(pagesEl);
@@ -349,6 +368,7 @@
     statusDotClassName: statusDotClassName,
     createdAtFromMeta: createdAtFromMeta,
     fmtWhen: fmtWhen,
+    humanizeError: humanizeError,
     buildMetaLine: buildMetaLine,
     renderJobRow: renderJobRow,
     renderArchivedRow: renderArchivedRow,

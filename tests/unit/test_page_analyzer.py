@@ -371,7 +371,7 @@ class TestHtmlCleaning:
     def test_truncation_keeps_all_tables_trims_text(self):
         """P1-5 表格优先：两小表 + 巨大正文 → 表格全保留，正文按预算裁剪。"""
         from core.html_budget import _clean_html, _MAX_HTML_CHARS
-        table1 = "<table><tr><td>批号</td><td>112701</td></tr></table>"
+        table1 = "<table><tr><td>批号</td><td>935701</td></tr></table>"
         table2 = "<table><tr><td>含量</td><td>99.2%</td></tr></table>"
         huge_text = "<p>工序说明</p>" * 3000  # ~36K 字符，远超预算
         html = table1 + huge_text + table2

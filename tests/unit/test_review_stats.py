@@ -35,9 +35,9 @@ async def pipeline_db(tmp_path):
         _cfg["app"].output_dir = orig[1]
 
 
-def _row(source, status, ftype="completeness"):
+def _row(source, status, ftype="completeness", **kw):
     return {"type": ftype, "severity": "warning", "source": source,
-            "status": status}
+            "status": status, **kw}
 
 
 class TestReviewStatsFromRows:
@@ -52,6 +52,7 @@ class TestReviewStatsFromRows:
         assert s["reject_rate"] is None
         assert s["top_rejected_types"] == []
         assert s["by_source"] == []
+        assert s["by_rule"] == []
 
     def test_status_aggregation_and_rates(self):
         from api.review import _review_stats_from_rows
@@ -118,6 +119,47 @@ class TestReviewStatsFromRows:
         assert s["pending"] == 1
         assert s["by_source"][0]["source"] == "rule"
 
+    def test_by_rule_precision_and_unattributed(self):
+        """v21 决策回流：规则级精确率 = confirmed/(confirmed+rejected+corrected)。"""
+        from api.review import _review_stats_from_rows
+
+        rows = [
+            _row("rule", "confirmed", rule_id="R2"),
+            _row("rule", "rejected", rule_id="R1a"),
+            _row("rule", "corrected", rule_id="R1a"),
+            _row("rule", "pending", rule_id="R1a"),
+            _row("rule", "pending", rule_id="R6"),
+            _row("llm_page", "pending"),  # 无 rule_id → unattributed
+            _row("user_rule", "confirmed", user_rule_id="abc123"),
+        ]
+        s = _review_stats_from_rows(rows)
+        by = {x["rule_id"]: x for x in s["by_rule"]}
+        assert set(by) == {"R1a", "R2", "R6", "unattributed", "user:abc123"}
+        # 修正计入分母但不算确认 ⇒ R1a = 0/2
+        assert by["R1a"]["total"] == 3
+        assert by["R1a"]["decided"] == 2
+        assert by["R1a"]["precision"] == 0.0
+        assert by["R2"]["precision"] == 1.0
+        # 无裁决 ⇒ precision 为 None（不是 0，避免误读为"全错"）
+        assert by["R6"]["precision"] is None
+        assert by["unattributed"]["total"] == 1
+        assert by["user:abc123"]["precision"] == 1.0
+        # 规则描述来自注册表（只读元数据）
+        assert by["R1a"]["rule_desc"]
+
+    def test_by_rule_sort_actionable_first(self):
+        """有裁决的规则排前；同等样本量下低精确率优先。"""
+        from api.review import _review_stats_from_rows
+
+        rows = (
+            [_row("rule", "confirmed", rule_id="R2")] * 3
+            + [_row("rule", "rejected", rule_id="R1a")] * 3
+            + [_row("rule", "pending", rule_id="R6")]
+        )
+        s = _review_stats_from_rows(rows)
+        assert [x["rule_id"] for x in s["by_rule"][:2]] == ["R1a", "R2"]
+        assert s["by_rule"][-1]["rule_id"] == "R6"
+
 
 class TestReviewStatsEndpoint:
     @pytest.mark.asyncio
@@ -155,3 +197,32 @@ class TestReviewStatsEndpoint:
         assert s["by_status"]["rejected"] == 1
         assert s["reject_rate"] == 0.5  # 1/2 已裁决
         assert {x["source"] for x in s["by_source"]} == {"rule", "llm_page"}
+
+    @pytest.mark.asyncio
+    async def test_returns_by_rule_from_db(self, pipeline_db):
+        """端点 SELECT 必须带上 rule_id，并按规则聚合精确率。"""
+        from api.review import get_review_stats
+
+        await pipeline_db.execute(
+            "INSERT INTO jobs (id, filename, status, pdf_path) "
+            "VALUES ('job-rule', 't.pdf', 'review', '/tmp/t.pdf')"
+        )
+        for i, (rid, st) in enumerate(
+            [("R1a", "confirmed"), ("R1a", "rejected"),
+             ("R2", "confirmed"), (None, "pending")]
+        ):
+            await pipeline_db.execute(
+                "INSERT INTO findings (job_id, page, type, severity, "
+                "description, source, status, rule_id, created_at) VALUES "
+                "('job-rule', 1, 'completeness', 'warning', ?, 'rule', ?, ?, "
+                "datetime('now','localtime'))",
+                (f"f-{i}", st, rid),
+            )
+        await pipeline_db.commit()
+
+        s = await get_review_stats("job-rule")
+        by = {x["rule_id"]: x for x in s["by_rule"]}
+        assert by["R1a"]["decided"] == 2
+        assert by["R1a"]["precision"] == 0.5
+        assert by["R2"]["precision"] == 1.0
+        assert by["unattributed"]["total"] == 1

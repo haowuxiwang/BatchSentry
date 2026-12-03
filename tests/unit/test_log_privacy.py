@@ -35,8 +35,8 @@ PAGE_ANALYZER_PY = ROOT / "core" / "page_analyzer.py"
 MAIN_JS = ROOT / "electron" / "main.js"
 
 # 一段**像真批记录**的正文。任何出口只要带上它就算泄漏。
-RECORD_BODY = "批号 1127011N250101 含量 99.1% 结论：合格"
-SECRET_TOKEN = "1127011N250101"
+RECORD_BODY = "批号 9357011N250101 含量 99.1% 结论：合格"
+SECRET_TOKEN = "9357011N250101"
 SECRET_MEASURE = "99.1"
 
 

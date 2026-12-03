@@ -96,7 +96,7 @@
     if (!el) return;
     if (!ruleLastSaved || ruleLastSaved === "刚刚") {
       el.textContent =
-        ruleLastSaved === "刚刚" ? "刚刚已保存，将注入下次跨页分析" : "从未成功保存 — 规则不会生效";
+        ruleLastSaved === "刚刚" ? "刚刚已保存，将在下次跨页分析中生效" : "从未成功保存 — 规则不会生效";
       el.className =
         "ml-1.5 px-1.5 py-0.5 rounded bg-destructive/10 text-meta font-normal" +
         (ruleLastSaved === "刚刚" ? " text-foreground" : " text-destructive");
@@ -122,7 +122,7 @@
     if (rules.length === 0) {
       const empty = document.createElement("p");
       empty.className = "text-[12px] text-muted-foreground";
-      empty.textContent = "暂无自定义规则 — 跨页分析仅使用内置规则 R1-R8 与 LLM 语义检查";
+      empty.textContent = "暂无自定义规则 — 跨页分析仅使用内置合规规则与智能语义检查";
       listEl.appendChild(empty);
       return;
     }
@@ -163,7 +163,7 @@
         "mt-2 shrink-0 px-1.5 py-0.5 rounded text-meta " +
         (hit > 0 ? "bg-foreground text-background" : "bg-muted text-muted-foreground");
       badge.textContent = hit > 0 ? `命中 ${hit}` : "0 命中";
-      badge.title = `历史命中 ${hit} 次（GMP 溯源：findings.user_rule_id）`;
+      badge.title = `历史命中 ${hit} 次（命中记录可追溯到对应问题）`;
 
       const del = document.createElement("button");
       del.type = "button";
@@ -240,7 +240,7 @@
         rules = data.rules || [];
         ruleLastSaved = "刚刚";
         renderRules();
-        if (msg) msg.textContent = "✓ 已保存，将注入下次跨页分析";
+        if (msg) msg.textContent = "✓ 已保存，将在下次跨页分析中生效";
       } else {
         const errs = data.detail && data.detail.errors ? data.detail.errors : [data.detail || "保存失败"];
         if (msg) msg.textContent = `✗ ${errs.join("；")}`;

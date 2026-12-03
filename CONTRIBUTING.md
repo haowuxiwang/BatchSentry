@@ -52,6 +52,7 @@ npm run start:dev
 - **`static/app.css` 是 Tailwind 构建产物**，禁止手动编辑；修改 `static/input.css` 后运行 `npm run build:css` 重新构建
 - **模块级 docstring 必填**：每个 `.py` 文件首行描述模块职责
 - **函数 docstring 推荐填写**：复杂逻辑、对外 API、状态转换函数必须填写
+- **上帝文件红线**（单一真值见 CLAUDE.md「God-file ceiling」）：任何被跟踪的 `.py`/`.js` 不得超过 **1200 物理行**，机检 `tests/unit/test_repo_hygiene.py::TestNoGodFiles`。超限必须按单一职责拆分：纯判据/纯装配下沉**叶子模块**（绝不反向 import 入口），入口留守编排并逐名 re-export。拆分前先 grep 测试面（源码锁 / 打桩点 / 路由注册顺序）确定留守面；拆分后跑定向测试 + ruff + 导入冒烟。既有豁免登记在 `GOD_FILE_EXEMPTIONS`，缩回红线内必须移除登记。先例：`release_gate→gate_facts`、`main→core.review_view`、`api.review→api.review_write`。
 
 ### 语言约定
 

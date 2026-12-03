@@ -359,25 +359,36 @@ async def _run_pipeline_impl(job_id: str, pdf_path: str, progress_futures: list,
                     pdf_diags=sliced_pdf_diags, children=children,
                 )
             )
-            # 0 页兜底：所有片均失败/空
+            # H3(b)：分片零产出不再直接 error — 审计后改走整份主备链
+            # （_run_stage1_full 自带双后端 failover/空页自愈）。分片函数
+            # 零产出时已早退（未转 ocr_done），状态仍为 ocr_running，
+            # 与下方 else 整份路径同构。
             if sliced_total <= 0:
-                err_msg = f"OCR 返回 0 页（backend={ocr_backend}, sliced）— 上游服务未返回任何页面内容"
-                logger.error(f"[{job_id}] {err_msg}")
-                async with _run_db_lock:
-                    await db.execute(
-                        "UPDATE jobs SET error_message = ?, "
-                        "finished_at = datetime('now','localtime'), "
-                        "stage1_ms = ? WHERE id = ?",
-                        (err_msg, stage1_ms, job_id),
-                    )
-                    await db.commit()
-                await transition_status(db, job_id, "error", "OCR 返回 0 页")
-                await _audit_log(db, job_id, "stage1_empty", err_msg)
-                return
-            # 取消检查（分片函数每片回调后已检查，此处兜底）
-            if await _run_is_cancelled(job_id):
-                return
-            pages = []  # Stage 3 不依赖 pages（数据已在 page_cache）
+                logger.warning(
+                    f"[{job_id}] Sliced OCR produced 0 pages "
+                    f"(backend={ocr_backend}) — falling back to full-document chain"
+                )
+                await _audit_log(
+                    db, job_id, "ocr_failover",
+                    f"from={ocr_backend}(sliced) to=full_chain "
+                    f"reason=sliced_zero_output",
+                )
+                if await _run_is_cancelled(job_id):
+                    return
+                stage_out = await _run_stage1_full(
+                    db, job_id, pdf_path, _ocr_progress_cb, loop
+                )
+                if stage_out is None:
+                    return
+                pages, used_backend, stage1_ms, failed_pages, dual_diff = stage_out
+                stage2_ms = await _run_stage2_analysis(
+                    db, job_id, pages, failed_pages, children=children
+                )
+            else:
+                # 取消检查（分片函数每片回调后已检查，此处兜底）
+                if await _run_is_cancelled(job_id):
+                    return
+                pages = []  # Stage 3 不依赖 pages（数据已在 page_cache）
         else:
             # Stage 1 (模块化): 整份 OCR 流程已拆入 _run_stage1_full —
             # 复用检测 / 双后端 failover / page_cache 写入 / 空页自愈 /
@@ -571,38 +582,21 @@ async def _run_sliced_stage1_2(
     # （如第 2 片失败、第 3 片成功）seen_max 可达 total，缺页静默通过。
     received_ranges: list[tuple[int, int]] = []
 
-    while True:
-        try:
-            start_page, pages, total = await asyncio.wait_for(q.get(), timeout=_SLICE_QUEUE_TIMEOUT)
-        except asyncio.TimeoutError:
-            if ocr_task.done():
-                exc = ocr_task.exception()
-                if exc is not None:
-                    # P1-1 修复：单片 OCR 失败不再整单 error — 已产出的片
-                    # 照常分析（analysis_tasks 已入队），缺失页由下方
-                    # stage1_complete 前的缺页补记并入 failed_pages，job
-                    # 以 partial_review 收尾，用户可见而非静默炸单。
-                    logger.warning(
-                        f"[{job_id}] Sliced OCR failed mid-way: {exc} — "
-                        f"continuing with {seen_max} produced pages"
-                    )
-                    await _audit_log(db, job_id, "stage1_slice_failed", str(exc)[:500])
-                break
-            continue
-        total_pages = total
-        if pages:
-            seen_max = max(seen_max, start_page + len(pages) - 1)
-            received_ranges.append((start_page, start_page + len(pages) - 1))
-        # 该片页面落库（INSERT OR IGNORE 兼容 resume）
+    async def _persist_and_launch(pairs: list[tuple[int, dict]]) -> int:
+        """一批 (page_num, page) 落库 + 立即启动页分析。返回本批新落库页数。
+
+        片内流式路径与缺页定向补 OCR（H3 failover）共用 —— 落库口径
+        （清洗/完整性警告/INSERT OR IGNORE/total_pages 回写）与分析启动
+        （跳过 existing/analyzed、children 登记）必须单一来源。
+        """
+        nonlocal new_pages
         # P1-3 修复：落库 + commit 整体持 db_lock — 否则与 _analyze_one 的
-        # rollback() 竞争：分析失败回滚会撤销本循环尚未提交的 INSERT，
-        # 随后本循环的 commit 提交空事务 → 该片 raw_html 永久丢失。
-        # B2-8：本片新增页数**必须单独计数** —— 旧实现只打印跨片累计值
-        # `new_pages`，于是第 2 片起的日志显示的不是"本片落了几页"（日志说谎）。
+        # rollback() 竞争：分析失败回滚会撤销尚未提交的 INSERT，随后
+        # commit 提交空事务 → 该批 raw_html 永久丢失。
+        # B2-8：本批新增页数单独计数（跨片累计值会让日志说谎）。
         slice_new = 0
         async with db_lock:
-            for i, page in enumerate(pages):
-                page_num = start_page + i
+            for page_num, page in pairs:
                 if page_num in existing:
                     continue
                 raw_html = page.get("markdown", {}).get("text", "")
@@ -635,14 +629,13 @@ async def _run_sliced_stage1_2(
                 "UPDATE jobs SET total_pages = ? WHERE id = ?", (total_pages, job_id)
             )
             await db.commit()
-            logger.info(
-                f"[{job_id}] Stage 1 (sliced): slice start={start_page} "
-                f"pages={len(pages)} persisted ({slice_new} this slice, "
-                f"{new_pages} total)"
-            )
-        # 立即启动该片页面分析（跳过已分析页）
-        for i, page in enumerate(pages):
-            page_num = start_page + i
+        logger.info(
+            f"[{job_id}] Stage 1 (sliced): slice start={pairs[0][0] if pairs else '-'} "
+            f"pages={len(pairs)} persisted ({slice_new} this slice, "
+            f"{new_pages} total)"
+        )
+        # 立即启动该批页面分析（跳过已分析页）
+        for page_num, page in pairs:
             if page_num in existing or page_num in analyzed:
                 continue
             analysis_tasks.append(
@@ -654,6 +647,131 @@ async def _run_sliced_stage1_2(
                     )
                 )
             )
+        return slice_new
+
+    async def _sliced_missing_failover(missing: list[int]) -> None:
+        """H3(a)：缺页定向补 OCR — fitz 抽缺页临时 PDF 提交备选后端。
+
+        仅当主备链有备选时执行；结果按序映射回原页号，走同一
+        _persist_and_launch（分析任务在 drain/gather 前入队）。
+        备选也失败/取消 ⇒ 保持原 failed_pages 口径（partial_review），
+        绝不静默丢页。ocr_backend_used 保持主后端（审计注明 partial）。
+        """
+        from core.pipeline import _get_ocr_chain as _run_get_ocr_chain
+        chain = _run_get_ocr_chain()
+        if len(chain) < 2:
+            return
+        alt_run, alt_name = chain[1]
+        import fitz
+
+        def _extract() -> str:
+            src = fitz.open(pdf_path)
+            try:
+                tmp = fitz.open()
+                try:
+                    for pn in missing:
+                        tmp.insert_pdf(src, from_page=pn - 1, to_page=pn - 1)
+                    out = str(Path(pdf_path).with_name(f"{job_id}_missing.pdf"))
+                    tmp.save(out, garbage=4, deflate=True)
+                    return out
+                finally:
+                    tmp.close()
+            finally:
+                src.close()
+
+        try:
+            tmp_path = await asyncio.to_thread(_extract)
+        except Exception as e:
+            logger.warning(
+                f"[{job_id}] Sliced failover extract failed: "
+                f"{redact_urls(str(e))[:200]}"
+            )
+            return
+        await _audit_log(
+            db, job_id, "ocr_failover",
+            f"from=mineru to={alt_name} reason=sliced_missing "
+            f"pages={missing} (partial)",
+        )
+        # 取消探针与整份 failover 同款：OCR 阻塞在线程里无法被 await
+        # 中断，同步探针让轮询在用户取消后数秒内主动中止。
+        import inspect
+        from core.ocr_client import OCRCancelled
+        from core.pipeline.state import is_job_stopping_sync
+        try:
+            try:
+                accepts = "cancel_check" in inspect.signature(alt_run).parameters
+            except (TypeError, ValueError):
+                accepts = False
+            if accepts:
+                alt_pages = await asyncio.to_thread(
+                    lambda: alt_run(
+                        tmp_path, None,
+                        cancel_check=lambda: is_job_stopping_sync(job_id),
+                    )
+                )
+            else:
+                alt_pages = await asyncio.to_thread(lambda: alt_run(tmp_path, None))
+        except OCRCancelled:
+            logger.info(f"[{job_id}] Sliced failover cancelled — keeping failed_pages")
+            return
+        except Exception as e:
+            logger.error(
+                f"[{job_id}] Sliced failover backend {alt_name} failed: "
+                f"{redact_urls(str(e))[:300]}"
+            )
+            return
+        finally:
+            try:
+                Path(tmp_path).unlink()
+            except OSError:
+                pass
+        if not alt_pages:
+            logger.warning(f"[{job_id}] Sliced failover returned 0 pages")
+            return
+        if len(alt_pages) != len(missing):
+            logger.warning(
+                f"[{job_id}] Sliced failover page count mismatch: "
+                f"{len(alt_pages)}/{len(missing)} — mapping by order"
+            )
+        pairs = list(zip(missing, alt_pages))
+        await _persist_and_launch(pairs)
+        # 恢复页从 failed_pages 剔除；后续分析若失败，_analyze_one 会重新计入
+        async with state_lock:
+            for pn, _ in pairs:
+                if pn in failed_pages:
+                    failed_pages.remove(pn)
+        logger.info(
+            f"[{job_id}] Sliced failover recovered {len(pairs)} page(s) "
+            f"via {alt_name}: {[pn for pn, _ in pairs]}"
+        )
+
+    while True:
+        try:
+            start_page, pages, total = await asyncio.wait_for(q.get(), timeout=_SLICE_QUEUE_TIMEOUT)
+        except asyncio.TimeoutError:
+            if ocr_task.done():
+                exc = ocr_task.exception()
+                if exc is not None:
+                    # P1-1 修复：单片 OCR 失败不再整单 error — 已产出的片
+                    # 照常分析（analysis_tasks 已入队），缺失页由下方
+                    # stage1_complete 前的缺页补记并入 failed_pages，job
+                    # 以 partial_review 收尾，用户可见而非静默炸单。
+                    logger.warning(
+                        f"[{job_id}] Sliced OCR failed mid-way: {exc} — "
+                        f"continuing with {seen_max} produced pages"
+                    )
+                    await _audit_log(db, job_id, "stage1_slice_failed", str(exc)[:500])
+                break
+            continue
+        total_pages = total
+        if pages:
+            seen_max = max(seen_max, start_page + len(pages) - 1)
+            received_ranges.append((start_page, start_page + len(pages) - 1))
+        # 该片页面落库 + 立即启动分析（H3：与缺页补 OCR 共用 helper，
+        # 落库/启动口径单一来源）
+        await _persist_and_launch(
+            [(start_page + i, p) for i, p in enumerate(pages)]
+        )
         if await _run_is_cancelled(job_id):
             # 取消已排队的分析任务：否则孤儿协程继续跑 LLM（最长 240s）
             # 并写入已取消的 job（对抗审查 — retry 后新旧 pipeline 对同一
@@ -691,15 +809,30 @@ async def _run_sliced_stage1_2(
                 f"sliced: missing {len(missing_pages)}/{total_pages} pages "
                 f"ranges={received_ranges}",
             )
+            # H3(a)：缺页定向补 OCR（备选后端）；取消时跳过
+            if not await _run_is_cancelled(job_id):
+                await _sliced_missing_failover(missing_pages)
+                stage1_ms = int((time.time() - stage1_start) * 1000)
+    if total_pages <= 0:
+        # H3(b)：分片零产出 — 不做 ocr_done/analyzing 转换、不自愈，
+        # 早退保持 ocr_running，由 engine 审计后改走整份主备链。
+        logger.warning(
+            f"[{job_id}] Sliced OCR produced 0 pages — "
+            f"early return for full-document failover"
+        )
+        return stage1_ms, 0, failed_pages, 0
     logger.info(
         f"[{job_id}] Stage 1 (sliced): OCR complete: {new_pages} new pages "
         f"(total={total_pages}) in {stage1_ms}ms"
     )
     # 分片路径也记录实际后端（分片仅 MinerU 支持）— 与整单路径 :529 对齐，
     # 保证 GMP 审计字段 ocr_backend_used 在所有路径下都有值
-    await db.execute(
-        "UPDATE jobs SET ocr_backend_used = ? WHERE id = ?", ("mineru", job_id)
-    )
+    # F2 同款：UPDATE + commit 同持 db_lock（单连接共享隐式事务）。
+    async with db_lock:
+        await db.execute(
+            "UPDATE jobs SET ocr_backend_used = ? WHERE id = ?", ("mineru", job_id)
+        )
+        await db.commit()
     await _audit_log(db, job_id, "stage1_complete",
                      f"pages={total_pages} duration={stage1_ms}ms")
 
@@ -718,8 +851,9 @@ async def _run_sliced_stage1_2(
         await _drain_analysis_tasks()
         return stage1_ms, 0, failed_pages, total_pages
     try:
+        # transition_status 自取锁并 commit（P-C2）；裸 commit 会提前提交
+        # 其他协程的半成品事务，故移除。
         await transition_status(db, job_id, "ocr_done", f"分片 OCR 完成：共 {total_pages} 页")
-        await db.commit()
     except InvalidTransitionError:
         # 竞态窗口：检查点后、转换前用户取消（ocr_running → cancelling）。
         # 分析任务清理必须执行，异常交给引擎恢复分支完成取消迁移。

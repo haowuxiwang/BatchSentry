@@ -241,6 +241,11 @@ async def _run_stage3_cross_analysis(
     # 避免在跨页分析期间用户点取消后继续写入 findings / 转 review
     if await _run_is_cancelled(job_id):
         return
+    # P1a（#159 接线）：定向视觉互证门禁 —— 只对规则层单格超差结论做
+    # 像素核对；不一致/未读出 ⇒ 降 info 待人工核对。必须在落库循环之前：
+    # severity_counts / confidence 自动同口径。未配置时整体 no-op。
+    from core.pipeline.vision_gate import run_vision_gate
+    await run_vision_gate(db, job_id, findings)
     stage3_ms = int((time.time() - stage3_start) * 1000)
     logger.info(
         f"[{job_id}] Stage 3: Cross-page analysis done in {stage3_ms}ms "
@@ -262,12 +267,15 @@ async def _run_stage3_cross_analysis(
     # （全量重新分析）时**全量**删除，且删前先归档到 `findings_archive`（TODO 0-44）。
     # 两者**故意不同**：这里只重算 LLM 层（rule 行是确定性生成，靠 UNIQUE 去重即可），
     # 那边是整份分析作废重来。合并会顺手改掉本处口径 ⇒ **改任一处都要先看另一处**。
-    await db.execute(
-        "DELETE FROM findings WHERE job_id = ? "
-        "AND source IN ('llm_cross', 'llm_fallback', 'user_rule') AND status = 'pending'",
-        (job_id,),
-    )
-    await db.commit()
+    # F2 同款：DELETE + commit 同持 db_lock —— 单连接共享隐式事务，
+    # 锁外 commit 会把其他协程（如复核裁决）的半成品事务提前提交。
+    async with db_lock:
+        await db.execute(
+            "DELETE FROM findings WHERE job_id = ? "
+            "AND source IN ('llm_cross', 'llm_fallback', 'user_rule') AND status = 'pending'",
+            (job_id,),
+        )
+        await db.commit()
     severity_counts = {"critical": 0, "warning": 0, "info": 0}
     skipped_llm_page = 0
     inserted = 0
@@ -432,10 +440,14 @@ async def _run_stage3_cross_analysis(
         # 和重复行被重复计入，日志与真实数据不符（GMP 审计误导）。
         sev = f.get("severity", "info")
         severity_counts[sev] = severity_counts.get(sev, 0) + 1
+        # v21：user_rule 的 id 仍落 user_rule_id（既有语义不变）；内置规则
+        # id 落 rule_id。两者不混写，统计口径互不污染。
+        _user_rule_id = f.get("rule_id") if src == "user_rule" else None
+        _rule_id = f.get("rule_id") if src != "user_rule" else None
         batch_rows.append((
             job_id, f["page"], ftype, f["severity"], f["description"],
-            f.get("ocr_text"), f.get("operator"), f.get("source", "rule"),
-            f.get("rule_id") if f.get("source") == "user_rule" else None,
+            f.get("ocr_text"), f.get("operator"), src,
+            _user_rule_id, _rule_id,
             f.get("gmp_basis"), _refs_json(f),
             confidence_for(f, f["page"] in flagged_pages),
             ftype_raw, f.get("guard_reason"),
@@ -451,8 +463,8 @@ async def _run_stage3_cross_analysis(
         async with db_lock:
             await db.executemany(
                 "INSERT OR IGNORE INTO findings "
-                "(job_id, page, type, severity, description, ocr_text, operator, source, user_rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason, evidence_strength, aggregate_meta, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))",
+                "(job_id, page, type, severity, description, ocr_text, operator, source, user_rule_id, rule_id, gmp_basis, kb_refs, confidence, raw_type, guard_reason, evidence_strength, aggregate_meta, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))",
                 batch_rows,
             )
             await db.commit()

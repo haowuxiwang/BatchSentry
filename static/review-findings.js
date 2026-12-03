@@ -30,6 +30,20 @@
     if (lEl) lEl.textContent = String(tally.llm);
   }
 
+  // N2 三层保障计数（免复核/建议采纳/需复核）—— 与 SSR 首屏同一口径：
+  // 只统计本次渲染的 findings（后端已附 assurance，读时推导）。
+  function updateAssuranceCounts(findings) {
+    const tally = { auto: 0, suggest: 0, manual: 0 };
+    for (const f of findings || []) {
+      const a = f && f.assurance;
+      if (a && tally[a] !== undefined) tally[a] += 1;
+    }
+    const el = document.getElementById("assurance-counts");
+    if (el) {
+      el.textContent = `免复核 ${tally.auto} · 建议 ${tally.suggest} · 需复核 ${tally.manual}`;
+    }
+  }
+
   // ============================================================
   // 标注模式（人工标注提效）
   // ============================================================
@@ -320,7 +334,7 @@
         // CR-23：证据行用「证据：」（非实现语"OCR："），且**不截断** ——
         // 规格与单位常落在原文后半段（全量可悬停查看）。
         const ocr = f.ocr_text
-          ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(f.ocr_text)}</p>`
+          ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(FM.humanizeEvidence(f.ocr_text))}</p>`
           : "";
         // W2：证据并排同样适用于"需人工核对"区 —— 恰恰是这些条目最需要
         // 原页裁剪与系统读数同屏，避免复核员在 PDF 里逐页找手写签名。
@@ -340,7 +354,7 @@
           `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="证据不足：OCR 未能确认该栏的真实状态">待核对</span>` +
           `<span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">${esc(zhOrUnknown(severityZh, f.severity))}</span>` +
           `</div>` +
-          `<p class="text-body text-muted-foreground leading-relaxed">${esc(f.description)}</p>` +
+          `<p class="text-body text-muted-foreground leading-relaxed">${FM.renderBold(f.description)}</p>` +
           ocr +
           evidence +
           actions +
@@ -407,15 +421,21 @@
         // 完整性警告 → 评分下降），提示复核员优先对照原图
         const lowConfTag =
           typeof f.confidence === "number" && f.confidence < 0.6
-            ? `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="置信度 ${f.confidence}（来源可靠性/页面完整性加权）">低置信</span>`
+            ? `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="置信度 ${Math.round(f.confidence * 100)}%（综合来源可靠性与页面完整性）">低置信</span>`
             : "";
         // CR-23（R100）：这条是**证据行**，复核员要拿它对照 PDF 原页。
         // 两个改动：① 标签从 "OCR：" 改为 "证据：" —— "OCR" 是实现语，
         // 复核员看的是"系统凭什么这么判"；② 不再 slice(0,100) 静默截断
         // （规格与单位常落在 90 字之后，截掉后恰好把判据本身丢了），
         // 改为视觉省略 + title 悬停给全量。数据本身不截断。
-        const ocrSnippet = f.ocr_text
-          ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(f.ocr_text)}</p>`
+        // 聚合摘要的 ocr_text 是机器标记（"aggregated kind=… count=… pages=…"，
+        // 后端 api/review.py 以 LIKE 'aggregated %' 识别历史行）—— 不是给复核员
+        // 看的证据原文。计数/页码/逐条明细已在下方"聚合明细"折叠区给出，这里
+        // 不再把调试串摆到正文。普通条目的证据行仍全量显示（CR-23）。
+        const isAggregateMarker =
+          typeof f.ocr_text === "string" && f.ocr_text.indexOf("aggregated ") === 0;
+        const ocrSnippet = f.ocr_text && !isAggregateMarker
+          ? `<p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="${esc(f.ocr_text)}">证据：${esc(FM.humanizeEvidence(f.ocr_text))}</p>`
           : "";
         // W1：聚合摘要的可追溯明细（与 SSR 宏同款结构与文案）。
         // 页链接必须带当前 jobId（AJAX 渲染没有 Jinja 变量可用）。
@@ -429,14 +449,13 @@
             )
             .join(" · ");
           const members = (meta.members || [])
-            .slice(0, 20)
             .map(
               (m) =>
-                `<p class="text-meta text-muted-foreground leading-relaxed">第${esc(m.page)}页 · ${esc(m.description)}</p>`,
+                `<p class="text-meta text-muted-foreground leading-relaxed">第${esc(m.page)}页 · ${FM.renderBold(m.description)}</p>`,
             )
             .join("");
           const truncated = meta.members_truncated
-            ? `<p class="text-meta text-muted-foreground">… 仅显示前 20 条，完整成员明细见审计日志</p>`
+            ? `<p class="text-meta text-muted-foreground">… 条目超过 200 条，摘要仅保留前 200 条</p>`
             : "";
           aggregateInfo =
             `<details class="mt-1 group"><summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">` +
@@ -538,12 +557,22 @@
                                 ${f.aggregate_meta && f.aggregate_meta.readability
                                   ? `<span class="text-meta px-1 py-0.5 rounded bg-info/10 text-info" title="工具可读性提示：手写/勾选 OCR 未能识别，不计为记录缺陷">可读性提示</span>`
                                   : ""}
+                                ${f.assurance === "auto"
+                                  ? `<span class="text-meta px-1 py-0.5 rounded bg-muted text-success" title="${esc(f.assurance_reason || "")}">免复核</span>`
+                                  : f.assurance === "manual"
+                                  ? `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="${esc(f.assurance_reason || "")}">需复核</span>`
+                                  : f.assurance === "suggest"
+                                  ? `<span class="text-meta px-1 py-0.5 rounded bg-muted text-muted-foreground" title="${esc(f.assurance_reason || "")}">建议采纳</span>`
+                                  : ""}
+                                ${f.extraction_uncertain
+                                  ? `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="本页 OCR 不完整，缺失值可能只是抽取失败，请对照 PDF 原文">抽取存疑</span>`
+                                  : ""}
                                 ${statusTag}
                                 ${sourceTag}
                                 ${lowConfTag}
                                 <span class="text-meta text-muted-foreground uppercase tracking-wider ml-auto">${esc(zhOrUnknown(severityZh, f.severity))}</span>
                             </div>
-                            <p class="text-body text-muted-foreground leading-relaxed">${esc(f.description)}</p>
+                            <p class="text-body text-muted-foreground leading-relaxed">${FM.renderBold(f.description)}</p>
                             ${aggregateInfo}
                             ${ocrSnippet}
                             ${basisInfo}
@@ -664,6 +693,7 @@
       // 只按 `findings.length === 0` 判断会把失败页伪装成合规页（GMP 假阴性）。
       list.innerHTML = emptyFindingsNote();
       updateTierCounts(findings);
+      updateAssuranceCounts(findings);
       // 新页/空页也要把标注模式的计数与选中位收敛到当前 DOM
       applyAnnotationFilter();
       return;
@@ -777,7 +807,7 @@
         }
         R.setButtonLoading(btn, false, status === "confirmed" ? "确认" : "拒绝");
         window.PBC.showToast(
-          "更新失败: " + err.message + "\n请查看控制台排查",
+          "更新失败: " + err.message + "\n请刷新页面后重试",
           "err",
         );
       })
@@ -946,7 +976,7 @@
         }
         R.setButtonLoading(btn, false, "修正");
         window.PBC.showToast(
-          "修正失败: " + err.message + "\n请查看控制台排查",
+          "修正失败: " + err.message + "\n请刷新页面后重试",
           "err",
         );
       })
@@ -1047,7 +1077,7 @@
       // R120：总览是**导航列表**，塞一个可展开块会把行高撑乱 ⇒ 这里只挂 title
       // 提示（悬停可见）；完整说明在页内卡片（`renderFindings`）里。
       (f.guard_reason ? ` title="${esc(f.guard_reason)}"` : "") +
-      `>${esc(f.description || "")}</div>` +
+      `>${FM.renderBold(f.description || "")}</div>` +
       `</div>` +
       (page > 0
         ? `<button type="button" class="shrink-0 text-meta text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2" onclick="goPage(${page})">第 ${page} 页</button>`
@@ -1059,9 +1089,9 @@
   function overviewSummaryText() {
     const shown = overviewOffset;
     if (overviewTotal > shown) {
-      return `已显示 ${shown} / 共 ${overviewTotal} 条 · 按置信度升序（最需要人工关注的排在最前）`;
+      return `已显示 ${shown} / 共 ${overviewTotal} 条 · 按风险优先（来源优先级，非概率）`;
     }
-    return `共 ${shown} 条 · 按置信度升序（最需要人工关注的排在最前）`;
+    return `共 ${shown} 条 · 按风险优先（来源优先级，非概率）`;
   }
 
   function syncOverviewChrome() {

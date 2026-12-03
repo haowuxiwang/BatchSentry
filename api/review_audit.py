@@ -154,7 +154,7 @@ async def get_archived_findings(
     total = int((row["n"] if row else 0) or 0)
     cursor = await db.execute(
         "SELECT archive_id, finding_id, page, type, severity, description,"
-        " status, reviewer_note, corrected_text, source, created_at,"
+        " status, reviewer_note, corrected_text, source, rule_id, created_at,"
         " reviewed_at, archived_at, archive_reason"
         " FROM findings_archive WHERE job_id = ?"
         " ORDER BY archive_id DESC LIMIT ? OFFSET ?",

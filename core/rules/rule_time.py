@@ -854,13 +854,12 @@ def _check_review_check_same_day(pages: list[dict]) -> list[dict]:
                     "page": pno,
                     "type": "signature_time_anomaly",
                     "severity": "warning",
-                    # ⚠️ `rule_id` 平时只给 `user_rule` 用（落库到 user_rule_id 列，
-                    # 见 stage3 的 INSERT）。这里填内置规则号是为了让**守卫层**能
-                    # 认出"这条事实已经由确定性规则逐人逐日核过" —— 同一页上 LLM
-                    # 常再写一句「复核人签名日期早于检查人签名日期。」（无姓名无日期），
-                    # 两条并列就是用户 A9 抱怨的重复噪声。
-                    # 副作用可控：stage3 只在 `source == "user_rule"` 时才写该列，
-                    # 所以这个值不会进 DB。
+                    # 内置规则 id 由执行入口（engine.py）统一盖章；这里显式填
+                    # R9b 是为了让**守卫层**能认出"这条事实已经由确定性规则
+                    # 逐人逐日核过" —— 同一页上 LLM 常再写一句「复核人签名日期
+                    # 早于检查人签名日期。」（无姓名无日期），两条并列就是用户
+                    # A9 抱怨的重复噪声。v21 起该值随行落库 findings.rule_id
+                    # （决策回流按规则统计精确率），与守卫层语义一致。
                     "rule_id": "R9b",
                     "description": (
                         f"第{pno}页 工序{step_no} 检查人{cs.get('name') or ''}"

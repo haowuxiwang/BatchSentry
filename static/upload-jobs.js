@@ -363,7 +363,7 @@
         (st === "ocr_running" || st === "ocr_done") &&
         sh && sh.total > 0
       ) {
-        base = `空页自愈 ${sh.done}/${sh.total}`;
+        base = `自动恢复 ${sh.done}/${sh.total}`;
       } else if ((st === "ocr_running" || st === "ocr_done") && prog.total > 0) {
         base =
           d.pages_analyzed > 0
@@ -401,7 +401,10 @@
     // 色点，用户无从分辨"记录有问题"还是"这次根本没分析成功"。
     if (err) {
       if ((st === "error" || st === "partial_review") && d.error_message) {
-        err.textContent = d.error_message;
+        // V6：遗留 DB 行的开发术语文案在显示层换成人话（与静态渲染同口径），
+        // 原始文案留 title 供报障。
+        err.textContent = R.humanizeError(d.error_message);
+        err.title = d.error_message;
         err.classList.remove("hidden");
       } else {
         err.classList.add("hidden");

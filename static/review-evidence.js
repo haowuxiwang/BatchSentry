@@ -56,6 +56,9 @@
     const footer = document.getElementById("evidence-actions");
     if (!footer) return;
     const pending = (finding.status || "pending") === "pending";
+    const FM = global.PbcFindingsMap;
+    const statusLabel =
+      FM && FM.findingStatusZh ? FM.findingStatusZh(finding.status) : finding.status;
     footer.innerHTML =
       `<span class="text-meta text-muted-foreground">← / → 切换 · Enter 确认</span>` +
       (pending
@@ -66,7 +69,7 @@
           `<span class="text-muted-foreground/30">·</span>` +
           `<button type="button" data-evidence-action="corrected" class="btn-press focus-ring text-meta font-medium text-muted-foreground hover:text-foreground">修正</button>` +
           `</span>`
-        : `<span class="ml-auto text-meta text-muted-foreground">该条已处理（${escapeHtml(finding.status)}）</span>`);
+        : `<span class="ml-auto text-meta text-muted-foreground">该条已处理（${escapeHtml(statusLabel)}）</span>`);
     footer.querySelectorAll("[data-evidence-action]").forEach((btn) => {
       btn.addEventListener("click", () => decide(btn.dataset.evidenceAction, btn));
     });
@@ -79,7 +82,7 @@
     if (!crop || !crop.url || !crop.url.startsWith("/api/")) {
       pane.innerHTML =
         `<p class="text-meta text-muted-foreground leading-relaxed">` +
-        `该条无法定位到具体版面区域（区域锚缺失）。请用"定位原图"查看整页，或直接对照 PDF 原页核对。` +
+        `该条无法定位到具体版面区域（缺少版面定位信息）。请用"定位原图"查看整页，或直接对照 PDF 原页核对。` +
         `</p>`;
       return;
     }
@@ -129,7 +132,7 @@
     const badges =
       `<div class="flex items-center gap-2 flex-wrap">` +
       `<span class="text-body font-medium text-foreground">${escapeHtml(typeLabel)}</span>` +
-      `<span class="text-meta px-1 py-0.5 rounded bg-muted text-muted-foreground">${escapeHtml(f.severity || "")}</span>` +
+      `<span class="text-meta px-1 py-0.5 rounded bg-muted text-muted-foreground">${escapeHtml(FM && FM.severityZh ? FM.severityZh(f.severity) : (f.severity || ""))}</span>` +
       (f.evidence_strength === "unreadable"
         ? `<span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning">证据不足</span>`
         : "") +
@@ -146,7 +149,7 @@
       structuredBody =
         row("参数名", structured.name) +
         row("规格", structured.spec) +
-        row("结构化值", structured.value) +
+        row("系统记录值", structured.value) +
         row("单位", structured.unit) +
         row("来源", structured.value_source) +
         row("是否在规格内", structured.in_spec) +
@@ -158,18 +161,18 @@
       if (a && b && a !== b) {
         structuredBody +=
           `<p class="text-meta text-warning leading-relaxed pt-1">` +
-          `系统读数与结构化值不同（${escapeHtml(a)} ≠ ${escapeHtml(b)}），请以原页裁剪为准核对。</p>`;
+          `系统读数与系统记录值不同（${escapeHtml(a)} ≠ ${escapeHtml(b)}），请以原页裁剪为准核对。</p>`;
       }
     } else {
       structuredBody =
-        `<p class="text-meta text-muted-foreground leading-relaxed">未在结构化数据中匹配到同名字段。</p>`;
+        `<p class="text-meta text-muted-foreground leading-relaxed">未在系统记录中匹配到同名字段。</p>`;
     }
 
     const reread = Array.isArray(payload.reread) ? payload.reread : [];
     let rereadBody = "";
     if (reread.length === 0) {
       rereadBody =
-        `<p class="text-meta text-muted-foreground leading-relaxed">暂无复读结果（关键参数双读接入后显示）。当前请以原页裁剪为准。</p>`;
+        `<p class="text-meta text-muted-foreground leading-relaxed">暂无复读结果。当前请以原页裁剪为准。</p>`;
     } else {
       rereadBody = reread
         .map(

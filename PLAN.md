@@ -39,7 +39,7 @@ v1 基于代码阅读**推断** baseline 可跑通 + 推断 OCR 输出格式。�
 
 - OCR: `PADDLE_OCR_API_URL` / `PADDLE_OCR_TOKEN` / `PADDLE_OCR_MODEL` 配置在 `.env`（参考 `.env.example`）
 - LLM: SiliconFlow + Qwen3-8B（.env 已配）
-- 样本：`samples/` 目录（丝裂霉素提取批记录.pdf），spike/page2.html、spike/page9.html 是历史 OCR 产物（可信参考）
+- 样本：`samples/` 目录（康泰霉素提取批记录.pdf），spike/page2.html、spike/page9.html 是历史 OCR 产物（可信参考）
 
 ## 实施阶段
 
@@ -48,7 +48,7 @@ v1 基于代码阅读**推断** baseline 可跑通 + 推断 OCR 输出格式。�
 目标：确认现有 pipeline 在真实凭证+真实样本下能跑通，并产出 ground truth。
 
 1. 启动 dev server：`uvicorn main:app --reload --host 127.0.0.1 --port 8000`
-2. 通过 `POST /api/jobs` 上传 `丝裂霉素提取批记录.pdf`（或直接用已有 output/ 下样本）
+2. 通过 `POST /api/jobs` 上传 `康泰霉素提取批记录.pdf`（或直接用已有 output/ 下样本）
 3. 轮询 `GET /api/jobs/{id}` 直到 status=review 或 error
 4. 若 error：记录失败点（OCR? LLM parse? pipeline?），**最小修复后重试**（小 bug 顺手修，如 token/超时类；大改造停下问 user）。断点续跑可复用已写入的 page_cache，不必从头。
 5. 若成功：
@@ -95,7 +95,7 @@ v1 基于代码阅读**推断** baseline 可跑通 + 推断 OCR 输出格式。�
   - page9 矩阵：全 in_spec，零 finding
   - 产量 1300~3200 vs 1550.32 → in_spec；收率 ≥30% vs 53.6% → in_spec
   - 签名时间 vs 操作时间异常 → signature_time_anomaly
-- 端到端：重跑丝裂霉素 PDF，对比 baseline 的 findings 看 delta
+- 端到端：重跑康泰霉素 PDF，对比 baseline 的 findings 看 delta
 - 不回归：现有 year_contradiction（改造后按事件分组）仍能抓真实跨事件矛盾
 
 ## 明确不做
@@ -123,7 +123,7 @@ v1 基于代码阅读**推断** baseline 可跑通 + 推断 OCR 输出格式。�
 > 下方为各阶段实际完成情况，与上方规划对照。最新状态见 `CLAUDE.md`。
 
 ### Phase 0 — baseline 验证 ✅
-- 丝裂霉素 PDF 端到端跑通，OCR/LLM/规则全链路产出 findings
+- 康泰霉素 PDF 端到端跑通，OCR/LLM/规则全链路产出 findings
 - `spike/baseline_report.md` 记录每页 LLM 提取结构 + 与 spike HTML 的差异
 
 ### Phase 1 — 数据模型扩展 ✅

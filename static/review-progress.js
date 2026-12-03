@@ -150,8 +150,8 @@
       const textEl = document.getElementById("stall-text");
       if (textEl) {
         textEl.textContent = st.overdue
-          ? `任务已 ${idleMin} 分钟无新进展（超过 ${limitMin} 分钟阈值），系统即将判定为失败 — 建议取消后重试`
-          : `任务已 ${idleMin} 分钟无新进展（阈值约 ${limitMin} 分钟）— 可取消后重试，或继续等待上游恢复`;
+          ? `任务已 ${idleMin} 分钟无新进展（超过 ${limitMin} 分钟上限），系统即将判定为失败 — 建议取消后重试`
+          : `任务已 ${idleMin} 分钟无新进展（超过 ${limitMin} 分钟将自动判定失败）— 可取消后重试，或继续等待服务恢复`;
       }
       el.classList.remove("hidden");
     };
@@ -206,7 +206,16 @@
           ) {
             R.pageview.buildPageNav();
           }
-          R.pageview.updatePageNavDots(d.page_finding_counts);
+          R.pageview.updatePageNavDots(d.page_finding_counts, d.page_coverage);
+        }
+        // N1：导航头"可审核 X/Y"随 SSE 跟进（已分析页/总页数，与 SSR 同口径）
+        if (d.page_coverage) {
+          const covEl = document.getElementById("page-nav-coverage");
+          if (covEl) {
+            const vals = Object.values(d.page_coverage);
+            const ok = vals.filter((s) => s === "analyzed").length;
+            covEl.textContent = vals.length ? `可审核 ${ok}/${vals.length}` : "";
+          }
         }
         const analyzedCount = d.pages_analyzed || 0;
         // round-23 B：每帧追采样（SSE 3s 推送；n 回退自动清池重采）
@@ -254,7 +263,7 @@
             if (sh && sh.total > 0) {
               // 空页自愈阶段：主 OCR 进度已 done==total 但状态未前进 —
               // 不显示自愈进度的话用户会误判卡死
-              label = `空页自愈 ${sh.done}/${sh.total}` + (
+              label = `自动恢复 ${sh.done}/${sh.total}` + (
                 analyzedCount > 0 ? ` · 分析 ${analyzedCount}/${total}` : ""
               );
             } else {
@@ -409,7 +418,7 @@
         // 重试耗尽：fallback 到 10s 轮询 /api/jobs/{id}
         log.warn("SSE retries exhausted, fallback to polling");
         stopElapsedTimer();
-        txt.textContent = "实时连接不可用，切换轮询…";
+        txt.textContent = "实时连接不可用，已切换为定时刷新…";
       },
       fallback: () => {
         const terminalStatuses = [
@@ -444,7 +453,7 @@
               });
               if (pollFailures >= MAX_POLL_FAILURES) {
                 stopPollingWithError(
-                  "进度查询连续失败，已停止自动刷新 — 请检查后端服务后手动刷新页面",
+                  "进度查询连续失败，已停止自动刷新 — 请检查服务连接后手动刷新页面",
                 );
               }
               return;
@@ -462,7 +471,7 @@
             log.warn("poll failed", { err, pollFailures });
             if (pollFailures >= MAX_POLL_FAILURES) {
               stopPollingWithError(
-                "进度查询连续失败，已停止自动刷新 — 请检查后端服务后手动刷新页面",
+                "进度查询连续失败，已停止自动刷新 — 请检查服务连接后手动刷新页面",
               );
             }
           }

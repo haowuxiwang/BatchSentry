@@ -119,14 +119,14 @@ class TestTableStubDetection:
         from core.mineru_client import _compose_page_markdown
 
         blocks = [
-            {"type": "page_header", "text": "丝裂霉素精制岗位清洗记录"},
+            {"type": "page_header", "text": "康泰霉素精制岗位清洗记录"},
             {"type": "table", "html": "simple_table"},
         ]
         md, discarded = _compose_page_markdown(48, blocks)
         assert discarded == 1
         assert "[表格内容提取失败 — OCR 结构缺失]" in md
         # 页头仍保留（页面信息不丢）
-        assert "丝裂霉素" in md
+        assert "康泰霉素" in md
 
 
 class TestMissingMarkers:
@@ -142,7 +142,7 @@ class TestMissingMarkers:
     def test_header_only_markdown_is_not_accepted_as_recovered_content(self):
         from core.pipeline.self_heal import _has_missing_markers
 
-        assert _has_missing_markers("## 第 48 页\n### HUAKANG 华康药业\n### 丝裂霉素")
+        assert _has_missing_markers("## 第 48 页\n### HUAKANG 华康药业\n### 康泰霉素")
 
     def test_healthy_text_not_marked(self):
         from core.pipeline.self_heal import _has_missing_markers
@@ -159,12 +159,12 @@ class TestOcrIntegrityDiagnostics:
         from core.pipeline.ocr_support import assess_ocr_page
 
         blocks = [
-            {"type": "page_header", "text": "丝裂霉素提取批记录"},
+            {"type": "page_header", "text": "康泰霉素提取批记录"},
             {"type": "page_footer", "text": "第 48 页"},
         ]
         diag = _page_ocr_diagnostics(blocks, 0)
         page = {
-            "markdown": {"text": "## 第 48 页\n### 丝裂霉素提取批记录"},
+            "markdown": {"text": "## 第 48 页\n### 康泰霉素提取批记录"},
             "_ocr_diagnostics": diag,
             "_source": "mineru",
         }
@@ -178,7 +178,7 @@ class TestOcrIntegrityDiagnostics:
         from core.pipeline.ocr_support import assess_ocr_page
 
         page = {
-            "markdown": {"text": "## 第 5 页\n放罐通知单\n批号：1127011N250101"},
+            "markdown": {"text": "## 第 5 页\n放罐通知单\n批号：9357011N250101"},
             "_ocr_diagnostics": {"meaningful_blocks": 2},
             "_source": "mineru",
         }

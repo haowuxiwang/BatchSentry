@@ -28,7 +28,7 @@
 
 **打包信号当前结论**：T0 自愈后 **OVERALL: pass**；M8 放行前复跑仍 **pass**（2001 passed / 1 已登记沙箱专有失败，覆盖率 95.17%）。每次放行前须复跑 `scripts/release_gate.py`（注意 `--python` 需传 **Windows 路径**，POSIX `/c/...` 会判"python 不可用"）。
 
-**M8 看图比对结论（新增）**：用多模态直接读 `samples/丝裂霉素提取批记录.pdf` 原页，与落库 findings 逐条对照，定位 4 类缺陷：`±`→空格（p08 温度 21 条）、OCR 丢小数点（p08 进料压力 8 条）、LLM 自报超差无复核（p09 压力 7 条 critical）、真空度符号约定未 fail-closed（首轮 6 处 / 第二轮实测 17 条改判人工）。**精确核对共消除 37 条误报（含 9 条 critical）**。另有 2 类未决项归抽取质量：p9 使用次数手写 `17` 被读成 `417`（根因：OCR 把批次号与使用次数粘进同一 `<td>`，raw_html = `A000626-221201/417 次`）；p19 手写纯度主备后端读数分歧（paddle `49.0` 误报 / mineru `99.0`，6× 实读确认为 **99.0**，`≥98%` 合规 → 印证"需后端分歧仲裁"而非"标注值失真"）。详见 `docs/M8_VISUAL_VERIFICATION.md`。
+**M8 看图比对结论（新增）**：用多模态直接读 `samples/康泰霉素提取批记录.pdf` 原页，与落库 findings 逐条对照，定位 4 类缺陷：`±`→空格（p08 温度 21 条）、OCR 丢小数点（p08 进料压力 8 条）、LLM 自报超差无复核（p09 压力 7 条 critical）、真空度符号约定未 fail-closed（首轮 6 处 / 第二轮实测 17 条改判人工）。**精确核对共消除 37 条误报（含 9 条 critical）**。另有 2 类未决项归抽取质量：p9 使用次数手写 `17` 被读成 `417`（根因：OCR 把批次号与使用次数粘进同一 `<td>`，raw_html = `A000626-221201/417 次`）；p19 手写纯度主备后端读数分歧（paddle `49.0` 误报 / mineru `99.0`，6× 实读确认为 **99.0**，`≥98%` 合规 → 印证"需后端分歧仲裁"而非"标注值失真"）。详见 `docs/M8_VISUAL_VERIFICATION.md`。
 
 **M8 真实 e2e 两轮**：首轮 paddle（`a5284ca3-47b`，落库 395 条）、第二轮 mineru（`55c50601-b99`，落库 407 条，`ALL ROUNDS PASSED`，`gmp_basis` 50/50，稀疏页 0）。第二轮首轮后端切换由**上游限流**触发（audit `ocr_failover …paddle→mineru… 任务提交队列已满`），非本地缺陷。⚠️ e2e 驱动打印的 "N findings" 取自 `GET /api/jobs/{id}/findings`（**`limit` 默认 50**），是首页条数而非总数。
 
@@ -185,7 +185,7 @@
 | ID | 任务 | 文件 | 验收 |
 |---|---|---|---|
 | T2.1 | 定义金标 schema（页号/type/位置指纹/期望严重度/应报与否，**不含业务原文**） | `docs/FINDING_GROUND_TRUTH.json` | schema 文档化 |
-| T2.2 | 采集金标（丝裂霉素 51 页 + 合成件；借鉴 `regulated-multiagent-reference` 的"答案键"法） | 同上 | ≥1 个完整 job 的金标 |
+| T2.2 | 采集金标（康泰霉素 51 页 + 合成件；借鉴 `regulated-multiagent-reference` 的"答案键"法） | 同上 | ≥1 个完整 job 的金标 |
 | T2.3 | 离线评测 `scripts/eval_findings.py`：precision/recall/F1 + 按 type 分解 + 误报 Top + 漏报清单 | `scripts/eval_findings.py` | 对 Round 23 e2e 产物出 **v1.0 基线数字** |
 | T2.4 | **confidence 落库**：schema v10 加 `findings.confidence REAL`，写入时计算（`_confidence_for` 逻辑下沉到 core，避免 api→core 反向依赖） | `db/`+`core/` | 可 SQL 排序/阈值；旧 job 读时兜底 |
 | T2.5 | **语义去重**（LLM 判重，**无 embedding**）：规则 finding 为权威 + LLM finding 与其判重；保留真新增；失败降级回键去重 | `core/pipeline/stage3.py` | 误杀率可测下降；离线可用 |
@@ -373,7 +373,7 @@
 - **T6.5 趋势筛查评估** —— 结论见 `docs/TREND_SCREENING_EVAL.md`，**判定 v1.1 不做**：
   需求与法源成立（第二百三十五/二百三十八/二百五十三/二百六十六条 + 确认与验证
   附录第二十九条），但**数据前提不满足** —— 真实库 23 个 job 中实质只有 **1 个批次**
-  （51 页 job 均为同一份丝裂霉素提取批记录 112701 的反复重跑；92 个"产品标识"实际
+  （51 页 job 均为同一份康泰霉素提取批记录 935701 的反复重跑；92 个"产品标识"实际
   是同一产品的自由文本变体）；参数名 37% 只出现一次不可作主键；仅 30% 参数可机械
   解析规格。单批次**无法标定阈值 → 验收不可证伪**，故不做，仅保留阶段 0
   （测量序列结构化沉淀）作为 v1.2 起点。证据由入库脚本

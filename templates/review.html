@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="/static/review.css?v={{ asset_ver('review.css') }}">
     {# 中英文映射：DB 中 severity/source/status/confidence 为英文枚举，前端统一渲染为中文 #}
     {% set severity_zh = {'critical': '严重', 'warning': '警告', 'info': '信息'} %}
-    {% set source_zh = {'rule': '规则', 'llm_page': 'LLM单页', 'llm_fallback': 'LLM兜底', 'llm_cross': 'LLM跨页', 'user_rule': '用户规则'} %}
+    {% set source_zh = {'rule': '规则', 'llm_page': 'LLM单页', 'llm_fallback': 'LLM兜底', 'llm_cross': 'LLM跨页', 'vlm': 'VLM', 'user_rule': '用户规则'} %}
     {# finding 状态映射（与 static/review.js statusZh 保持一致） #}
     {% set status_zh = {'pending': '待复核', 'confirmed': '已确认', 'rejected': '已拒绝', 'corrected': '已修正'} %}
     {# job 状态映射（与 static/upload.js STATUS_ZH job 部分保持一致） #}
@@ -38,7 +38,7 @@
                 <span id="status-dot" class="w-1.5 h-1.5 rounded-full {{ status_dot_class }}"></span>
                 <span id="status-badge">{{ job_status_zh.get(status, status) }}</span>
             </span>
-            <span class="text-meta text-muted-foreground font-mono">{{ job_id }}</span>
+            <span class="text-meta text-muted-foreground" title="任务号 {{ job_id }}">任务号 <span class="font-mono">{{ job_id[:8] }}</span></span>
             {# cr-19: 实际 OCR 后端徽章 — failover/自愈后用户可见（GMP 追溯），
                SSR 一次性渲染，SSE 期间由 review.js 实时更新 #}
             {% if ocr_backend_display %}
@@ -109,7 +109,11 @@
         <aside class="flex flex-col min-w-0">
             <div class="flex items-center justify-between px-1 py-1.5">
                 <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">页码</h3>
-                <span id="page-nav-total" class="text-meta text-muted-foreground tabular-nums">{{ total_pages }}</span>
+                <span class="flex items-center gap-2">
+                    {# N1：可审核页数（已分析页/总页数）——失败/空白/未分析页不计入 #}
+                    <span id="page-nav-coverage" class="text-meta text-muted-foreground tabular-nums" title="已完成分析、可供复核的页数 / 总页数（失败、空白、未分析页不计入）">{% if coverage_summary and coverage_summary.total %}可审核 {{ coverage_summary.reviewable }}/{{ coverage_summary.total }}{% endif %}</span>
+                    <span id="page-nav-total" class="text-meta text-muted-foreground tabular-nums">{{ total_pages }}</span>
+                </span>
             </div>
             <div class="flex-1 overflow-y-auto border-t border-border" id="page-nav">
                 {# OCR/分析进行中时 total_pages=0，显示占位提示避免整列空白 #}
@@ -139,8 +143,12 @@
                     <span class="absolute left-0 top-1 bottom-1 w-0.5 bg-foreground"></span>
                     {% endif %}
                     <span class="tabular-nums">第{{ p }}页</span>
-                    {% if pfc.total > 0 %}
+                    {# N1 覆盖面诚实化：**每页恒画点**。旧实现只给有 finding 的页画点，
+                       失败/空白/未分析页与"已分析且干净"视觉相同 ⇒ "没点"被读成"没问题"。
+                       严重度点优先；无 finding 时按 page_coverage 画状态点（与 SSE 同款）。 #}
+                    {% set cov = page_coverage.get(p, 'pending') if page_coverage else 'pending' %}
                     <span data-dots="1" class="flex items-center gap-1">
+                        {% if pfc.total > 0 %}
                         {% if pfc.critical > 0 %}
                         <span data-dot="critical" class="w-1 h-1 rounded-full bg-destructive" title="{{ pfc.critical }} 严重"></span>
                         {% endif %}
@@ -150,8 +158,18 @@
                         {% if pfc.info > 0 and pfc.critical == 0 and pfc.warning == 0 %}
                         <span class="text-meta tabular-nums text-muted-foreground">{{ pfc.total }}</span>
                         {% endif %}
+                        {% elif cov == 'failed' %}
+                        <span data-dot="failed" class="w-1 h-1 rounded-full border border-destructive" title="分析失败，未产出结果 — 请人工核对 PDF 原文"></span>
+                        {% elif cov == 'error' %}
+                        <span data-dot="error" class="w-1 h-1 rounded-full bg-warning" title="LLM 解析失败，清单为空不代表本页无问题"></span>
+                        {% elif cov == 'analyzed' %}
+                        <span data-dot="pass" class="w-1 h-1 rounded-full bg-success" title="已分析，未发现问题（限已启用的检查项）"></span>
+                        {% elif cov == 'empty' %}
+                        <span data-dot="empty" class="w-1 h-1 rounded-full bg-muted-foreground/30" title="无 OCR 内容（空白/低质量页），未执行分析"></span>
+                        {% else %}
+                        <span data-dot="pending" class="w-1 h-1 rounded-full border border-border" title="尚未分析"></span>
+                        {% endif %}
                     </span>
-                    {% endif %}
                 </a>
                 {% endfor %}
             </div>
@@ -249,10 +267,10 @@
                 <div class="flex-1 min-w-0">
                     <div class="text-[12px] font-semibold text-foreground mb-1">部分页面分析不完整</div>
                     <p class="text-[12px] text-muted-foreground leading-relaxed break-words">
-                        以下页面未能完成分析（OCR 缺页或 LLM/JSON 解析失败），成果可能不完整，请以 PDF 原图为准：
+                        以下页面未能完成分析（识别缺页或解析失败），成果可能不完整，请以 PDF 原图为准：
                         <span class="font-mono">{{ failed_pages | join('、') }} 页</span>
                     </p>
-                    <p class="text-meta text-muted-foreground mt-1.5">可为整体任务点击右下角"重试"补分析失败页面（已分析的页面不会重复消耗）。</p>
+                    <p class="text-meta text-muted-foreground mt-1.5">可点击顶部"重试"补分析失败页面（已分析的页面不会重复处理）。</p>
                 </div>
             </div>
             {% endif %}
@@ -343,7 +361,7 @@
             {% if ocr_diagnostics and ocr_diagnostics.rotation_blocked %}
             <div id="rotation-blocked-banner" class="rounded-md border-l-2 border-warning bg-card px-3 py-2 flex items-center gap-2">
                 <span class="w-1.5 h-1.5 rounded-full bg-warning shrink-0"></span>
-                <span class="text-xs text-foreground">上游 OCR 服务繁忙，此页未能完成旋转补救（并非确认无内容）— 稍后重试本任务可能可恢复，请先以 PDF 原图为准</span>
+                <span class="text-xs text-foreground">识别服务繁忙，此页未能完成自动校正（并非确认无内容）— 稍后重试本任务可能可恢复，请先以 PDF 原图为准</span>
             </div>
             {% endif %}
 
@@ -452,14 +470,14 @@
             <!-- Findings list — Linear 风格扁平列表，无外层卡片包裹 -->
             <div class="flex flex-col">
                 <!-- 列表 header — 仅标题 + 计数，无卡片背景 -->
-                <div class="flex items-center justify-between px-1 py-1.5">
-                    <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">问题清单</h3>
-                    <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5">
+                    <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground whitespace-nowrap">问题清单</h3>
+                    <div class="flex flex-wrap items-center justify-end gap-2 min-w-0">
                         {# 标注模式（人工标注提效）：只显示待复核条目 + ↑↓/Enter/R/C/S
                            键盘逐条裁决，裁决后不再整页刷新（见 static/review-findings.js
                            的 annotations 段）。计数由 JS 按本页卡片填充，SSR 只给空容器。 #}
                         <button id="annotation-toggle" type="button"
-                                class="btn-press text-meta px-1.5 py-0.5 rounded border border-border text-muted-foreground hover:text-foreground"
+                                class="btn-press text-meta px-1.5 py-0.5 rounded border border-border text-muted-foreground hover:text-foreground whitespace-nowrap"
                                 aria-pressed="false" aria-controls="findings-list"
                                 title="只显示待复核条目：↑↓ 选择 · Enter 确认 · R 拒绝 · C 修正 · S 跳过 · Esc 退出">标注模式<span id="annotation-pending-count" class="tabular-nums"></span></button>
                         {# 跨页总览入口（对抗审查 P1）：后端 /findings 早已支持**不带 page**
@@ -467,8 +485,10 @@
                            page= ⇒ 复核者只能逐页翻（300 页批次找 1 条 critical 要翻 300 次）。
                            本按钮切到 #all-findings-panel（懒加载）。 #}
                         <button id="all-findings-toggle" type="button"
-                                class="text-meta text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2"
+                                class="text-meta text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2 whitespace-nowrap"
                                 aria-expanded="false" aria-controls="all-findings-panel">全部页</button>
+                        {# N2 三层保障计数（免复核/建议采纳/需复核）— AJAX 翻页由 review-findings.js 同口径刷新 #}
+                        <span id="assurance-counts" class="text-meta text-muted-foreground tabular-nums whitespace-nowrap" title="免复核=确定性规则+原文证据；建议采纳=LLM/用户规则辅助；需复核=证据不足或机器无法核定">{% if assurance_counts %}免复核 {{ assurance_counts.auto }} · 建议 {{ assurance_counts.suggest }} · 需复核 {{ assurance_counts.manual }}{% endif %}</span>
                         <span class="text-meta text-muted-foreground tabular-nums">{{ findings|length }}</span>
                     </div>
                 </div>
@@ -484,7 +504,7 @@
                    offset 分页是**彻底**解法：只把 limit 提到 200 只是抬高天花板。 #}
                 <section id="all-findings-panel" class="hidden" aria-label="跨页问题总览">
                     <div class="flex items-center justify-between gap-2 px-1 py-1.5">
-                        <span id="all-findings-summary" class="text-meta text-muted-foreground">按置信度升序（最需要人工关注的排在最前）</span>
+                        <span id="all-findings-summary" class="text-meta text-muted-foreground">按风险优先（来源优先级：规则 &gt; LLM，非概率）</span>
                         <button id="all-findings-more" type="button"
                                 class="hidden text-meta text-muted-foreground hover:text-foreground underline decoration-dotted underline-offset-2">加载更多</button>
                     </div>
@@ -507,6 +527,10 @@
                     <span class="tier-chip" title="本批次启用规则中未命中任何问题的类型（覆盖面证明）">
                         <span class="tier-dot tier-dot-pass"></span>系统校验通过
                         <span class="tier-num" id="tier-count-pass">{{ rule_coverage.passed_count }}</span>/<span class="tier-num">{{ rule_coverage.type_total }}</span>
+                        {# N1：覆盖不全时绿色结论必须降格为"部分覆盖"（失败/空白/未分析页不算通过） #}
+                        {% if coverage_summary and coverage_summary.total and coverage_summary.reviewable < coverage_summary.total %}
+                        <span id="tier-pass-partial" class="text-meta text-warning" title="存在失败/空白/未分析页，系统校验通过仅代表已分析页">（部分覆盖）</span>
+                        {% endif %}
                     </span>
                 </div>
                 {% if rule_coverage %}
@@ -514,6 +538,9 @@
                     <summary class="text-meta text-muted-foreground cursor-pointer select-none hover:text-foreground">
                         本批次已通过的系统校验项（{{ rule_coverage.passed_count }} 类 / 共 {{ rule_coverage.rule_total }} 条规则）
                     </summary>
+                    {% if coverage_summary and coverage_summary.total and coverage_summary.reviewable < coverage_summary.total %}
+                    <p class="text-meta text-warning mt-1">注意：本批次有 {{ coverage_summary.total - coverage_summary.reviewable }} 页未完成分析（失败/空白/排队中），"系统校验通过"仅代表已分析的 {{ coverage_summary.reviewable }}/{{ coverage_summary.total }} 页。</p>
+                    {% endif %}
                     <ul class="rule-coverage-list space-y-1">
                         {% for e in rule_coverage.passed %}
                         <li class="text-meta text-muted-foreground leading-relaxed">
@@ -546,6 +573,18 @@
                                     <!-- 第一行: type + 状态点（类似 Linear issue row）-->
                                     <div class="flex items-center gap-2 mb-0.5">
                                         <span class="text-body font-medium text-foreground">{{ type_zh.get(f.type, f.type) }}</span>
+                                        {# N2 复核保障徽章：分层是建议不是放行 —— 不改 status，人工始终最终裁决。
+                                           判据读时推导（core.finding_quality.review_assurance），title 给理由。 #}
+                                        {% if f.assurance == 'auto' %}
+                                        <span class="text-meta px-1 py-0.5 rounded bg-muted text-success" title="{{ f.assurance_reason | e }}">免复核</span>
+                                        {% elif f.assurance == 'manual' %}
+                                        <span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="{{ f.assurance_reason | e }}">需复核</span>
+                                        {% elif f.assurance == 'suggest' %}
+                                        <span class="text-meta px-1 py-0.5 rounded bg-muted text-muted-foreground" title="{{ f.assurance_reason | e }}">建议采纳</span>
+                                        {% endif %}
+                                        {% if f.extraction_uncertain %}
+                                        <span class="text-meta px-1 py-0.5 rounded bg-warning/10 text-warning" title="本页 OCR 不完整，缺失值可能只是抽取失败，请对照 PDF 原文">抽取存疑</span>
+                                        {% endif %}
                                         {% if f.aggregate_meta and f.aggregate_meta.readability %}
                                         <span class="text-meta px-1 py-0.5 rounded bg-info/10 text-info" title="工具可读性提示：手写/勾选 OCR 未能识别，不计为记录缺陷">可读性提示</span>
                                         {% endif %}
@@ -573,17 +612,17 @@
                                                 <a href="/jobs/{{ job_id }}/review?page={{ p }}" class="underline decoration-dotted underline-offset-2 hover:text-foreground">第{{ p }}页</a>{% if not loop.last %} · {% endif %}
                                                 {% endfor %}
                                             </p>
-                                            {% for m in f.aggregate_meta.members[:20] %}
+                                            {% for m in f.aggregate_meta.members %}
                                             <p class="text-meta text-muted-foreground leading-relaxed">第{{ m.page }}页 · {{ m.description }}</p>
                                             {% endfor %}
                                             {% if f.aggregate_meta.members_truncated %}
-                                            <p class="text-meta text-muted-foreground">… 仅显示前 20 条，完整成员明细见审计日志</p>
+                                            <p class="text-meta text-muted-foreground">… 条目超过 200 条，摘要仅保留前 200 条</p>
                                             {% endif %}
                                         </div>
                                     </details>
                                     {% endif %}
-                                    {% if f.ocr_text %}
-                                    <p class="text-meta text-muted-foreground font-mono mt-1 truncate">OCR：{{ f.ocr_text[:100] }}</p>
+                                    {% if f.ocr_text and not f.ocr_text.startswith('aggregated ') %}
+                                    <p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="{{ f.ocr_text | e }}">证据：{{ f.ocr_text | humanize_evidence }}</p>
                                     {% endif %}
                                     {% if f.gmp_basis %}
                                     <p class="text-meta text-muted-foreground mt-1 border-l-2 border-border pl-1.5">依据：{{ f.gmp_basis }}</p>
@@ -743,7 +782,7 @@
                                     </div>
                                     <p class="text-body text-muted-foreground leading-relaxed">{{ f.description | render_page_links(job_id) }}</p>
                                     {% if f.ocr_text %}
-                                    <p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="{{ f.ocr_text | e }}">证据：{{ f.ocr_text }}</p>
+                                    <p class="text-meta text-muted-foreground font-mono mt-1 truncate" title="{{ f.ocr_text | e }}">证据：{{ f.ocr_text | humanize_evidence }}</p>
                                     {% endif %}
                                     {% if f.region_ref and not f.aggregated %}
                                     <div class="mt-1.5">

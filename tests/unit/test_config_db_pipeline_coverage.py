@@ -442,6 +442,96 @@ class TestDbClientEdgeCases:
             assert (await cursor.fetchone())[0] == SCHEMA_VERSION
 
     @pytest.mark.asyncio
+    async def test_migrate_v21_adds_rule_id_to_findings_and_archive(self, tmp_path):
+        """v20 库 → 给 findings 与 findings_archive 补 rule_id（决策回流溯源）。"""
+        import aiosqlite
+        from db.client import migrate, SCHEMA_VERSION
+
+        db_path = str(tmp_path / "v20.db")
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            await db.execute("""
+                CREATE TABLE findings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL,
+                    page INTEGER NOT NULL,
+                    type TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    source TEXT DEFAULT 'rule',
+                    user_rule_id TEXT
+                )
+            """)
+            await db.execute("""
+                CREATE TABLE findings_archive (
+                    archive_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    finding_id INTEGER NOT NULL,
+                    job_id TEXT NOT NULL,
+                    user_rule_id TEXT
+                )
+            """)
+            await db.execute("PRAGMA user_version = 20")
+            await db.commit()
+
+            await migrate(db)
+            for table in ("findings", "findings_archive"):
+                cursor = await db.execute(f"PRAGMA table_info({table})")
+                cols = {row["name"] for row in await cursor.fetchall()}
+                assert "rule_id" in cols, table
+            cursor = await db.execute("PRAGMA user_version")
+            assert (await cursor.fetchone())[0] == SCHEMA_VERSION
+
+            # 把版本号退回 20 再跑一次：验证迁移体本身幂等（不重复 ALTER）
+            await db.execute("PRAGMA user_version = 20")
+            await db.commit()
+            await migrate(db)
+            cursor = await db.execute("PRAGMA table_info(findings)")
+            cols = [row["name"] for row in await cursor.fetchall()]
+            assert cols.count("rule_id") == 1
+
+    @pytest.mark.asyncio
+    async def test_migrate_v21_fail_closed_on_alter_error(self, tmp_path):
+        """v21 fail-closed：ALTER 失败必须上抛且 user_version 不推进。
+
+        rule_id 是 stage3 规则落库的硬依赖；若吞错并把版本号推到 21，
+        迁移永不重试、规则 findings 落库永久报错。变异抓手：把 except
+        吞错改回来，本测试的 pytest.raises 立即失败。
+        """
+        import aiosqlite
+        from unittest.mock import patch
+        from db.client import migrate
+
+        db_path = str(tmp_path / "v20_fail.db")
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            await db.execute("""
+                CREATE TABLE findings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL,
+                    page INTEGER NOT NULL,
+                    type TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    description TEXT NOT NULL
+                )
+            """)
+            await db.execute("PRAGMA user_version = 20")
+            await db.commit()
+
+            real_execute = db.execute
+
+            async def failing_execute(sql, *a, **kw):
+                if sql.startswith("ALTER TABLE") and "rule_id" in sql:
+                    raise aiosqlite.OperationalError("simulated ALTER failure")
+                return await real_execute(sql, *a, **kw)
+
+            with patch.object(db, "execute", new=failing_execute):
+                with pytest.raises(aiosqlite.OperationalError):
+                    await migrate(db)
+
+            cursor = await db.execute("PRAGMA user_version")
+            assert (await cursor.fetchone())[0] == 20
+
+    @pytest.mark.asyncio
     async def test_migration_is_idempotent_on_v4_db(self, tmp_path):
         """v4 库再跑 migrate 应干净跳过（幂等）。"""
         import aiosqlite

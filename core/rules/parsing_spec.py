@@ -420,6 +420,32 @@ def _extract_unit(text: Optional[str]) -> str:
     return (m.group(1) if m else "").lower().strip(" .,;")
 
 
+#: OCR 把规格单位尾部裁掉一个字符的已知形变。**只在实测单位明确时修正**：
+#: 真实 51 页语料 p31 印版 `≤900ppm/≤980ppm` 被读成 `≤900pp/≤980pp`，而实测
+#: 是 `195ppm` —— 逐行报「单位不一致」会让 18 页的 25 条残留溶剂全部进主清单。
+#:
+#: 刻意**不**把 `pp` 泛化为 ppm/ppb/ppt：三者量纲差 10³/10⁶，实测是 ppb 时
+#: 猜成 ppm 会制造假越界（虽然比漏报安全，但仍污染复核）。只有实测单位
+#: 恰好是 `ppm` 时才认这个截断；其余保持 fail-closed。
+#: 注：这是**解析层修正**，不是 finding；命中时写 INFO 日志留痕。
+_OCR_TRUNCATED_SPEC_UNITS: dict[str, str] = {"pp": "ppm"}
+
+
+def _normalize_ocr_spec_unit(
+    actual_unit: str, spec_unit: str,
+) -> tuple[str, str, str]:
+    """把 OCR 截断的规格单位归一到实测单位；返回 (au, spec_unit, note)。"""
+    canonical = _OCR_TRUNCATED_SPEC_UNITS.get(spec_unit)
+    if canonical and actual_unit == canonical:
+        return (
+            actual_unit,
+            canonical,
+            f"spec unit '{spec_unit}' normalized to '{canonical}' "
+            f"(OCR truncation, actual unit is {actual_unit})",
+        )
+    return actual_unit, spec_unit, ""
+
+
 def _try_unit_normalize(actual_num: float, actual_unit: str, spec_str: str):
     """If actual and spec use convertible units, return (converted_actual, note).
 
@@ -431,8 +457,16 @@ def _try_unit_normalize(actual_num: float, actual_unit: str, spec_str: str):
     if not au:
         return actual_num, ""  # no unit on actual — compare as-is
     spec_unit = _extract_unit(spec_str)
+    au, spec_unit, ocr_note = _normalize_ocr_spec_unit(au, spec_unit)
+    if ocr_note:
+        # 解析层修正必须可追溯：谁被归一、依据是什么。规则层是纯函数，
+        # 不写 DB；运维日志 + 单测是当前可审计边界（见报告说明）。
+        logger.info(
+            f"OCR unit normalization: actual={actual_num}{au} spec={spec_str} "
+            f"— {ocr_note}"
+        )
     if not spec_unit or spec_unit == au:
-        return actual_num, ""  # same unit or no spec unit
+        return actual_num, ocr_note  # same unit or no spec unit
     conv: dict[str, float] = _UNIT_CONVERSIONS.get(au, {})
     if spec_unit in conv:
         converted = actual_num * conv[spec_unit]

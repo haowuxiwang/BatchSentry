@@ -14,7 +14,7 @@ preferred over vector re-render (`extract_image`) because it avoids
 
 Usage (needs a provider key; reads %APPDATA%/PBC/config.json by default):
 
-    python scripts/compare_vlm_reader.py --pdf 丝裂霉素提取批记录.pdf --page 9
+    python scripts/compare_vlm_reader.py --pdf 康泰霉素提取批记录.pdf --page 9
     python scripts/compare_vlm_reader.py --pdf x.pdf --page 9 \
         --model zai-org/GLM-4.5V --model Qwen/Qwen3-VL-32B-Instruct
     # compare against a finished job's stored result:

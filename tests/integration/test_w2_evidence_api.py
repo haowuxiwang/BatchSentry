@@ -288,6 +288,45 @@ class TestReviewEventEndpoint:
         assert row is not None and row["finding_id"] == fid
 
     @pytest.mark.asyncio
+    async def test_page_view_logged(self, client, test_db, tmp_path):
+        """页驻留埋点：写 audit_log，detail 带页码，时间戳由服务端生成。"""
+        pdf = _make_pdf(tmp_path / "output" / "pv.pdf")
+        await _insert_job(test_db, "pv", str(pdf))
+        r = await client.post(
+            "/api/jobs/pv/review-events",
+            json={"action": "page_view", "page": 7},
+        )
+        assert r.status_code == 200 and r.json()["ok"] is True
+        cur = await test_db.execute(
+            "SELECT finding_id, detail, created_at FROM audit_log "
+            "WHERE job_id = 'pv' AND action = 'page_view'"
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        assert row["finding_id"] is None          # 页事件不挂 finding
+        assert '"page": 7' in row["detail"]
+        assert row["created_at"]                  # 服务端时间戳
+
+    @pytest.mark.asyncio
+    async def test_page_view_rejects_bad_page(self, client, test_db, tmp_path):
+        pdf = _make_pdf(tmp_path / "output" / "pv2.pdf")
+        await _insert_job(test_db, "pv2", str(pdf))
+        for bad in (None, 0, -1, "abc", True):
+            r = await client.post(
+                "/api/jobs/pv2/review-events",
+                json={"action": "page_view", "page": bad},
+            )
+            assert r.status_code == 400, f"page={bad!r} 应被拒绝"
+
+    @pytest.mark.asyncio
+    async def test_page_view_unknown_job_404(self, client, test_db):
+        r = await client.post(
+            "/api/jobs/nope/review-events",
+            json={"action": "page_view", "page": 3},
+        )
+        assert r.status_code == 404
+
+    @pytest.mark.asyncio
     async def test_bad_action_rejected(self, client, test_db):
         r = await client.post(
             "/api/jobs/x/review-events",

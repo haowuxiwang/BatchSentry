@@ -29,6 +29,12 @@
           l.classList.toggle("active", on);
           if (on) l.setAttribute("aria-current", "page");
           else l.removeAttribute("aria-current");
+          // 移动端横排 tabs 可横向滚动：直达 #kb 等靠后分区时激活标签
+          // 在滚动区外，用户看不到"当前在哪"。nearest 对可见项是 no-op，
+          // 桌面 sidebar / 隐藏 nav（display:none）不受影响。
+          if (on && typeof l.scrollIntoView === "function") {
+            l.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+          }
         }),
       );
     }
@@ -125,7 +131,8 @@
         const info = document.createElement("span");
         info.className =
           "ml-auto shrink-0 text-meta text-muted-foreground tabular-nums";
-        info.textContent = `${s.entries} 条 · v${s.version}`;
+        info.textContent = `${s.entries} 条`;
+        info.title = `版本 v${s.version}`;
 
         row.appendChild(cb);
         row.appendChild(label);
@@ -209,7 +216,8 @@
         renderFilterOptions();
         renderSources();
         meta.textContent =
-          `知识库 v${d.kb_version} · ${sources.length} 个来源`;
+          `知识库 · ${sources.length} 个来源`;
+        meta.title = `版本 v${d.kb_version}`;
         count.textContent = src
           ? `显示 ${d.returned} / 共 ${d.total_entries} 条`
           : `显示 ${d.returned} / 共 ${d.total_entries} 条（全部来源）`;
@@ -425,7 +433,7 @@
       // 网络层失败：整页留白且无提示是坏体验 — 显式错误态 + 重试指引
       log.err("settings load failed (network)", err);
       S.showMsg(
-        "设置加载失败：无法连接后端服务。请确认应用正在运行，然后刷新页面。",
+        "设置加载失败：无法连接服务。请确认应用正在运行，然后刷新页面。",
         "err",
       );
       return;

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-03T13:09:01",
+  "corpus": "real",
+  "thresholds": {
+    "min_precision": 0.98,
+    "min_n": 30,
+    "veto_min_n": 10,
+    "veto_max_precision": 0.9
+  },
+  "per_rule": {
+    "R3": {
+      "tp": 2,
+      "fp": 7,
+      "n": 9,
+      "precision": 0.2222,
+      "sufficient": false,
+      "veto": false
+    },
+    "R1a": {
+      "tp": 1,
+      "fp": 0,
+      "n": 1,
+      "precision": 1.0,
+      "sufficient": false,
+      "veto": false
+    },
+    "R1b": {
+      "tp": 0,
+      "fp": 1,
+      "n": 1,
+      "precision": 0.0,
+      "sufficient": false,
+      "veto": false
+    },
+    "R15": {
+      "tp": 1,
+      "fp": 0,
+      "n": 1,
+      "precision": 1.0,
+      "sufficient": false,
+      "veto": false
+    }
+  },
+  "unattributed": 7,
+  "unlabeled": 46
+}

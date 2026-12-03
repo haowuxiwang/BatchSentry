@@ -264,7 +264,7 @@
       return;
     }
     if (keyValue === "__CLEAR__") {
-      S.showMsg("密钥不能为 __CLEAR__ 保留字", "err");
+      S.showMsg("密钥内容无效，请重新输入", "err");
       return;
     }
 

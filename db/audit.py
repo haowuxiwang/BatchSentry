@@ -34,6 +34,18 @@ prev/row_hash 仍然逐行自洽，verify 会返回 ok。`audit_anchor` 单行�
 遗漏，而是没有**外部**可信时间戳/远端锚定时的固有上限；本模块只保证
 「只删 `audit_log` 尾部」这种最常见、也是最容易发生的形态能被发现。
 
+## 操作者通道（P2a v22）—— 归因通道，不是自然人
+
+`operator` 非 NULL 的行进入 **v2 哈希载荷**（`audit-chain-v2`，载荷尾部追加
+operator）；历史行 operator 恒 NULL ⇒ 沿用 v1 载荷，**逐字节不变**（迁移
+回填不需要重算历史链）。篡改 operator 的任何方向 —— 给 v2 行抹掉 operator
+（退回 v1 复算）、给历史行补上 operator（升到 v2 复算）、或改值 —— 都会让
+重算哈希与 row_hash 不符并被定位到具体行。
+
+本系统无认证：operator 只归因到**通道**（`pipeline` = 机器写入 /
+`local_user` = 本地复核页人工操作），**不归因到自然人**。不得把它读成
+21 CFR Part 11 意义上的电子签名身份；那需要认证体系，属另一项工作。
+
 ## 已知边界（不自动修复）
 
 失败事务回滚会让链在**已提交行之间**出现断点（回滚只能撤掉自己那行，
@@ -50,6 +62,10 @@ import weakref
 from datetime import datetime
 
 CHAIN_TAG = "audit-chain-v1"
+# v2（P2a）：operator 非 NULL 的行用 v2 标签 + 载荷尾部追加 operator。
+# 分版本而非直接改 v1 载荷：历史行（operator 恒 NULL）的已落库哈希必须
+# 保持可复算，否则一次加列会把整条历史链判成"篡改"。
+CHAIN_TAG_V2 = "audit-chain-v2"
 _SEP = "\x1f"  # ASCII Unit Separator：字段值里不会自然出现，避免拼接歧义
 
 # 尾部锚点表（v19）。`schema.sql` 里有同一份定义；这里保留一份是为了
@@ -104,21 +120,28 @@ def audit_row_hash(
     action: str | None,
     detail: str | None,
     created_at: str | None,
+    operator: str | None = None,
 ) -> str:
     """计算单行审计记录的 SHA-256（hex）。
 
     迁移回填（`db/client.py::_migrate_v17`）与在线写入必须调用**同一个**
     函数 —— 否则历史行与新增行口径漂移，verify 会把所有新行判成篡改。
+
+    operator=None ⇒ v1 载荷（历史行逐字节不变）；非 None ⇒ v2 载荷
+    （标签换 v2 + 尾部追加 operator），见模块 docstring「操作者通道」。
     """
-    payload = _SEP.join([
-        CHAIN_TAG,
+    fields = [
+        CHAIN_TAG if operator is None else CHAIN_TAG_V2,
         _norm(prev_hash),
         _norm(job_id),
         _norm(finding_id),
         _norm(action),
         _norm(detail),
         _norm(created_at),
-    ])
+    ]
+    if operator is not None:
+        fields.append(_norm(operator))
+    payload = _SEP.join(fields)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -135,6 +158,7 @@ async def insert_audit(
     detail: str | None = None,
     finding_id: int | None = None,
     created_at: str | None = None,
+    operator: str | None = None,
 ) -> str:
     """写入一条带链哈希的审计记录（**不 commit**），返回本行 row_hash。
 
@@ -145,6 +169,7 @@ async def insert_audit(
         detail: 明细；None 落库为 NULL，参与哈希时按空串。
         finding_id: 关联 finding（历史 id 快照，不加外键）。
         created_at: 显式时间（默认取当前本地时间）。
+        operator: 操作者通道（pipeline / local_user）；None ⇒ 历史 v1 口径。
     """
     async with _audit_lock():
         # 锚点表缺失的库（单测直接建 audit_log / 没跑 init_schema）先自愈；
@@ -162,12 +187,13 @@ async def insert_audit(
             action=action,
             detail=detail,
             created_at=stamp,
+            operator=operator,
         )
         await db.execute(
             "INSERT INTO audit_log "
-            "(job_id, finding_id, action, detail, created_at, prev_hash, row_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (job_id, finding_id, action, detail, stamp, prev_hash, row_hash),
+            "(job_id, finding_id, action, detail, created_at, prev_hash, row_hash, operator) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (job_id, finding_id, action, detail, stamp, prev_hash, row_hash, operator),
         )
         # 与审计行**同一事务**（本函数不 commit）—— 回滚时锚点一起回退，
         # 不会留下「锚点比链更超前」的假截断。
@@ -209,9 +235,14 @@ async def verify_audit_chain(db) -> dict:
 
 
 async def _verify_audit_chain_unlocked(db) -> dict:
+    # v17 迁移会在 v22 加列**之前**调用本函数（回填历史链时校验）⇒ 必须
+    # 容忍 operator 列尚不存在，按 NULL（= v1 口径）参与复算。
+    cursor = await db.execute("PRAGMA table_info(audit_log)")
+    cols = {row[1] for row in await cursor.fetchall()}
+    op_expr = "operator" if "operator" in cols else "NULL AS operator"
     cursor = await db.execute(
         "SELECT id, job_id, finding_id, action, detail, created_at, "
-        "prev_hash, row_hash FROM audit_log ORDER BY id ASC")
+        f"prev_hash, row_hash, {op_expr} FROM audit_log ORDER BY id ASC")
     rows = await cursor.fetchall()
     prev = ""
     for raw in rows:
@@ -243,6 +274,7 @@ async def _verify_audit_chain_unlocked(db) -> dict:
             action=r.get("action"),
             detail=r.get("detail"),
             created_at=r.get("created_at"),
+            operator=r.get("operator"),
         )
         if stored_hash != expected:
             return {

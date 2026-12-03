@@ -373,7 +373,11 @@ console.log(JSON.stringify({
         assert _probe(body) == {"container": 1, "critical": 1, "warning": 1}
 
     def test_severity_dots_and_info_number(self):
-        """三种形态：严重+警告圆点、仅 info 时显示数字、全零时只有空容器。"""
+        """三种形态：严重+警告圆点、仅 info 时显示数字、全零时按覆盖状态画点。
+
+        N1 覆盖面诚实化：全零页不再"无点"——缺 coverage 时按 pending
+        画空心点（与 SSR 分支逐字一致），否则失败页会被伪装成干净页。
+        """
         body = """
 const n = nav(); addNavItems(n, [1, 2, 3]);
 PV.updatePageNavDots({
@@ -403,7 +407,12 @@ console.log(JSON.stringify({
                 "texts": ["3"],
                 "classes": ["text-meta tabular-nums text-muted-foreground"],
             },
-            "empty": {"n": 0, "titles": [], "texts": [], "classes": []},
+            "empty": {
+                "n": 1,
+                "titles": ["尚未分析"],
+                "texts": [""],
+                "classes": ["w-1 h-1 rounded-full border border-border"],
+            },
         }
 
     def test_null_counts_is_a_noop(self):
@@ -418,15 +427,67 @@ console.log(JSON.stringify({ same: JSON.stringify(before) === JSON.stringify(dot
 """
         assert _probe(body) == {"same": True}
 
-    def test_missing_page_entry_renders_empty_container(self):
-        """某页在 counts 里缺席 → 按全零处理（不得抛错、不得残留旧圆点）。"""
+    def test_missing_page_entry_renders_pending_state_dot(self):
+        """某页在 counts 里缺席 → 按全零+pending 画状态点（不得抛错/残留旧点）。
+
+        N1：缺席页绝不能"无点"——那会把未分析页伪装成干净页（假阴性）。
+        """
         body = """
 const n = nav(); addNavItems(n, [1, 2, 3]);
 PV.updatePageNavDots({ 1: { critical: 1, warning: 0, info: 0, total: 1 } });
 PV.updatePageNavDots({});
-console.log(JSON.stringify({ n: dotsInfo(1).n }));
+console.log(JSON.stringify({
+  n: dotsInfo(1).n,
+  pending: item(1).querySelectorAll('[data-dot="pending"]').length,
+  staleRed: item(1).querySelectorAll('[data-dot="critical"]').length,
+}));
 """
-        assert _probe(body) == {"n": 0}
+        assert _probe(body) == {"n": 1, "pending": 1, "staleRed": 0}
+
+    def test_coverage_states_render_matching_dots(self):
+        """N1：failed/error/analyzed/empty 各画对应状态点（类名与 SSR 逐字一致）。"""
+        body = """
+const n = nav(); addNavItems(n, [1, 2, 3, 4]);
+PV.updatePageNavDots({}, { 1: "failed", 2: "error", 3: "analyzed", 4: "empty" });
+const info = (p) => ({
+  cls: dotsInfo(p).classes[0],
+  marker: item(p).querySelector("[data-dots]").children[0].getAttribute("data-dot"),
+});
+console.log(JSON.stringify({
+  failed: info(1), error: info(2), analyzed: info(3), empty: info(4),
+}));
+"""
+        assert _probe(body) == {
+            "failed": {
+                "cls": "w-1 h-1 rounded-full border border-destructive",
+                "marker": "failed",
+            },
+            "error": {
+                "cls": "w-1 h-1 rounded-full bg-warning",
+                "marker": "error",
+            },
+            "analyzed": {
+                "cls": "w-1 h-1 rounded-full bg-success",
+                "marker": "pass",
+            },
+            "empty": {
+                "cls": "w-1 h-1 rounded-full bg-muted-foreground/30",
+                "marker": "empty",
+            },
+        }
+
+    def test_coverage_change_rebuilds_even_if_counts_unchanged(self):
+        """coverage 必须进签名：counts 不变时 pending→analyzed 仍要重画。"""
+        body = """
+const n = nav(); addNavItems(n, [1]);
+const counts = {};
+PV.updatePageNavDots(counts, { 1: "pending" });
+const before = item(1).querySelector("[data-dots]").children[0].getAttribute("data-dot");
+PV.updatePageNavDots(counts, { 1: "analyzed" });
+const after = item(1).querySelector("[data-dots]").children[0].getAttribute("data-dot");
+console.log(JSON.stringify({ before, after }));
+"""
+        assert _probe(body) == {"before": "pending", "after": "pass"}
 
     def test_no_nav_items_is_a_noop(self):
         body = """

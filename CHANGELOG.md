@@ -6,6 +6,104 @@
 ---
 
 ## [Unreleased]
+
+（暂无未发布改动 —— 下一轮 Round 从此处追加）
+
+## [1.3.0] — 2026-12-03
+
+> **版本正式化**：本节吞并 [1.2.0] 之后的全部 dev 增量 —— 期间版本号曾随产物
+> 重建升到 1.2.1 / 1.2.2 / 1.2.3，但 CHANGELOG 未逐版开节，统一收拢至 1.3.0。
+> `main.py::APP_VERSION` 与 `package.json` / `package-lock.json` 已同步 1.3.0
+> （`test_version_consistency` 机检口径）；`CLAUDE.md` / `PORTABLE_README.txt`
+> 的版本声明一并更新。**产物未重建**：下一次发版须联网全链条重建
+> （离线重打包的残余风险见 Round 138 D 段）。
+
+### 混合路由 + 标注闭环 + 视觉互证门禁 + 全仓脱敏（Round 139，2026-12-03）
+
+**范围**：收拢 Round 138（2026-11-02）之后至 2026-12-03 的全部批次。
+详细证据在 `docs/ADVERSARIAL_AUDIT.md` **§18（活体 e2e 与状态机健康）/
+§19（混合路由调研与决策）/ §20（混合路由实施与测试，全部 file:line 可核）**——
+本节只做版本层汇总，**不重写证据**。
+
+**A. 机器标注闭环与双快照校准（P0–P2）**
+- `scripts/build_calibration.py`（P2）：合成语料 **1451 例**（label-by-construction、
+  seed 固定、零 LLM/OCR/网络）→ `docs/FINDING_CALIBRATION.json`；
+  `sufficient = n>=30 且 precision>=0.98`，消费方 `review_assurance` auto 层。
+- `scripts/build_real_calibration.py` + `scripts/merge_arbitration.py`（P0b）：
+  真实产物 × 人工标注 → `docs/FINDING_CALIBRATION_REAL.json`；**双快照纪律
+  real veto**（真实 n>=10 且 precision<0.90 时否决合成 sufficient）。
+- 58 行机器标注分歧仲裁表（devlogs/，gitignored）**待用户仲裁**。
+- 真实校准快照刷新：recall_proxy **0.2069 → 0.8276**（24/29 判据通过；
+  5 miss 多条落在失败页 p6，见 §18.4）。
+
+**B. P1a 视觉互证门禁（#159 原型接入产品）**
+- 新 `core/pipeline/vision_gate.py`：只对规则层**单格超差结论**做像素互证
+  （视觉模型直读该格 vs OCR 值）；不一致/未读出 ⇒ 落库前降级 info +
+  `guard_reason`（不采信任何一方）；聚合摘要跳过。护栏 `tests/unit/test_vision_gate.py`。
+
+**C. 库上折叠回放与回填（T4/T9）**
+- `scripts/replay_persisted_collapse.py`：真实库**临时副本**回放写入期折叠链，
+  量测族阈值泛化（不写线上库）；`scripts/backfill_collapse.py`：默认 dry-run，
+  `--apply` 才写线上库（实例锁检查 + fail-closed 安全序列）。
+
+**D. God-file ceiling 续拆（2026-12-02，行为等价）**
+- `core/finding_quality.py` → 新 `core/finding_types.py`（类型判据单源）；
+  `core/mineru_client.py` → 新 `core/mineru_markdown.py`（纯 Markdown 组合/解析）；
+  `scripts/release_gate.py` → 新 `scripts/gate_facts.py`（纯判据与事实源解析）；
+  `main.py` 复核 SSR → 新 `core/review_view.py`（纯装配，无 IO）；
+  `api/review.py` 写侧 → 新 `api/review_write.py`（埋点/裁决/豁免）。
+
+**E. 混合路由（两轮深度调研 → H0–H5 实施，§19/§20）**
+- 用户拍板（2026-12-03）：受限数据 LLM **默认仅 internal（fail-closed）**，
+  显式授权后才有序 fallback 到外云、每跳审计；OCR 外云优先 + 互备 + 分片
+  failover；自研轻量路由层（**不引入 LiteLLM**）。
+- H0：config 5 字段（`llm_external_fallback` 默认关 / `llm_fallback_order` /
+  `llm_internal_providers` / `llm_breaker_fails` / `llm_breaker_cooldown_s`）+
+  schema v23 `jobs.allow_external`（**任务级授权，API-only 无 UI，有意**）。
+- H1+H2：新 `llm/router.py`（候选过滤**绝不改写显式 active**、401/403 立即熔断、
+  half-open 单试探、lone provider 恒放行）；`llm/client.py` 薄包装每跳前写
+  `llm_fallback` 审计；全链耗尽**原样 raise 保留 `LLMConfigError`**（早停语义
+  不破坏）；`/api/health/downstream` 附 `routing` 自述。
+- H3：OCR 分片零产出 ⇒ 审计后走整份双后端链；部分缺页 ⇒ fitz 抽缺页补跑
+  备选后端、按序映射回原页号；取消不切换。
+- 测试（H5）：router/fallback/batching **45 passed** + v23/upload **8 passed**
+  + sliced/failover **22 passed** + 受影响旧套件 **177 passed**（§20.2，
+  2026-12-03 复验全绿）。
+- 活体（合成 2 页 PDF + 死端口 provider，真实 internal 配置零触碰）：
+  S1 授权 fallback 4 job 全 review、17 跳审计、熔断 open；S3 分片 failover
+  双向互备实证（paddle 主 16s / mineru 分片 115s）；S2 未授权 fail-closed
+  （docling 补跑）5 断言全 PASS、`llm_fallback`=0、外部 provider 零出现（§20.3）。
+- 基准测试缺口调研（笔记 `devlogs/_verify/research_benchmarks.md`，gitignored）：
+  无公开真实批记录数据集；OmniDocBench/DocLayNet/WARP 等公开基准可**合法外发**
+  评测，与内部 fail-closed 互补（§20.4 #6）。
+
+**F. 活体 e2e 与状态机健康（§18）**
+- 双轮：ext2 全外部 118 findings（siliconflow 59/59、paddle failover 实证）；
+  int 全内部 51 页 101 findings（internal 58/58、prompt/response 全文留痕）。
+- 状态机 R1–R4 全绿（取消→重试 / 非法转换 400+审计 / 归档解档 / 去重 409）。
+- 报告导出分层 + `operator` 字段（`pipeline` / `local_user`）落地。
+
+**G. 本轮收尾（2026-12-03，发布清障批次）**
+- **全仓保结构脱敏**：39 键真值（gitignored `devlogs/_verify/pii_map.json`）
+  复扫 **65 文件 / 468 处**逐处占位/掩码（含 3 处人工残串修正）；独立终验
+  **568 个文本文件 + `build.bat`（GBK）+ 发布说明 PDF（PyMuPDF 提取）0 命中**；
+  `scripts/scrub_pii.py` SUFFIXES 扩展 `.spec/.css/.ts/.mjs/.cjs`。
+- `pbc-server.spec` hiddenimports 补 **6 个新模块**：`llm.router` /
+  `core.pipeline.vision_gate`（函数内延迟导入，静态分析必漏）+
+  `api.review_write` / `core.review_view` / `core.mineru_markdown` /
+  `core.finding_types`（按叶模块登记约定显式注册）。
+- 版本 **1.3.0 正式化**（见本节引言）+ TODO 复核戳 Round 139 +
+  新登记 **0-89 / 0-90 / 0-91**。
+
+**诚实声明（不掩盖）**：
+- 脱敏与 spec/文档收尾改动之后**未跑全量测试与门禁**（工作区执行受限）⇒
+  用户须复跑全量 pytest + release_gate + 冻结 e2e（TODO **0-91**）。
+- mineru / deepseek 凭据 401 失效**待换新**；paddle 云队列周期性满属外部容量问题。
+- 活体 e2e p6 LLM 响应 JSON 解析失败（`_parse_error`，fail-closed 拒收，
+  retry 复现）⇒ `partial_review`，属内部模型对密集表格页的输出质量问题。
+- 任务级外溢授权仅 API 无 UI；脱敏网关（Presidio 式）未实施（可选项）。
+- 产物未重建 ⇒ `artifact_freshness` 在重建前预期红。
+
 ### 上帝模块拆分收口 + Token 成本可见性（Round 138，2026-11-02）—— 0-86 完成
 
 **范围**：本轮只做两件事 —— ① 把 0-86 里 7 个 >800 行的上帝模块**全部**拆完；
@@ -1097,7 +1195,7 @@ P8（`8df2f568` p4 工序12 复核人栏空白未报）：根因在 `_check_comp
 ### `production_date` 只取生产语义（2026-10-26）—— R109 CR-24
 
 `0c5cfb00` p1 整页**没有**「生产日期」栏，只有「执行日期：2022.06.01」
-（SOP 执行日期）与「产品批号：1127011N 250101」。LLM 把执行日期填进了
+（SOP 执行日期）与「产品批号：9357011N 250101」。LLM 把执行日期填进了
 `page_info.production_date` ⇒ 该页日期锚点比真实生产日期早 **2.5 年**。
 `page_anchor_date` 直接读它，所以这不是一条误报，是**一整页的判定基准偏移**。
 
@@ -1213,7 +1311,7 @@ coverage 95.18%**，结构项 **pass=11 / fail=0 / warn=0**。
 
 ### 整栏全空 = 抽取不可判，不再当"记录缺失"（2026-10-26）—— R106 P1-3 之一
 
-「丝裂霉素提取关键设备清单」的**确认**栏，`raw_html` 里每一行都是空 `<td></td>`
+「康泰霉素提取关键设备清单」的**确认**栏，`raw_html` 里每一行都是空 `<td></td>`
 （13 个），LLM 据此发「所有设备的'确认'栏均为空白，缺少确认签名或标记」。
 用户看原页：**那一列是打了钩的** —— OCR 没取到手写勾选。
 
@@ -1787,7 +1885,7 @@ OCR，而那里什么都没有问题 —— 这是**说谎**，比不报更糟�
 ### 两份真实批记录 100% 逐页核完 → 停止"签了说没签"与"签名先后算缺陷"（Round 89 第三十九批，2026-10-22）
 
 > 背景：用户要求**直接逐页看**仓库内两份 PDF（`试用批记录.pdf` 10 页、
-> `丝裂霉素提取批记录.pdf` 51 页），与 BatchSentry 的产出逐条交叉比对。
+> `康泰霉素提取批记录.pdf` 51 页），与 BatchSentry 的产出逐条交叉比对。
 > 完整判读见 `docs/CROSS_REVIEW_2026-10-22.md`，可执行清单 `docs/CROSS_REVIEW_TODO.md`。
 >
 > **结论先说**：两份记录 253 条 findings **全部核完**（10 页 47 条 + 51 页 206 条），
@@ -2199,7 +2297,7 @@ OCR，而那里什么都没有问题 —— 这是**说谎**，比不报更糟�
 - **直接观测（跨 7 个 job）**：全库凡带「参数数量过多（N）」的 job，行数**均** < N ——
   `550d2fda 420/497`、`33495b33 414/482`、`749ead79 410/477`、`58bdb529 366/432`、
   `3a42f4b7 364/428`、**`670672f3 356/422`**、`63fa17db 339/407` ⇒ 丢 **64–77 条（13–17%）**。
-  ⚠️ 这 7 个 job 只有 **3 个文件名**（`51pages*.pdf` ×4 + `丝裂霉素提取批记录.pdf` ×3），
+  ⚠️ 这 7 个 job 只有 **3 个文件名**（`51pages*.pdf` ×4 + `康泰霉素提取批记录.pdf` ×3），
   实为**同一份 51 页文档的多次跑** ⇒ 是**可重复性**证据，**不是** 7 份独立文档。
 - **离线重放**（`devlogs/_verify/r91f_reproduce_422.py`；`page_cache` 有该 job 全 51 页，
   规则层是纯函数）：队列 **400** → 按历史模板去重后 **337**（丢 **63 = 15.75%**），
@@ -2239,7 +2337,7 @@ OCR，而那里什么都没有问题 —— 这是**说谎**，比不报更糟�
 - `docs/FINDING_GROUND_TRUTH.json` 新增 **`real_samples`** 块（**非判据**：`criterion:false` /
   `truth_declared:false`）：登记**首个真实标注样本** —— `用户标注.png`（仓库根）红框圈出
   规格行 `▲pH 为 6.8~7.0。` 与实测行 `中和后 pH 6.88`，定位到 job `670672f3-d0f`
-  （`丝裂霉素提取批记录.pdf` / `partial_review` / 51 页 / `ocr=mineru` / 2026-08-19）的 **page 6**。
+  （`康泰霉素提取批记录.pdf` / `partial_review` / 51 页 / `ocr=mineru` / 2026-08-19）的 **page 6**。
   ⚠️ **无标签**（`annotation.label: null` / `intent_confirmed: false`）：该行「应为 OOS 还是合规」
   **未与业务方确认**（6.88 落在 [6.8, 7.0] 内）⇒ 不得当已知真值用（TODO #161 原文要求）。
 - `scripts/eval_findings.py`：文本报告**新增独立小节**「真实样本口径」⇒ 合成集口径（`cases` 的 F1）
@@ -3147,7 +3245,7 @@ LLM 跑通**：产品在 LLM 失败时**按设计降级**（把“LLM 调用失�
 > 记录 → `docs/TODO.md` 的 **A3** 与 **B6-1**（均属 §A 及以下 ⇒ 进 §0.1 台账），
 > 以及本轮**新发现 0-15**（属当前 backlog ⇒ 就地记 §0 表）。
 
-**A3 —— 前提否证**：A3 声称「目前**只有一份**真实批记录（丝裂霉素）⇒ 泛化未经检验」，
+**A3 —— 前提否证**：A3 声称「目前**只有一份**真实批记录（康泰霉素）⇒ 泛化未经检验」，
 并把它归入「**需要用户动作**」。实测**仓库根一直就有**第 2 份真实批记录
 `试用批记录.pdf`（2.9 MB / **10 页**扫描件；华康药业 **康泰普利片 10mg**、
 批号 **50008219**、记录号 **H5-MPD-90038-R04**、批量 960,000 片、版本 04），
@@ -3157,7 +3255,7 @@ LLM 跑通**：产品在 LLM 失败时**按设计降级**（把“LLM 调用失�
 
 | # | 输入 | job | 页 | findings | 耗时 | gmp_basis |
 |---|---|---|---|---|---|---|
-| 1 | 丝裂霉素（**同版本**基线复跑） | `f1c7efa6-af6` | 51 | **208** | 1287 s | 208/208 |
+| 1 | 康泰霉素（**同版本**基线复跑） | `f1c7efa6-af6` | 51 | **208** | 1287 s | 208/208 |
 | 2 | 试用批记录（第 1 次） | `387a9abc-1e9` | 10 | 41 | 233 s | 39/41 |
 | 3 | 试用批记录（第 2 次） | `012e351f-1ea` | 10 | **51** | 220 s | 49/51 |
 
@@ -3186,7 +3284,7 @@ LLM 跑通**：产品在 LLM 失败时**按设计降级**（把“LLM 调用失�
 > 记录 → `docs/TODO.md` 的 **A3** 与 **B6-1**（均属 §A 及以下 ⇒ 进 §0.1 台账），
 > 以及本轮**新发现 0-15**（属当前 backlog ⇒ 就地记 §0 表）。
 
-**A3 —— 前提否证**：A3 声称「目前**只有一份**真实批记录（丝裂霉素）⇒ 泛化未经检验」，
+**A3 —— 前提否证**：A3 声称「目前**只有一份**真实批记录（康泰霉素）⇒ 泛化未经检验」，
 并把它归入「**需要用户动作**」。实测**仓库根一直就有**第 2 份真实批记录
 `试用批记录.pdf`（2.9 MB / **10 页**扫描件；华康药业 **康泰普利片 10mg**、
 批号 **50008219**、记录号 **H5-MPD-90038-R04**、批量 960,000 片、版本 04），
@@ -3196,7 +3294,7 @@ LLM 跑通**：产品在 LLM 失败时**按设计降级**（把“LLM 调用失�
 
 | # | 输入 | job | 页 | findings | 耗时 | gmp_basis |
 |---|---|---|---|---|---|---|
-| 1 | 丝裂霉素（**同版本**基线复跑） | `f1c7efa6-af6` | 51 | **208** | 1287 s | 208/208 |
+| 1 | 康泰霉素（**同版本**基线复跑） | `f1c7efa6-af6` | 51 | **208** | 1287 s | 208/208 |
 | 2 | 试用批记录（第 1 次） | `387a9abc-1e9` | 10 | 41 | 233 s | 39/41 |
 | 3 | 试用批记录（第 2 次） | `012e351f-1ea` | 10 | **51** | 220 s | 49/51 |
 
@@ -4831,7 +4929,7 @@ Electron 的 Chromium CVE 清单未逐条拉取；内存为单次采样（无泄
   并**如实声明**该判据依赖运行时刻。
 - **B1-10 跨页批号把 OCR 变体当成不同批号**（P2，假阳性）：
   库里那条 critical 写「检测到 **5 组**不同批号」，而日志明写 **`0 voted`**
-  —— 即旧投票**一次都没触发**。逐串核对后 5 组里 **4 组是同一批号** `1127011N250101`
+  —— 即旧投票**一次都没触发**。逐串核对后 5 组里 **4 组是同一批号** `9357011N250101`
   的 OCR 写法差异（空格分隔 / `N` 后的**角标被读成 `4`** / `N ` 被读成 `1/` / `N ` 整段丢失），
   且**已渲染原页核验**。处置：**批号身份分解 + 结构优先归并**（含日期段不同者**不合并**）。
 - **B1-12 布尔/勾选类的处置档位由「措辞是否撞上词表」决定**（P2，假阴性/fail-open）：
@@ -6447,7 +6545,7 @@ v1.1 聚焦**质量可度量、鲁棒性、知识库多源、对标能力**四�
 - **`spec_guard` 的 fail-closed 边界**：LLM 把 7 条 `<0.3 MPa` 误报合并为一条范围式
   名称（`T2101a~d`）时无法匹配单列 → 按 fail-closed 保留（7 条 critical → 1 条，未归零）。
 - 其他：仅含"时:分"的时点会被锚定到**当天**日期，可能产出 `signature_time_anomaly`；
-  `doc_version` 规则会把文件编号 `H3-MPD-10133-R22` 的 `R22` 误当版本号。
+  `doc_version` 规则会把文件编号 `H3-MPD-80266-R22` 的 `R22` 误当版本号。
 
 **不修的理由**：上述"数字本身即错"的条目，启发式软化一旦过宽就会**抑制真实超差**
 （fail-closed 原则要求宁可多报交人工）；`_decimal_loss_factor` 的回归教训已证明

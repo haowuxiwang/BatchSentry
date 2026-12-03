@@ -210,7 +210,7 @@ PDF"记录。所以"能分发"目前的证据是**构建产物的一致性**，�
 - **鲁棒性：好。** 输入形态拒绝是显式的（多页 TIFF / 动画 WEBP → 400；加密 PDF /
   0 页拒绝）；OCR 后端 failover 有判据（异常/0 页/缺页 > max(2,10%)）。
 - **泛化能力：有边界且边界是"已知的"。** 最大的泛化风险不是算法而是**样本单一** ——
-  全部实测都来自同一份丝裂霉素提取批记录。**没有第二份不同工艺/不同版式的批记录**
+  全部实测都来自同一份康泰霉素提取批记录。**没有第二份不同工艺/不同版式的批记录**
   被验证过。所以"泛化能力"目前只能说"有降级路径"，不能说"已验证"。
 - **抗挫折能力：分层看，进程层最弱。**
   - 单页失败 → 有降级（稀疏页 / 空页 / 截断 / `partial_review`）。
@@ -1564,6 +1564,183 @@ PY="C:/Users/WuSiTan/AppData/Local/Programs/Python/Python311/python.exe"
 
 ⚠️ 以上探针均**只读仓库**、**隔离 `APPDATA`**、只对**本机回环**的临时实例发请求，
 结束前主动 `POST /api/shutdown` 并兜底清理 `pbc-server.exe` 残留。
+
+---
+
+## 18. Round 44 补记（脱敏）：双轮活体 e2e + 状态机/日志健康
+
+### 18.1 双轮聚合
+
+- **ext2 全外部轮**：118 findings；LLM siliconflow 59/59 成功；OCR paddle
+  failover 实证（主后端凭据失效→切备后端，`ocr_failover` 审计留痕）；
+  FULLCHAIN OK；elapsed≈1569s。
+- **int 全内部轮**（51 页真实 PDF）：`partial_review`；101 findings
+  （critical 4 / warning 38 / info 59；rule 65 / llm_page 34 / llm_cross 2）；
+  internal LLM 58/58 成功；prompt/response 全文留痕 58/58
+  （max_prompt 36432 / max_resp 20810 字符）；FULLCHAIN OK。
+- **已知限制**：第 6 页 LLM 调用成功但响应 JSON 解析失败（`_parse_error`，
+  fail-closed 拒收），retry 复现 ⇒ failed page + partial_review。属内部模型
+  对密集表格页的输出质量问题；默认策略下不静默外发，如实留痕。
+- **凭据失效**（只提名不贴值）：MINERU_TOKEN 401、DEEPSEEK_API_KEY 401。
+  OCR failover 链与 LLM 配置级错误早停在真实凭据失效下均按设计行为。
+
+### 18.2 多轮状态机 e2e（R1–R4 全绿，bad=[]）
+
+| 轮 | 场景 | 结果 |
+|---|---|---|
+| R1 | 小样本全链路（上传→终态→复核写→导出→报告分层，SSE 留痕） | review，14 findings，SSE 93 事件（ocr→analyze→cross→done），FULLCHAIN OK |
+| R2 | OCR 中取消→重试 | cancel 200→cancelled（0s）→retry 200→review（14 findings） |
+| R3 | 非法转换+归档/解档 | review 任务 cancel→400 + `status_transition_blocked` 审计；archive→archived；unarchive→review |
+| R4 | 内容去重 | 同内容不带 force 重传→409 |
+
+### 18.3 状态机/日志健康评估
+
+- **状态机**：`VALID_TRANSITIONS` 白名单单一真值；非法转换阻断 400+审计；
+  db_lock 串行化 SELECT-check-UPDATE-INSERT-commit；ACTIVE/TERMINAL 分区
+  不变量由测试锁定；审计写失败 error 级+watchdog 自述计数（不重试防双写）。
+- **日志充分性**：req/job 双 ID；每页 LLM token/latency；收权复核台账
+  （finding_suppressions）；链式审计哈希；operator 字段（pipeline/local_user）；
+  prompt/response 全文留痕；SSE 事件流。
+- **单元测试**：状态机/覆盖/pipeline/watchdog 共 213 passed。
+- **口径教训**：复核列表 counts 是当前视图口径，导出是全 job 口径；
+  比较须翻页聚合（`e2e_run.fullchain_assertions` 已修）。
+
+### 18.4 校准与打分
+
+- 真实校准快照刷新：4 规则有真实标签，0 sufficient / 0 veto；
+  unattributed=7，unlabeled=46（标注表源于 r8，新轮描述键大量未标注，
+  如实计入不当负例）。
+- **recall_proxy 0.2069 → 0.8276**（24/29 判据通过）；5 miss 多条落在
+  失败页第 6 页（partial_review），retry 未恢复（见 18.1）。
+- P0–P2 完成态：机器标注闭环（prelabel→分歧仲裁表→gold→真实校准→assurance）、
+  报告导出分层、VLM Stage3 接线、prompt/response 留痕+operator 均已实现且
+  测试绿；58 行分歧仲裁表待用户仲裁（devlogs/，gitignored）。
+
+## 19. Round 45：LLM/OCR 内外部切换机制调研与混合路由决策
+
+### 19.1 调研结论（交叉验证）
+
+- **三层故障语义** retry/fallback/cooldown（LiteLLM/Portkey/OpenRouter 一致）：
+  错误类型驱动（401/403 不重试+立即熔断；429 尊重 Retry-After；超时/5xx 退避）；
+  有序 fallback+深度上限+每跳审计事件。
+- **隐私是硬路由约束**：OpenRouter `data_collection=deny`/`zdr`/
+  `allow_fallbacks=false`；Azure model router data zone 边界+显式模型子集；
+  Copilot Flex routing 越界须客户显式 opt-in。
+- **OCR 置信度分流**：Azure DI 按词级置信度校准阈值决定直通 vs 人复核；
+  部署形态按敏感度选 on-prem/cloud/hybrid。
+- **脱敏网关**：Presidio 可逆假名化（出站匿名化→入站回填）。
+- **GMP**：EFPIA 2024 立场文件要求 AI 纳入 Annex 11 CSV、定义 HITL、
+  ALCOA+ 审计追踪；路由/外发决策本身须留痕。
+- 详细笔记与来源：devlogs/_verify/research_hybrid_routing.md（gitignored）。
+
+### 19.2 仓库缺口（摸底证据）
+
+- LLM 无运行时跨商 failover/熔断/周期健康检查（llm/client.py 重试环全打
+  同一 adapter；仅启动期空 key 回退+按需探测）。
+- 无敏感度路由：选外云即整页原文无条件外发（core/page_analyzer.py）。
+- OCR failover 不覆盖分片模式（OCR_SLICES>1）；dual_compare 只报差异不择优。
+
+### 19.3 用户已确认决策（2026-12-03）
+
+1. 受限数据 LLM：**默认仅 internal（fail-closed）**，全局/任务级显式授权
+   后才允许有序 fallback 到外云，每跳审计。
+2. OCR：**外云优先+现有 paddle↔mineru 互备**，补分片 failover；受限数据
+   外发 OCR 维持现状（已被接受）+审计。
+3. 实现：**自研轻量路由层**（不引入 LiteLLM 网关），复用现有 adapter/
+   llm_call_audit 留痕。
+
+### 19.4 实施计划（H0–H6）
+
+H0 敏感度分级+外溢授权开关；H1 LLM 有序 fallback+错误分类 retry；
+H2 熔断+half-open 探活+health 自述；H3 OCR 分片 failover；
+H5 单元/集成/对抗测试+活体 e2e；H6 文档+汇报。
+
+## 20. Round 46：混合路由实施（H0–H3）+ 测试与活体证据（2026-12-03）
+
+> 按 §19.4 规格实施。本节只放聚合计数/provider 名/合成 job 短 id；
+> 内部端点、模型名、密钥、真实批号一律不入本文（详细证据在 gitignored
+> devlogs/_verify/：e2e_hybrid_routing.py、e2e_s2_rerun.py、agg_r46_evidence.py）。
+
+### 20.1 实施接线（全部落地，file:line 可核）
+
+**H0 数据分级与外溢授权（fail-closed 默认）**
+- `config.py:526-530` 新增 5 字段：`llm_external_fallback=False`（默认关=绝不
+  静默外发）、`llm_fallback_order`（空=注册表顺序）、`llm_internal_providers`
+  （默认 "internal"）、`llm_breaker_fails=3`、`llm_breaker_cooldown=60s`；
+  env 解析 `config.py:1042-1047`；`update_config` 热更新 `config.py:1100-1112`。
+- schema v22→23：`jobs.allow_external`（NULL=跟随全局；1/0=任务级显式授权），
+  `db/client.py:774-792` `_migrate_v23`（先查列存在再 ALTER，幂等）。
+- 上传 API `?allow_external=true|false` 任务级授权（**API-only，无 UI**，有意）；
+  settings 读写两侧回显 routing 配置。
+
+**H1+H2 LLM 有序 fallback + per-provider 熔断**
+- 新 `llm/router.py`：`fallback_candidates`(:31) 只过滤候选、**绝不改写显式
+  active**；未授权时剔除非 internal 集合成员；`job_allows_external`(:58)
+  任务级 NULL→全局；`is_auth_failure`(:87)；`Breaker`(:104) closed/open/
+  half_open 三态，401/403 立即 open（400 不算健康问题），TTL 后放**单个**
+  试探，lone provider 恒放行（单商保护，fail-closed 语义）；`audit_fallback`(:179)。
+- `llm/client.py:263-311` 薄包装：无 job ctx⇒不路由（ad-hoc/健康探测旧行为）；
+  有 job ctx⇒首跳 self，失败后按授权求候选逐跳重跑完整单商重试环
+  （`_chat_result_attempt`），跳过 open 熔断；**每跳前写 `llm_fallback` 审计**
+  （原因经脱敏，只含 provider 名+错误类型摘要）；每跳 `llm_call_audit` 自动带
+  各自 provider；全链耗尽⇒最后异常**原样 raise（保留 LLMConfigError 类型）**，
+  stage2 早停语义不破坏。
+- 健康自述：`core/health.py:158-162` `/api/health/downstream` 附
+  `routing={external_fallback, fallback_order, internal_providers, breakers}`
+  （纯名字/布尔/计数）。
+
+**H3 OCR 分片 failover（补 §19.2 缺口）**
+- 零产出：`core/pipeline/engine.py:372-374` 分片 total≤0 不再直接 error⇒
+  审计 `ocr_failover(reason=sliced_zero_output)`⇒走整份路径（自带双后端
+  failover）。
+- 部分缺页：`engine.py:652` `_sliced_missing_failover`（:814 调用）⇒fitz 抽
+  缺页写临时 PDF⇒备选后端补跑⇒按序映射回原页号，审计
+  `reason=sliced_missing pages=[...]`；取消不切换。
+
+### 20.2 测试证据（2026-12-03 复核全绿）
+
+| 套件 | 结果 |
+|---|---|
+| test_llm_router + test_llm_fallback + test_llm_fallback_batching（候选过滤/fail-closed/授权外溢/类型保留/熔断三态/lone 保护/规则分批） | **45 passed** |
+| test_migration_v23 + test_coverage_gap_upload（v23 幂等/allow_external 持久化） | **8 passed** |
+| test_pipeline -k "sliced or failover"（分片零产出/缺页补跑/取消不切换） | **22 passed** |
+| 受影响旧套件（llm_determinism/upload/migration/engine 等，同日早轮） | **177 passed** |
+
+### 20.3 活体 e2e（合成 2 页 PDF；死端口 provider 模拟内部网关不可达，真实 internal 配置零触碰）
+
+- **S1 授权 fallback**：4 个 `allow_external=1` job **全部 review**；
+  `llm_fallback` 审计共 **17 跳**（4/4/4/5，from=internaldead to=siliconflow）；
+  `llm_call_audit` 双 provider 留痕（当日聚合：internaldead 16 次失败 +
+  siliconflow 75 次成功）；熔断 internaldead=**open**；health.routing 自述正常。
+- **S3 分片 failover**：mineru 凭据 401（天然故障源）+ OCR_SLICES=5⇒
+  **6 条** `sliced_zero_output` 审计⇒整份 paddle 链成功
+  （4 job `ocr_backend_used=paddle`）；另有 **3 条** paddle→mineru 反向
+  failover（paddle 云队列满 HTTP 400），双向互备均实证。
+- **S2 未授权 fail-closed**：paddle 云队列持续满，前两轮+3 次重试均在 OCR
+  阶段 error（未达 LLM 层）；fail-closed 判据「绝不出现外部 provider」成立
+  （`llm_call_audit` providers=[]、`llm_fallback`=0、失败可见）。LLM 层活体
+  证据改用**本地 docling OCR** 补跑（`e2e_s2_rerun.py docling`）：**PASS**
+  （2026-12-03 14:22，rc=0）。attempt 1 docling 冷启动 514s 超脚本 600s
+  期限（该 job 随后自行 error，全程无外部调用）；attempt 2 热启动 8s OCR
+  成功⇒内部死端点不可达⇒job **error**、failed_pages=[1,2]（失败可见）；
+  `llm_call_audit` 仅 **internaldead 2 次失败**、`llm_fallback`=**0 跳**
+  ⇒「未授权绝不外溢」的 LLM 层活体证据成立。5 断言全 PASS；settings
+  恢复原值（provider=internal）、config.json 无 INTERNALDEAD_* 残留。
+- v23 迁移成功（`PRAGMA user_version=23`）。
+- 收尾核实：settings 恢复原值（provider=internal、ocr=mineru/1），
+  config.json 无 INTERNALDEAD_* 残留。
+
+### 20.4 已知限制（不掩盖）
+
+1. mineru/deepseek 凭据 401 失效待换新（siliconflow/internal/paddle 可用；
+   paddle 云队列会周期性满，属外部容量问题非代码缺陷）。
+2. 活体 e2e 第 6 页 LLM 响应 JSON 解析失败（`_parse_error`，见 §18 已知限制）。
+3. 任务级外溢授权仅 API（`?allow_external=`），无 UI 控件。
+4. 脱敏网关（Presidio 式可逆假名化）未实施——§19 调研中的可选进阶项。
+5. 58 行机器标注分歧仲裁表（devlogs/_verify/arbitration_slm.csv）待用户仲裁。
+6. 基准测试缺口与替代方案调研见 devlogs/_verify/research_benchmarks.md：
+   无公开真实批记录数据集；公开基准（OCRBench v2/ContractNLI 任务形式/
+   Sino-US-DrugQA/FDA 483）可合法外发评测，与本文 fail-closed 策略互补。
 
 
 

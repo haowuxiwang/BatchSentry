@@ -23,10 +23,14 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Optional
 
 _TS_FMT = "%Y-%m-%d %H:%M:%S"
+# 单页驻留上限：超过即视为"人离开了页面"，不计入复核耗时。
+# 不设上限时，一个午休就能把"每页耗时"抬到几十分钟，指标反过来误导人。
+DEFAULT_DWELL_CAP_S = 600
 
 
 def _parse_ts(value: object) -> Optional[datetime]:
@@ -143,6 +147,150 @@ def summarize_evidence_usage(events: list[dict]) -> dict:
         "decisions_without_evidence": total - with_evidence,
         "coverage": round(with_evidence / total, 3) if total else None,
         "median_open_to_decision_s": _median(gaps) if gaps else None,
+    }
+
+
+def _event_page(event: dict) -> Optional[int]:
+    """从 `audit_log.detail` 里取 page_view 的页码（坏数据返回 None）。"""
+    detail = event.get("detail")
+    if isinstance(detail, str) and detail:
+        try:
+            detail = json.loads(detail)
+        except ValueError:
+            return None
+    if not isinstance(detail, dict):
+        return None
+    raw = detail.get("page")
+    if isinstance(raw, bool):
+        return None
+    try:
+        page = int(str(raw))
+    except (TypeError, ValueError):
+        return None
+    return page if page >= 1 else None
+
+
+def summarize_page_dwell(
+    events: list[dict], *, cap_s: int = DEFAULT_DWELL_CAP_S,
+) -> dict:
+    """`page_view` 事件 → 每页有效驻留（秒）。
+
+    ## 口径
+
+    - **驻留** = 本次进入某页 → **下一次进入任意页**的间隔；裁决/看证据不会
+      提前结束驻留（复核员仍停在这一页）。
+    - 间隔 > ``cap_s``（默认 10 分钟）视为离开工位，**不计入驻留**，单独计数
+      ``away_visits`` —— 否则午休会被算成"这一页看了 40 分钟"。
+    - 最后一页没有"下一次进入"，因此**无法测量**（不猜、不补 0）。
+    - 同一页多次进入：``visits`` 累加，``dwell_s`` 累加。
+
+    ``events`` 行需含 ``action`` / ``created_at`` / ``detail``（JSON 字符串或
+    已解析的 dict）；页码从 ``detail.page`` 读，不接受前端自报时间戳。
+    """
+    views: list[tuple[datetime, int]] = []
+    for ev in events or []:
+        if str(ev.get("action") or "") != "page_view":
+            continue
+        ts = _parse_ts(ev.get("created_at"))
+        page = _event_page(ev)
+        if ts is None or page is None:
+            continue
+        views.append((ts, page))
+    if not views:
+        return {
+            "views": 0,
+            "pages": {},
+            "median_dwell_s": None,
+            "away_visits": 0,
+            "capped_s": cap_s,
+        }
+    views.sort(key=lambda pair: pair[0])
+    pages: dict[int, dict] = {}
+    gaps: list[int] = []
+    away = 0
+    for (ts, page), (next_ts, _next_page) in zip(views, views[1:]):
+        bucket = pages.setdefault(page, {"visits": 0, "dwell_s": 0})
+        bucket["visits"] += 1
+        gap = max(0, int((next_ts - ts).total_seconds()))
+        if gap > cap_s:
+            away += 1
+            continue
+        bucket["dwell_s"] += gap
+        gaps.append(gap)
+    # 最后一次进入仍算一次访问（只是没有可测量的离开时刻）
+    last_page = views[-1][1]
+    pages.setdefault(last_page, {"visits": 0, "dwell_s": 0})["visits"] += 1
+    return {
+        "views": len(views),
+        "pages": pages,
+        # 中位数只按"可测量的离开"计，避免把最后一页的未知驻留混进来
+        "median_dwell_s": _median(gaps) if gaps else None,
+        "away_visits": away,
+        "capped_s": cap_s,
+    }
+
+
+def summarize_family_timing(events: list[dict], findings: list[dict]) -> dict:
+    """族摘要的裁决覆盖：回答"一次裁决替人省了几条逐条核对"。
+
+    - 只统计**带展示族**（``aggregate_meta.family``）的摘要行；普通逐条
+      finding 没有族，不进入本口径（它们的耗时已由 ``summarize_review_timing``
+      的"平均每条决策"覆盖）。
+    - ``covered`` = 被裁决摘要的成员条数之和（``aggregate_meta.count``，
+      缺失时退化为 members 长度）。
+    - 同一摘要多次改判按多次决策计（与 ``summarize_review_timing`` 同口径）。
+
+    返回字段无法计算时为 ``None``，不伪造 0。
+    """
+    family_of: dict[int, tuple[str, int]] = {}
+    for f in findings or []:
+        if not isinstance(f, dict):
+            continue
+        try:
+            fid = int(str(f.get("id")))
+        except (TypeError, ValueError):
+            continue
+        meta = f.get("aggregate_meta")
+        if isinstance(meta, str) and meta:
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                continue
+        if not isinstance(meta, dict):
+            continue
+        family = str(meta.get("family") or "").strip()
+        if not family:
+            continue
+        raw_count = meta.get("count")
+        if isinstance(raw_count, bool) or not isinstance(raw_count, int) or raw_count < 1:
+            members = meta.get("members")
+            raw_count = len(members) if isinstance(members, list) and members else 1
+        family_of[fid] = (family, int(raw_count))
+
+    families: dict[str, dict] = {}
+    decisions = 0
+    covered = 0
+    for ev in events or []:
+        if str(ev.get("action") or "") != "finding_update":
+            continue
+        try:
+            fid = int(str(ev.get("finding_id")))
+        except (TypeError, ValueError):
+            continue
+        hit = family_of.get(fid)
+        if hit is None:
+            continue
+        family, count = hit
+        decisions += 1
+        covered += count
+        bucket = families.setdefault(family, {"decisions": 0, "covered": 0})
+        bucket["decisions"] += 1
+        bucket["covered"] += count
+    return {
+        "decisions": decisions,
+        "covered": covered,
+        "per_decision": round(covered / decisions, 1) if decisions else None,
+        "families": families,
     }
 
 

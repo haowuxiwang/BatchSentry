@@ -55,7 +55,7 @@ def _mock_client(payload):
     return c
 
 
-_VALID_HTML = "<table><tr><td>" + ("批号112701含量99.2%设备编码EQ01操作人张三" * 2) + "</td></tr></table>"
+_VALID_HTML = "<table><tr><td>" + ("批号935701含量99.2%设备编码EQ01操作人张三" * 2) + "</td></tr></table>"
 
 
 # ── _validate_page_result ───────────────────────────────────────────────────

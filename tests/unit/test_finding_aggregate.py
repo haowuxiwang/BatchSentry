@@ -146,6 +146,22 @@ class TestAggregation:
         assert len(row["members"]) == 7
         assert row["severities"] == ["warning"]
 
+    def test_merged_finding_keeps_single_rule_provenance(self):
+        """v21：聚合后仍能回答"这批结论出自哪条规则"；混合来源不臆断。"""
+        a = make_oos_finding(page=8, type_="param_out_of_spec", severity="info",
+                             kind="cell", subject="压力", cause="hard",
+                             desc_value="46", raw_value="46", unit="bar",
+                             spec="3.0-5.0bar")
+        a["rule_id"] = "R3"
+        b = dict(a, description=a["description"] + "（同组）")
+        out, _ = aggregate_by_root_cause([a, b])
+        assert len(out) == 1
+        assert out[0]["rule_id"] == "R3"
+        # 混入另一规则 ⇒ 不把摘要错归给单一规则
+        b["rule_id"] = "R9"
+        out2, _ = aggregate_by_root_cause([a, b])
+        assert out2[0]["rule_id"] is None
+
     def test_merged_severity_is_max(self):
         """同组内 severity 分化（手写 vs 印刷）⇒ 取最高，不取首条。"""
         a = make_oos_finding(page=1, type_="param_out_of_spec", severity="info",

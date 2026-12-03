@@ -1891,8 +1891,9 @@ class TestSlicedPipeline:
         assert (await cursor.fetchone())["structured_json"] is not None
 
     @pytest.mark.asyncio
-    async def test_sliced_zero_pages_sets_job_to_error(self, pipeline_db, tmp_path):
-        """分片路径所有片为空（total=0）→ job 进入 error + stage1_empty 审计。"""
+    async def test_sliced_zero_pages_fails_over_to_full_chain(self, pipeline_db, tmp_path):
+        """H3(b)：分片零产出 → ocr_failover(sliced_zero_output) 审计后改走
+        整份主备链；整份也全失败时 job 进入 error + stage1_failed 审计。"""
         from core import pipeline as pipeline_mod
 
         pipeline_mod.db_lock = asyncio.Lock()
@@ -1914,6 +1915,14 @@ class TestSlicedPipeline:
             with patch(
                 "core.mineru_client.run_ocr_sliced", side_effect=fake_run_sliced
             ), patch(
+                "core.procpool.run_cpu",
+                new=AsyncMock(return_value=(pdf_path, [])),
+            ), patch(
+                "core.pipeline._run_ocr_with_failover",
+                new=AsyncMock(return_value=(
+                    [], "", ["mineru: fake fail", "paddle: fake fail"],
+                )),
+            ), patch(
                 "core.pipeline.analyze_page", new=AsyncMock(return_value={})
             ), patch(
                 "core.pipeline.analyze_cross_page", new=AsyncMock(return_value=[])
@@ -1929,11 +1938,168 @@ class TestSlicedPipeline:
         )
         row = await cursor.fetchone()
         assert row["status"] == "error"
-        assert "0 页" in row["error_message"]
+        assert "OCR 处理失败" in row["error_message"]
         cursor = await pipeline_db.execute(
-            "SELECT 1 FROM audit_log WHERE job_id = ? AND action = 'stage1_empty'", (job_id,)
+            "SELECT detail FROM audit_log WHERE job_id = ? AND action = 'ocr_failover'",
+            (job_id,),
+        )
+        fo = await cursor.fetchone()
+        assert fo is not None and "sliced_zero_output" in fo["detail"]
+        cursor = await pipeline_db.execute(
+            "SELECT 1 FROM audit_log WHERE job_id = ? AND action = 'stage1_failed'", (job_id,)
         )
         assert await cursor.fetchone() is not None
+
+    @pytest.mark.asyncio
+    async def test_sliced_missing_pages_failover_recovers(self, pipeline_db, tmp_path):
+        """H3(a)：分片缺页 → fitz 抽缺页临时 PDF 提交备选后端 → 恢复页
+        照常分析、failed_pages 清空、ocr_failover(sliced_missing) 审计、
+        ocr_backend_used 保持主后端 mineru（审计注明 partial）。"""
+        from core import pipeline as pipeline_mod
+
+        pipeline_mod.db_lock = asyncio.Lock()
+
+        job_id = await _insert_job(pipeline_db, status="pending")
+        # 缺页抽取走真实 fitz —— 需要真 3 页 PDF（fake bytes 打不开）
+        import fitz
+        doc = fitz.open()
+        for _ in range(3):
+            doc.new_page()
+        pdf_path = str(tmp_path / "real3.pdf")
+        doc.save(pdf_path)
+        doc.close()
+
+        def fake_run_sliced_partial(pdf_path, slice_pages, on_batch, progress_cb, job_id=None):
+            on_batch(1, [{"markdown": {"text": "page 1"}, "page_count": 1}], 3)
+            raise RuntimeError("slice 2/3 crashed")
+
+        alt_seen = {}
+
+        def fake_alt_run(pdf_path, progress_cb=None, cancel_check=None, job_id=""):
+            d = fitz.open(pdf_path)
+            alt_seen["pages"] = d.page_count
+            d.close()
+            return [{"markdown": {"text": f"recovered {i}"}} for i in (2, 3)]
+
+        fake_page_result = {
+            "steps": [], "findings": [], "overall_confidence": "high",
+        }
+        orig_backend = pipeline_mod.config["app"].ocr_backend
+        orig_slices = pipeline_mod.config["app"].ocr_slices
+        orig_timeout = pipeline_mod._SLICE_QUEUE_TIMEOUT
+        pipeline_mod.config["app"].ocr_backend = "mineru"
+        pipeline_mod.config["app"].ocr_slices = 2
+        pipeline_mod._SLICE_QUEUE_TIMEOUT = 0.05
+        try:
+            with patch(
+                "core.mineru_client.run_ocr_sliced", side_effect=fake_run_sliced_partial
+            ), patch(
+                "core.pipeline._get_ocr_chain",
+                return_value=[(MagicMock(), "mineru"), (fake_alt_run, "paddle")],
+            ), patch(
+                "core.procpool.run_cpu", new=AsyncMock(return_value=(pdf_path, [])),
+            ), patch(
+                "core.pipeline.analyze_page", new=AsyncMock(return_value=fake_page_result)
+            ), patch(
+                "core.pipeline.analyze_cross_page", new=AsyncMock(return_value=[])
+            ):
+                await run_pipeline(job_id, pdf_path)
+        finally:
+            pipeline_mod.config["app"].ocr_backend = orig_backend
+            pipeline_mod.config["app"].ocr_slices = orig_slices
+            pipeline_mod._SLICE_QUEUE_TIMEOUT = orig_timeout
+
+        # 备选后端只收到缺页组成的 2 页临时 PDF（定向补页，不整份重跑）
+        assert alt_seen.get("pages") == 2
+        cursor = await pipeline_db.execute(
+            "SELECT status, failed_pages, ocr_backend_used FROM jobs WHERE id = ?",
+            (job_id,),
+        )
+        row = await cursor.fetchone()
+        assert row["status"] == "review"
+        assert not json.loads(row["failed_pages"] or "[]")
+        assert row["ocr_backend_used"] == "mineru"
+        cursor = await pipeline_db.execute(
+            "SELECT detail FROM audit_log WHERE job_id = ? AND action = 'ocr_failover'",
+            (job_id,),
+        )
+        fo = await cursor.fetchone()
+        assert fo is not None
+        assert "sliced_missing" in fo["detail"] and "(partial)" in fo["detail"]
+        # 恢复页 2/3 与主页 1 一样完成分析落库
+        for pn in (1, 2, 3):
+            cursor = await pipeline_db.execute(
+                "SELECT structured_json FROM page_cache WHERE job_id = ? AND page = ?",
+                (job_id, pn),
+            )
+            assert (await cursor.fetchone())["structured_json"] is not None
+
+    @pytest.mark.asyncio
+    async def test_sliced_failover_alt_failure_keeps_partial_review(
+            self, pipeline_db, tmp_path):
+        """H3(a) 兜底：备选后端也失败 ⇒ 保持原 failed_pages 口径
+        （partial_review，用户可见），绝不静默丢页。"""
+        from core import pipeline as pipeline_mod
+
+        pipeline_mod.db_lock = asyncio.Lock()
+
+        job_id = await _insert_job(pipeline_db, status="pending")
+        import fitz
+        doc = fitz.open()
+        for _ in range(3):
+            doc.new_page()
+        pdf_path = str(tmp_path / "real3.pdf")
+        doc.save(pdf_path)
+        doc.close()
+
+        def fake_run_sliced_partial(pdf_path, slice_pages, on_batch, progress_cb, job_id=None):
+            on_batch(1, [{"markdown": {"text": "page 1"}, "page_count": 1}], 3)
+            raise RuntimeError("slice 2/3 crashed")
+
+        def fake_alt_down(pdf_path, progress_cb=None, cancel_check=None, job_id=""):
+            raise RuntimeError("alt backend down")
+
+        fake_page_result = {
+            "steps": [], "findings": [], "overall_confidence": "high",
+        }
+        orig_backend = pipeline_mod.config["app"].ocr_backend
+        orig_slices = pipeline_mod.config["app"].ocr_slices
+        orig_timeout = pipeline_mod._SLICE_QUEUE_TIMEOUT
+        pipeline_mod.config["app"].ocr_backend = "mineru"
+        pipeline_mod.config["app"].ocr_slices = 2
+        pipeline_mod._SLICE_QUEUE_TIMEOUT = 0.05
+        try:
+            with patch(
+                "core.mineru_client.run_ocr_sliced", side_effect=fake_run_sliced_partial
+            ), patch(
+                "core.pipeline._get_ocr_chain",
+                return_value=[(MagicMock(), "mineru"), (fake_alt_down, "paddle")],
+            ), patch(
+                "core.procpool.run_cpu", new=AsyncMock(return_value=(pdf_path, [])),
+            ), patch(
+                "core.pipeline.analyze_page", new=AsyncMock(return_value=fake_page_result)
+            ), patch(
+                "core.pipeline.analyze_cross_page", new=AsyncMock(return_value=[])
+            ):
+                await run_pipeline(job_id, pdf_path)
+        finally:
+            pipeline_mod.config["app"].ocr_backend = orig_backend
+            pipeline_mod.config["app"].ocr_slices = orig_slices
+            pipeline_mod._SLICE_QUEUE_TIMEOUT = orig_timeout
+
+        cursor = await pipeline_db.execute(
+            "SELECT status, failed_pages FROM jobs WHERE id = ?", (job_id,)
+        )
+        row = await cursor.fetchone()
+        assert row["status"] == "partial_review"
+        assert json.loads(row["failed_pages"]) == [2, 3]
+        # 切换尝试本身留痕（即使备选失败）
+        cursor = await pipeline_db.execute(
+            "SELECT detail FROM audit_log WHERE job_id = ? AND action = 'ocr_failover'",
+            (job_id,),
+        )
+        fo = await cursor.fetchone()
+        assert fo is not None and "sliced_missing" in fo["detail"]
 
     @pytest.mark.asyncio
     async def test_sliced_cancel_inside_ocr_loop(self, pipeline_db, tmp_path):
@@ -3636,9 +3802,9 @@ class TestStage3CoverageGaps:
                     {"source": "llm_page", "page": 1, "type": "t",
                      "severity": "w", "description": "skip me"},
                     {"source": "rule", "page": 1, "type": "t",
-                     "severity": "w", "description": "r1"},
+                     "severity": "w", "description": "r1", "rule_id": "R1a"},
                     {"source": "rule", "page": 1, "type": "t",
-                     "severity": "w", "description": "r1"},
+                     "severity": "w", "description": "r1", "rule_id": "R1a"},
                     # user_rule 与 rule 同 (page,type) —— N1 抑制仅针对
                     # llm_cross/llm_fallback，user_rule 豁免（用户显式规则）
                     {"source": "user_rule", "page": 1, "type": "t",
@@ -3649,7 +3815,7 @@ class TestStage3CoverageGaps:
             await _run_stage3_cross_analysis(pipeline_db, job_id, 1, 2, [], 0.0)
 
         cursor = await pipeline_db.execute(
-            "SELECT description, source, user_rule_id FROM findings "
+            "SELECT description, source, user_rule_id, rule_id FROM findings "
             "WHERE job_id = ? ORDER BY description",
             (job_id,),
         )
@@ -3657,7 +3823,9 @@ class TestStage3CoverageGaps:
         assert [r["description"] for r in rows] == ["r1", "ur"]
         assert rows[1]["source"] == "user_rule"
         assert int(rows[1]["user_rule_id"]) == 5
+        assert rows[1]["rule_id"] is None  # 用户规则 id 不混入内置规则列
         assert rows[0]["source"] == "rule"
+        assert rows[0]["rule_id"] == "R1a"
 
     @pytest.mark.asyncio
     async def test_stage3_unfounded_self_review_suppressed(self, pipeline_db):

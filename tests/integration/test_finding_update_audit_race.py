@@ -28,7 +28,8 @@
 等到两个任务都确认没结束时才放锁 ⇒ 两个读**必然**都发生在任何写之前。
 这是"窗口被强制打开"，不是"窗口大概会打开" —— 用例自带反空断言。
 
-⚠️ 用**本用例私有**的锁 + `patch("api.review.db_lock", ...)`，**不要**去 acquire
+⚠️ 用**本用例私有**的锁 + `patch("api.review_write.db_lock", ...)`（写侧已
+自 api/review.py 拆入 api/review_write.py，打桩点随函数搬移），**不要**去 acquire
 模块全局那把锁：`asyncio.Lock` 一旦有等待者就绑定到当时的 event loop，而
 pytest-asyncio 每个用例一个新 loop ⇒ 拿全局锁做闸门会把锁"绑死"在旧 loop 上，
 后续用例再进 `async with db_lock` 会抛 `is bound to a different event loop`
@@ -72,7 +73,7 @@ async def test_concurrent_confirm_records_only_one_pending_to_confirmed(test_db)
     await _seed(test_db)
 
     lock = asyncio.Lock()
-    with patch("api.review.db_lock", lock):
+    with patch("api.review_write.db_lock", lock):
         # ── 强制打开窗口：先占住锁，让两个请求都停在"已读、未写"的位置 ──
         await lock.acquire()
         try:

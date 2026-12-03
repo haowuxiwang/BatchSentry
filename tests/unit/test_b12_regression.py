@@ -195,8 +195,8 @@ SIX_ONE = (
 SIG_ONLY_HEADER = _table([["序号", "操作参数", "记录数据", "签名"],
                           ["1", "按 SOP", "09:00", "王伟力"]])
 #: 真实 p5 放罐通知单的表头：交料者 / 接料者 + 独立「时间」栏，没有「签名」二字。
-HANDOVER = _table([["批号", "11270111/250101-02"],
-                   ["交料者", "杨文旋", "接料者", "丁伟力"],
+HANDOVER = _table([["批号", "93570111/250101-02"],
+                   ["交料者", "柳文旋", "接料者", "王伟力"],
                    ["时间", "09:50"]])
 SIG_DATE_HEADER = _table([["步骤", "执行人签名和日期", "检查人签名和日期"],
                           ["1", "王伟力 2025.01.21", "吴伟胜 2025.01.21"]])
@@ -286,7 +286,7 @@ def _pages(pairs) -> list[dict]:
 def probe_b12_5_needs_anchor():
     """8#2 真实形态：时刻可读、但页上没有可定位日期的锚点。"""
     findings = _check_time_reversal_cross_page(
-        _pages([(8, [{"step_no": "1", "operation": "丝裂霉素预处理岗位操作",
+        _pages([(8, [{"step_no": "1", "operation": "康泰霉素预处理岗位操作",
                       "start_time": "10:38", "end_time": "16:22"}])]))
     assert len(findings) == 1
     f = findings[0]
@@ -324,9 +324,9 @@ def _rows(*cols: str) -> list[dict]:
 def probe_b12_6_continuation_skip():
     """8#3 / 9#2：续页只有 2 行数据（未重印表头）⇒ 不参与列集合比对。"""
     pages = [
-        _matrix_page(8, "丝裂霉素预处理岗位操作",
+        _matrix_page(8, "康泰霉素预处理岗位操作",
                      [{"values": {"A": {"actual": "1"}}} for _ in range(2)]),
-        _matrix_page(9, "丝裂霉素预处理岗位操作", _rows("A", "B")),
+        _matrix_page(9, "康泰霉素预处理岗位操作", _rows("A", "B")),
     ]
     assert _check_measurement_column_consistency(pages) == []
 
@@ -353,16 +353,16 @@ def probe_b12_6_cross_op_kept():
 
 # ── B12-7：子批后缀 / 跨文书类型不是混批 ─────────────────────────────
 NINE_FOUR = (
-    "SP-1树脂吸附岗位批号 '1127011N250101-04' 是主批号的合理子批，但与预处理"
+    "SP-1树脂吸附岗位批号 '9357011N250101-04' 是主批号的合理子批，但与预处理"
     "岗位子批 '-03' 序列衔接，需确认工序顺序和批号分配逻辑是否正确。"
 )
 ELEVEN_FIVE = (
-    "第11页批号 '1127011N·250101-04' 与第9页 '1127011N250101-04' 实质相同但"
+    "第11页批号 '9357011N·250101-04' 与第9页 '9357011N250101-04' 实质相同但"
     "格式略有差异（多了一个点），可能为OCR或书写格式不一致，需确认是否为同一子批。"
 )
 FOURTEEN_FIVE = (
-    "浓缩、过滤岗位批号 '1127011N250101 -05'（有空格）与检验报告单批号 "
-    "'1127011/250101-05' 类似但格式不同，可能指向同一中间品，但记录不一致。"
+    "浓缩、过滤岗位批号 '9357011N250101 -05'（有空格）与检验报告单批号 "
+    "'9357011/250101-05' 类似但格式不同，可能指向同一中间品，但记录不一致。"
 )
 
 
@@ -376,18 +376,18 @@ def probe_b12_7_9_4():
 
 def probe_b12_7_14_5():
     pages = {14: {"record_type": "production",
-                  "page_info": {"batch_no": "1127011N250101-05"}},
+                  "page_info": {"batch_no": "9357011N250101-05"}},
              20: {"record_type": "inspection",
-                  "page_info": {"batch_no": "1127011/250101-05"}}}
+                  "page_info": {"batch_no": "9357011/250101-05"}}}
     assert check_batch_subbatch_claim(_batch_f(FOURTEEN_FIVE, 14), pages)
 
 
 def probe_b12_7_11_5_keep():
     """反向控制（11#5 tp）：只差一个 `·` 的书写格式仍应提示。"""
     pages = {9: {"record_type": "production",
-                 "page_info": {"batch_no": "1127011N250101-04"}},
+                 "page_info": {"batch_no": "9357011N250101-04"}},
              11: {"record_type": "production",
-                  "page_info": {"batch_no": "1127011N·250101-04"}}}
+                  "page_info": {"batch_no": "9357011N·250101-04"}}}
     assert check_batch_subbatch_claim(_batch_f(ELEVEN_FIVE, 11), pages) is None
 
 
@@ -401,7 +401,7 @@ def probe_b12_7_diff_main_keep():
 
 def probe_b12_7_denial_keep():
     """反向控制：文案自己否证「同一主批号」⇒ 不得按自我承认的子批豁免。"""
-    desc = ("第9页批号 '1127011N250101-04' 与预处理岗位批号不同；"
+    desc = ("第9页批号 '9357011N250101-04' 与预处理岗位批号不同；"
             "并非同一主批号，确实是两个批号。")
     assert check_batch_subbatch_claim(_batch_f(desc, 9), {}) is None
 

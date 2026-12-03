@@ -143,13 +143,8 @@ async def test_v15_tolerates_missing_archive_table(tmp_path):
 
 # ── 写路径契约：加了列但没人写 = 静默失效 ────────────────────────────────
 
-class TestWritePathCarriesGuardReason:
-    """`db/schema.sql` 声明了列，但真正的失效点在**写入**。
-
-    本仓踩过同类坑（`raw_type` 加列后 stage2 漏写）。这里用 AST 取 INSERT
-    语句里的列名，正向断言 `guard_reason` 在列清单里 —— 反向证据是
-    `test_v14_to_v15...` 里手工插值能写进去，两者合起来才闭合。
-    """
+class _InsertColumnsMixin:
+    """从源码里抽取 ``INSERT INTO <table> (...)`` 的列名集合（供两个测试类复用）。"""
 
     _INSERT_RE = re.compile(
         r"INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+(findings|findings_archive)\s*\(([^)]*)\)",
@@ -178,6 +173,15 @@ class TestWritePathCarriesGuardReason:
                     {c.strip() for c in m.group(2).split(",") if c.strip()})
         return found
 
+
+class TestWritePathCarriesGuardReason(_InsertColumnsMixin):
+    """`db/schema.sql` 声明了列，但真正的失效点在**写入**。
+
+    本仓踩过同类坑（`raw_type` 加列后 stage2 漏写）。这里用 AST 取 INSERT
+    语句里的列名，正向断言 `guard_reason` 在列清单里 —— 反向证据是
+    `test_v14_to_v15...` 里手工插值能写进去，两者合起来才闭合。
+    """
+
     def test_stage2_llm_page_insert_has_guard_reason(self):
         cols = self._insert_columns(ROOT / "core" / "pipeline" / "stage2.py")
         assert cols, "没找到 stage2 的 findings INSERT（断言会变成空转）"
@@ -199,3 +203,26 @@ class TestWritePathCarriesGuardReason:
         sql = (ROOT / "db" / "schema.sql").read_text(encoding="utf-8")
         # 两张表各一处（findings / findings_archive）
         assert sql.count("guard_reason TEXT") >= 2, sql.count("guard_reason TEXT")
+
+
+class TestWritePathCarriesRuleId(_InsertColumnsMixin):
+    """v21：规则 provenance 必须真的写进 findings / 归档，否则统计永远是空。
+
+    复用上面的 AST 取列工具（不重复解析逻辑），只换断言列名。
+    """
+
+    def test_stage3_insert_has_rule_id(self):
+        cols = self._insert_columns(ROOT / "core" / "pipeline" / "stage3.py")
+        assert cols, "没找到 stage3 的 findings INSERT（断言会变成空转）"
+        assert any("rule_id" in c for c in cols), cols
+
+    def test_archive_insert_carries_rule_id(self):
+        """归档保留规则溯源：回看历史结论时能回答"当时是哪条规则发的"。"""
+        cols = self._insert_columns(
+            ROOT / "api" / "jobs" / "actions.py", "findings_archive")
+        assert cols, "没找到归档 INSERT（断言会变成空转）"
+        assert any("rule_id" in c for c in cols), cols
+
+    def test_schema_declares_rule_id_in_both_tables(self):
+        sql = (ROOT / "db" / "schema.sql").read_text(encoding="utf-8")
+        assert sql.count("rule_id TEXT") >= 2, sql.count("rule_id TEXT")

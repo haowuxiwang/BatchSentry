@@ -41,7 +41,7 @@ _MIN_MATRIX_ROWS = 3
 #: 签名角色 → 三个"签名槽"的角色名集合（R95 提取为模块级单一来源）。
 #:
 #: ⚠️ **R96/CR-2：词表必须覆盖抽取器实际会产出的 role**。实测两份真实批记录
-#: （试用批记录 10 页 + 丝裂霉素 51 页）共出现 **22 种** role，旧词表只认 5 种英文名，
+#: （试用批记录 10 页 + 康泰霉素 51 页）共出现 **22 种** role，旧词表只认 5 种英文名，
 #: 于是 `qa_approver`（p1 赵阿巧、p6 孙文莉）、`qc_approval`、`approval`、
 #: `review`（19 次）、`checker`（6 次）、`inspector`、`acceptor` 全部落空
 #: ⇒ **签了也判"没签"**（10 页 p1/p6 的「缺少 QA 签名」、51 页 12 条
@@ -366,7 +366,7 @@ def _check_handwritten_notes(pages: list[dict]) -> list[dict]:
 def _check_batch_consistency(pages: list[dict]) -> list[dict]:
     """P0：批号一致性**只在同类文书内**比较。
 
-    清洗段批号（实测 `112701`）与生产段（`1127011N250101`）合法地不同；
+    清洗段批号（实测 `935701`）与生产段（`9357011N250101`）合法地不同；
     跨段比较会把真实记录稳定判成"混批"。分组见 `base.group_by_record_type`。
     """
     findings: list[dict] = []
@@ -382,7 +382,7 @@ def _check_batch_consistency_in_group(pages: list[dict]) -> list[dict]:
     OCR variants of the SAME batch number are grouped before comparison:
     separators ("·"/spaces/"°"), symbol noise ("^*"/"/"), full-width glyphs,
     digit confusions ("25010i" → "250101"), sheet-suffix numbers
-    ("1127011N250101-04") and prefix-truncated extractions (`112701` — the
+    ("9357011N250101-04") and prefix-truncated extractions (`935701` — the
     LLM dropped the tail) all collapse onto one group.
 
     Grouping is **structure-first and order-independent** (B1-10). Each
@@ -420,13 +420,13 @@ def _check_batch_consistency_in_group(pages: list[dict]) -> list[dict]:
     counts = {c: sum(len(v) for v in m.values()) for c, m in cores.items()}
     total_pages = sum(counts.values())
     # 锚 = 页数最多的核心串（**不再按长度** —— 旧实现让噪声最重的那串当 host，
-    # 组标签因此变成 `1127011N4250101` 这种 OCR 噪声）。
+    # 组标签因此变成 `9357011N4250101` 这种 OCR 噪声）。
     ranked = sorted(cores, key=lambda c: (-counts[c], c))
     anchor = ranked[0]
 
     # ── Tier 1：结构归一（对称、无顺序依赖、关系可判定）──────────────────
     # 前缀包含 / 尾段截断属**结构性**证据：一方是另一方的严格前缀时只能是截断读法
-    # （实测 14 页只读出 `112701`，完整读法是 `1127011N250101`）；两侧日期段相等
+    # （实测 14 页只读出 `935701`，完整读法是 `9357011N250101`）；两侧日期段相等
     # 时前缀互相包含同理。
     tier1 = [c for c in ranked[1:]
              if batch_keys_compatible(c, anchor, allow_edit_distance=False)]

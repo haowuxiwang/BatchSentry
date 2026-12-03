@@ -50,7 +50,9 @@ async def test_db_for_state_machine(tmp_path):
             -- 0-88：与 schema.sql v17 对齐（审计写入走 db.audit.insert_audit）
             finding_id INTEGER,
             prev_hash TEXT,
-            row_hash TEXT
+            row_hash TEXT,
+            -- P2a v22：操作者通道（insert_audit 落库列）
+            operator TEXT
         );
     """)
 

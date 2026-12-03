@@ -34,7 +34,7 @@
     {"id": "q04", "type": "self_review", "description": "第20页 操作人与复核人签名为同一人，存在自检自核", "expect_any": ["gmp2010-116", "gmp2010_annex_cs-15", "gmp2010-175"]},
     {"id": "q05", "type": "self_review", "description": "复核人签名字迹与操作人完全一致，复核未由他人独立完成", "expect_any": ["gmp2010-116", "alcoa_plus-002", "gmp2010-175"]},
 
-    {"id": "q06", "type": "doc_version", "description": "同一文件编号 H3-MPD-10133-R23 在同一批记录中出现 R23 与 R09 两个版本号", "expect_any": ["gmp2010-155", "nmpa_di_2020-13"]},
+    {"id": "q06", "type": "doc_version", "description": "同一文件编号 H3-MPD-80266-R23 在同一批记录中出现 R23 与 R09 两个版本号", "expect_any": ["gmp2010-155", "nmpa_di_2020-13"]},
     {"id": "q07", "type": "doc_version", "description": "现场使用的记录表为已作废的旧版本，未加盖作废标识", "expect_any": ["gmp2010-155", "gmp2010-158", "nmpa_di_2020-13"], "note": "第一百五十八条：已撤销的或旧版文件除留档备查外不得在工作现场出现 —— 直接对应'现场使用已作废版本'。"},
 
     {"id": "q08", "type": "mass_balance", "description": "第31页 物料平衡实测 98.2%，超出设定限度 99%~101%，未见差异调查记录", "expect_any": ["gmp2010-187", "gmp2010-215", "gmp2010-250"]},

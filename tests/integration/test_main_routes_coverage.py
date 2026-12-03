@@ -157,6 +157,55 @@ class TestReviewPageFullRendering:
         assert status["page_finding_counts"]["1"]["total"] == 2
 
     @pytest.mark.asyncio
+    async def test_document_scope_visible_on_non_anchor_page(
+        self, client_with_full_job, test_db,
+    ):
+        """文档级摘要锚在第 3 页，翻到第 1 页也必须能看到「全份记录」。
+
+        摘要取数是 job 级口径：按页取会让复核员在别的页误以为问题消失了
+        （只能靠跨页总览碰运气）。SSR 与 AJAX 必须同源。
+        """
+        import json as _json
+
+        meta = {
+            "scope": "document", "family": "signature", "count": 27,
+            "pages": [1, 3], "page_counts": {"1": 20, "3": 7}, "members": [],
+        }
+        cur = await test_db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, source, "
+            "description, status, aggregate_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "full-job", 3, "completeness", "info", "llm_page",
+                "全份记录共 27 处签名缺失：操作者签名空白。",
+                "pending", _json.dumps(meta, ensure_ascii=False),
+            ),
+        )
+        summary_id = cur.lastrowid
+        await test_db.commit()
+        c, _ = client_with_full_job
+
+        # 1) 非锚点页的 SSR 也要渲染
+        r = await c.get("/jobs/full-job/review?page=1")
+        assert r.status_code == 200
+        assert "全份记录（1 条跨页汇总 · 不计入本页）" in r.text
+        assert "签名缺失" in r.text
+
+        # 2) 非锚点页的 AJAX 也要带回，且不计入本页 total
+        before = (await c.get("/api/jobs/full-job/findings?page=3")).json()
+        ids = [f["id"] for f in before["findings"]]
+        assert summary_id in ids, "锚点页的 AJAX 清单必须含摘要"
+        assert before["total"] == sum(
+            1 for f in before["findings"] if f["id"] != summary_id
+        ), "摘要不得计入本页 total"
+        after = (await c.get("/api/jobs/full-job/findings?page=1")).json()
+        assert summary_id in [f["id"] for f in after["findings"]], \
+            "非锚点页的 AJAX 清单也必须含摘要"
+        assert all(
+            g["finding_ids"].count(summary_id) == 0
+            for g in after.get("finding_groups", [])
+        ), "文档级摘要不得进入本页同类型分组"
+
+    @pytest.mark.asyncio
     async def test_review_with_no_structured_json(self, client_with_full_job):
         """structured_json 为 NULL 的页应正常渲染（无矩阵）。"""
         c, _ = client_with_full_job

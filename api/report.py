@@ -45,6 +45,7 @@ async def _audit_report_export(job_id: str, fmt: str, size: int) -> None:
         async with db_lock:
             await insert_audit(
                 db, job_id, "report_export", detail=f"format={fmt} size={size}",
+                operator="local_user",
             )
             await db.commit()
     except Exception as e:
@@ -77,6 +78,29 @@ async def _load_exemptions(db, job_id: str) -> list[dict]:
             })
     exemptions.sort(key=lambda x: x["page"])
     return exemptions
+
+
+async def _load_flagged_pages(db, job_id: str) -> set[int]:
+    """带完整性警告的页集合（assurance 分层输入，JSON 导出路径用）。
+
+    判据唯一来源是 core.finding_quality.page_is_flagged —— 与复核页
+    list_findings 完全一致；Markdown 路径复用其已有的 page_cache 扫描。
+    """
+    from core.finding_quality import page_is_flagged
+    flagged: set[int] = set()
+    cursor = await db.execute(
+        "SELECT page, structured_json FROM page_cache "
+        "WHERE job_id = ? AND structured_json IS NOT NULL",
+        (job_id,),
+    )
+    for r in await cursor.fetchall():
+        try:
+            sj = json.loads(r["structured_json"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if page_is_flagged(sj):
+            flagged.add(r["page"])
+    return flagged
 
 
 async def _generate_report_md_cached(job_id: str) -> str:
@@ -126,29 +150,18 @@ async def _generate_report_md_cached(job_id: str) -> str:
     from api.review import _review_stats_from_rows
     review_stats = _review_stats_from_rows(findings)
     # p19 配套：复核耗时（审计时间戳聚合，纯函数 core.review_timing）
-    from core.review_timing import (
-        summarize_evidence_usage, summarize_review_timing,
-    )
-    cursor = await db.execute(
-        "SELECT action, finding_id, created_at FROM audit_log WHERE job_id = ? "
-        "AND action IN ('finding_update', 'evidence_open') ORDER BY created_at",
-        (job_id,),
-    )
-    _review_events = [dict(r) for r in await cursor.fetchall()]
-    review_timing = summarize_review_timing(
-        [e["created_at"] for e in _review_events
-         if e["action"] == "finding_update"],
-        uploaded_at=job["created_at"],
-    )
-    # W2-4：证据并排查看率 / 打开→裁决间隔（"点击快 ≠ 判断快"）。
-    review_timing["evidence"] = summarize_evidence_usage(_review_events)
+    review_timing = await _load_review_timing(db, job_id, findings, job)
     # 对抗审查 P1：零 findings ≠ 全部合规。OCR 全空页/分析缺失时 job 照样
     # 终态 review，旧报告输出"✅ 无需人工复核"= 静默合规通过假象。
     # 报告头部与汇总必须声明 OCR 覆盖情况，供复核者判定可信度。
     empty_pages = 0
     unanalyzed_pages = 0
+    # N2 导出分层：页完整性警告集合（与复核页 list_findings 同一 core 判据），
+    # 复用同一次 page_cache 扫描，不为分层再多打一次全表查询。
+    flagged_pages: set[int] = set()
+    from core.finding_quality import page_is_flagged
     pc = await db.execute(
-        "SELECT structured_json FROM page_cache WHERE job_id = ?", (job_id,)
+        "SELECT page, structured_json FROM page_cache WHERE job_id = ?", (job_id,)
     )
     for r in await pc.fetchall():
         sj_raw = r["structured_json"]
@@ -162,6 +175,14 @@ async def _generate_report_md_cached(job_id: str) -> str:
             continue
         if isinstance(sj, dict) and sj.get("_ocr_empty"):
             empty_pages += 1
+        if page_is_flagged(sj):
+            flagged_pages.add(r["page"])
+    # N2 导出分层：读时附加 tier / assurance（与 api/review.py 同一实现，
+    # 徽章只是建议，不改 finding.status）。附加后的字段随 findings 进入
+    # 渲染输入摘要 ⇒ 页警告变化时缓存自动失效，无需再单列 flagged_pages。
+    from core.finding_quality import attach_review_tier, attach_assurance
+    attach_review_tier(findings)
+    attach_assurance(findings, flagged_pages)
     # 缓存 key = **渲染输入的内容摘要**（对抗审查 R84 第二十四批）。
     #
     # 旧 key = (job_id, findings 数量, last_id, status_hash, 豁免**规模**)，
@@ -281,26 +302,18 @@ async def download_report_json(job_id: str, request: Request = None):
     )
     findings = [dict(r) for r in await cursor.fetchall()]
     exemptions = await _load_exemptions(db, job_id)
+    # N2 导出分层：与复核页同一 core 判据（tier + assurance 读时推导），
+    # 下游不必再按 source/evidence_strength 自己猜分层。
+    from core.finding_quality import (
+        attach_review_tier, attach_assurance, assurance_counts, tier_counts,
+    )
+    attach_review_tier(findings)
+    attach_assurance(findings, await _load_flagged_pages(db, job_id))
     # round-23 C：复核反馈统计随 JSON 报告导出（下游做规则阈值调优分析）
     from api.review import _review_stats_from_rows
     review_stats = _review_stats_from_rows(findings)
     # 复核耗时：与 Markdown 报告同一口径（audit_log 时间戳 + 上传时刻）
-    from core.review_timing import (
-        summarize_evidence_usage, summarize_review_timing,
-    )
-    cursor = await db.execute(
-        "SELECT action, finding_id, created_at FROM audit_log WHERE job_id = ? "
-        "AND action IN ('finding_update', 'evidence_open') ORDER BY created_at",
-        (job_id,),
-    )
-    _review_events = [dict(r) for r in await cursor.fetchall()]
-    review_timing = summarize_review_timing(
-        [e["created_at"] for e in _review_events
-         if e["action"] == "finding_update"],
-        uploaded_at=job["created_at"],
-    )
-    # W2-4：证据并排查看率 / 打开→裁决间隔（"点击快 ≠ 判断快"）。
-    review_timing["evidence"] = summarize_evidence_usage(_review_events)
+    review_timing = await _load_review_timing(db, job_id, findings, job)
     logger.info(f"[{job_id}] Report.json generated: {len(findings)} findings, {len(exemptions)} exemptions")
     # #148：GMP 导出件必须自带"这份报告覆盖了什么、缺了什么"。原先 job 块只有
     # status/页数/耗时 ⇒ 下游拿到一份 status=partial_review 的报告，无从知道
@@ -342,6 +355,10 @@ async def download_report_json(job_id: str, request: Request = None):
         "findings": findings,
         "count": len(findings),
         "manual_check_count": manual_check_count,
+        # N2：三层保障计数 + 来源分级（与复核页 assurance_counts/tier_counts
+        # 同口径；增量键，不升 schema_version，下游按键存在分支即可）。
+        "assurance_counts": assurance_counts(findings),
+        "tier_counts": tier_counts(findings),
         "ocr_exemptions": exemptions,
         "review_stats": review_stats,
         "review_timing": review_timing,
@@ -372,6 +389,49 @@ def _append_manual_check_section(lines: list[str], manual: list[dict], esc) -> N
         lines.append(f"  - {esc(f['description'])}")
         if f.get("ocr_text"):
             lines.append(f"  - OCR原文: `{esc(f['ocr_text'][:100])}`")
+        lines.append("")
+
+
+def _append_assurance_section(
+    lines: list[str], counts: dict, tiers: dict, auto_items: list[dict], esc,
+) -> None:
+    """N2：复核保障分层章节（与复核页同一 core 判据，读时推导）。
+
+    导出此前只有 findings 清单，丢失了"免复核 / 建议采纳 / 需复核"分层 ——
+    下游拿到报告无从知道哪些结论可抽检、哪些必须逐条复核。绿色通过清单
+    只列 auto 层（确定性规则 + OCR 证据 + 金标校准 sufficient）；徽章是
+    建议不是自动放行，最终裁决仍以人工复核为准。
+    """
+    lines.append("---")
+    lines.append("")
+    lines.append("## 复核保障分层")
+    lines.append("")
+    lines.append(
+        f"- **免复核（auto）**: {counts['auto']} 条 · "
+        f"**建议采纳（suggest）**: {counts['suggest']} 条 · "
+        f"**需复核（manual）**: {counts['manual']} 条"
+    )
+    lines.append(
+        f"- 来源分级: 规则命中 {tiers.get('rule', 0)} 条 · "
+        f"LLM 辅助 {tiers.get('llm', 0)} 条"
+    )
+    lines.append("")
+    lines.append(
+        "> 分层与复核页同口径，由金标校准快照推导（校准不足一律降为"
+        "「建议采纳/需复核」，fail-closed）。「免复核」仅是抽检建议，"
+        "不改变条目状态，最终裁决以人工复核为准。"
+    )
+    lines.append("")
+    if auto_items:
+        lines.append("### 绿色通过清单（免复核层，建议抽检）")
+        lines.append("")
+        for f in auto_items:
+            rule = f" | 规则 `{esc(f['rule_id'])}`" if f.get("rule_id") else ""
+            lines.append(
+                f"- **第{f['page']}页** | `{esc(f['type'])}` "
+                f"{zh_finding_status(f['status'])}{rule}"
+            )
+            lines.append(f"  - {esc(f['description'])}")
         lines.append("")
 
 
@@ -436,7 +496,59 @@ def _append_review_stats_section(lines: list[str], stats: dict, esc) -> None:
                 f"{s['rejected']} 条（{s['reject_rate'] * 100:.1f}%，"
                 f"待复核 {s['pending']}）{flag}"
             )
+    # v21 决策回流：规则级精确率（confirmed / 已裁决）。这是"哪条规则在
+    # 制造噪声"的直接答案；未归属行（LLM/历史/聚合）单列，不混入规则分母。
+    by_rule = stats.get("by_rule") or []
+    decided_rules = [r for r in by_rule if r.get("decided")]
+    if decided_rules:
+        lines.append("")
+        lines.append("### 按规则精确率（决策回流）")
+        lines.append("")
+        for r in decided_rules:
+            rid = r.get("rule_id") or "unattributed"
+            desc = r.get("rule_desc") or ""
+            name = f"`{esc(rid)}`" if rid != "unattributed" else "未归属"
+            if desc:
+                name += f" {esc(desc)}"
+            flag = " ⚠️ 精确率偏低，建议核查该规则判据/阈值" if (
+                r["precision"] < 0.5 and r["decided"] >= 2
+            ) else ""
+            lines.append(
+                f"- {name}: 精确率 {r['precision'] * 100:.1f}%"
+                f"（确认 {r['confirmed']} / 驳回 {r['rejected']} / "
+                f"修正 {r['corrected']}，共 {r['total']} 条，"
+                f"待复核 {r['pending']}）{flag}"
+            )
     lines.append("")
+
+
+async def _load_review_timing(db, job_id: str, findings: list[dict], job) -> dict:
+    """复核耗时 / 证据使用 / 页驻留 / 族覆盖 —— 两个报告端点共用一套口径。
+
+    事件全部来自 `audit_log`（时间戳由服务端生成，前端不可伪造）：
+    `finding_update` / `evidence_open` / `page_view`。
+    """
+    from core.review_timing import (
+        summarize_evidence_usage, summarize_family_timing,
+        summarize_page_dwell, summarize_review_timing,
+    )
+    cursor = await db.execute(
+        "SELECT action, finding_id, detail, created_at FROM audit_log "
+        "WHERE job_id = ? AND action IN "
+        "('finding_update', 'evidence_open', 'page_view') ORDER BY created_at",
+        (job_id,),
+    )
+    events = [dict(r) for r in await cursor.fetchall()]
+    timing = summarize_review_timing(
+        [e["created_at"] for e in events if e["action"] == "finding_update"],
+        uploaded_at=job["created_at"],
+    )
+    # W2-4：证据并排查看率 / 打开→裁决间隔（"点击快 ≠ 判断快"）。
+    timing["evidence"] = summarize_evidence_usage(events)
+    # 每页有效驻留；族摘要"一次裁决覆盖几条证据"（证明折叠真的省了点击）。
+    timing["page_dwell"] = summarize_page_dwell(events)
+    timing["family"] = summarize_family_timing(events, findings)
+    return timing
 
 
 def _append_review_timing_section(
@@ -477,6 +589,19 @@ def _append_review_timing_section(
         lines.append(
             f"- **平均每条决策**: {format_duration(timing['per_decision_s'])}"
             "（含组级批量裁决；用于对比人工逐条翻页核对）"
+        )
+    # 页驻留 / 族覆盖：回答"折叠到底替人省了多少逐条核对"。
+    dwell = timing.get("page_dwell") or {}
+    if dwell.get("median_dwell_s") is not None:
+        lines.append(
+            f"- **每页中位驻留**: {format_duration(dwell['median_dwell_s'])}"
+            f"（停留超过 {format_duration(dwell.get('capped_s'))} 视为离开，不计入）"
+        )
+    fam = timing.get("family") or {}
+    if fam.get("decisions"):
+        lines.append(
+            f"- **族摘要裁决覆盖**: {fam['decisions']} 次裁决覆盖 "
+            f"{fam['covered']} 条证据（平均每次 {fam['per_decision']} 条）"
         )
     # W2-4：只有真正用过证据并排才输出 —— 不把"功能未使用"写成噪声。
     ev = timing.get("evidence") or {}
@@ -545,7 +670,16 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
     # B12-2：主清单与「需人工核对」集合在此分流（读侧唯一入口，见
     # core.finding_quality.split_manual_check）。证据不足的条目**不删除** ——
     # 报告附录仍逐条列出，只是不再混进主问题清单的结论里。
-    from core.finding_quality import is_document_scope, split_manual_check
+    from core.finding_quality import (
+        assurance_counts, is_document_scope, split_manual_check, tier_counts,
+    )
+    # N2 导出分层：读端点已附加 assurance（与复核页同口径）。单测用裸 dict
+    # 直调时无该字段 ⇒ 整节省略，不伪造"0 条免复核"。计数在分流**前**统计
+    # 全集（复核页口径含需人工核对/跨页摘要条目）。
+    has_assurance = any("assurance" in f for f in findings)
+    a_counts = assurance_counts(findings) if has_assurance else None
+    src_tiers = tier_counts(findings) if has_assurance else None
+    auto_items = [f for f in findings if f.get("assurance") == "auto"]
     findings, manual_check = split_manual_check(findings)
     # 文档级摘要（跨页汇总）单列一节：它们的 `page` 只是落库锚点，写的是
     # "全份记录共 N 处"。逐条印在 "**第5页**" 下会把跨页事实读成单页缺陷。
@@ -687,6 +821,10 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
     # B12-2：证据不足的条目单独成章（不删除、不混入主清单）
     if manual_check:
         _append_manual_check_section(lines, manual_check, esc)
+
+    # N2：复核保障分层 + 绿色通过清单（导出件不得丢失复核页的分层口径）
+    if has_assurance:
+        _append_assurance_section(lines, a_counts, src_tiers, auto_items, esc)
 
     # 门禁 2（OCR 金标发布门禁）：豁免页清单 — 人工已核对原图的 OCR
     # 不完整页面，在报告中显式列出，GMP 审计可追溯。

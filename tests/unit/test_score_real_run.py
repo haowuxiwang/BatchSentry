@@ -167,6 +167,40 @@ def test_fingerprint_is_content_key_and_type_sensitive():
     assert ev.finding_fingerprint(a) != ev.finding_fingerprint(dict(a, page=9))
 
 
+def test_fingerprint_match_is_exact_and_beats_free_text():
+    """fingerprint 声明后只按内容判（与 uid 同纪律）。
+
+    变异方向：去掉 fingerprint 分支 ⇒ 同页两条都被自由文本兜底命中 ⇒ 红。
+    """
+    fs = _two_same_page()
+    fp2 = ev.finding_fingerprint(fs[1])
+    hits = [f for f in fs if ev._matches(f, {"fingerprint": fp2})]
+    assert len(hits) == 1 and hits[0]["id"] == 2
+    # 负控：不存在的指纹不命中
+    assert not [f for f in fs if ev._matches(f, {"fingerprint": "0" * 12})]
+    # 优先性：指纹命中时，附带的自由文本条件不得把它挡回去
+    fp1 = ev.finding_fingerprint(fs[0])
+    assert len([f for f in fs
+                if ev._matches(f, {"fingerprint": fp1, "text_all": ["不可能出现"]})]) == 1
+
+
+def test_fingerprint_expect_zero_survives_uid_drift():
+    """仲裁金标跨运行可判：页内序号整体漂移，内容键仍命中目标。"""
+    target = _f(page=8, desc="日期读数异常（另一条）")
+    gold = {"labels": [{
+        "id": "FP", "criterion": True, "evidence": "manual", "description": "误报",
+        "match": {"fingerprint": ev.finding_fingerprint(target)},
+        "expect": {"min": 0, "max": 0},
+    }]}
+    fs = _two_same_page()
+    assert not ev.evaluate(fs, gold)["ok"], "目标还在却判绿 = 假通过"
+    # 新一轮：同页多了一条更早的条目 ⇒ 目标 uid 从 8#2 漂到 8#3
+    drifted = [dict(_f(page=8, desc="新增条目"), id=0)] + fs
+    assert ev.assign_uids(drifted)[2] == "8#3"
+    assert not ev.evaluate(drifted, gold)["ok"], "uid 漂移不得让误报钉失效"
+    assert ev.evaluate(fs[:1], gold)["ok"], "目标消失 ⇒ 绿"
+
+
 def test_main_fails_closed_on_empty_inputs(tmp_path, capsys):
     gold_p = tmp_path / "gold.json"
     gold_p.write_text(json.dumps(GOLD), encoding="utf-8")

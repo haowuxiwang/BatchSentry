@@ -69,41 +69,69 @@ def validate_cases(gt: dict, corpus: dict[str, list[dict]]) -> None:
 # ── 规则层执行（离线：屏蔽 LLM 两条支路）────────────────────────────────────
 
 
-async def run_rules(pages: list[dict]) -> list[dict]:
+async def _run_all(corpus: dict[str, list[dict]],
+                   case_ids: list[str]) -> dict[str, list[dict]]:
+    """单事件循环跑全部 case（屏蔽 LLM 两条支路，零外部依赖）。"""
     from unittest.mock import AsyncMock, patch
 
     from core.rules import analyze_cross_page
 
+    out: dict[str, list[dict]] = {}
     with patch("core.rules._llm_fallback_check", new=AsyncMock(return_value=[])), \
             patch("core.rules._llm_based_check", new=AsyncMock(return_value=[])):
-        return await analyze_cross_page(pages, job_id="eval")
+        for cid in case_ids:
+            out[cid] = await analyze_cross_page(corpus[cid], job_id="eval")
+    return out
 
 
 # ── 打分（纯函数）──────────────────────────────────────────────────────────
 
 
 def score_case(case: dict, findings: list[dict], noise_types: set[str]) -> dict:
-    """单例打分：期望/允许/噪声三分，返回 TP/FP/FN 明细。"""
-    expected = {(e["page"], e["type"]) for e in case.get("expect", [])}
+    """单例打分（P1b：rule_id 精确匹配）。
+
+    - expect **带 rule_id**：按 (page,type,rule_id) 三元组**多重集**匹配（计数敏感）。
+    - expect **无 rule_id**（legacy 11 例）：按 (page,type) **集合语义** —— 吸收该 pair
+      的全部 produced（重复不记 FP，保持旧行为）；tp 项回填首条 produced 的 rule_id。
+    - FP = remaining 产出中 type 不在 allowed_extra_types 的项。
+    tp/fp/fn 项：有 rule_id → [page,type,rule_id]，否则 [page,type]（sorted 兼容旧测试）。
+    """
     allowed = set(case.get("allowed_extra_types", []))
-
-    produced_pairs = [(f.get("page"), f.get("type")) for f in findings]
-    produced_set = set(produced_pairs)
-
-    tp = sorted(expected & produced_set)
-    fn = sorted(expected - produced_set)
-    fp = sorted({
-        p for p in produced_set
-        if p not in expected and p[1] not in allowed
-    })
-    noise = sum(1 for _, t in produced_pairs if t in noise_types)
+    produced = [(f.get("page"), f.get("type"), f.get("rule_id")) for f in findings]
+    remaining = list(produced)
+    tp: list[list] = []
+    fn: list[list] = []
+    for e in case.get("expect", []):
+        page, ftype = e["page"], e["type"]
+        rid = e.get("rule_id")
+        if rid is None:
+            hits = [x for x in remaining if x[0] == page and x[1] == ftype]
+            if hits:
+                first_rid = hits[0][2]
+                tp.append([page, ftype, first_rid] if first_rid else [page, ftype])
+                remaining = [x for x in remaining
+                             if not (x[0] == page and x[1] == ftype)]
+            else:
+                fn.append([page, ftype])
+        else:
+            triple = (page, ftype, rid)
+            if triple in remaining:
+                remaining.remove(triple)
+                tp.append([page, ftype, rid])
+            else:
+                fn.append([page, ftype, rid])
+    fp: list[list] = []
+    for page, ftype, rid in remaining:
+        if ftype not in allowed:
+            fp.append([page, ftype, rid] if rid else [page, ftype])
+    noise = sum(1 for _, t, _ in produced if t in noise_types)
     return {
         "case_id": case["case_id"],
         "known_gap": bool(case.get("known_gap")),
         "n_findings": len(findings),
-        "tp": [list(x) for x in tp],
-        "fp": [list(x) for x in fp],
-        "fn": [list(x) for x in fn],
+        "tp": sorted(tp),
+        "fp": sorted(fp),
+        "fn": sorted(fn),
         "noise": noise,
         "precision": _safe_div(len(tp), len(tp) + len(fp)),
         "recall": _safe_div(len(tp), len(tp) + len(fn)),
@@ -125,6 +153,19 @@ def aggregate(scored: list[dict]) -> dict:
     f1 = round(2 * p * r / (p + r), 4) if (p and r) else None
     total = sum(s["n_findings"] for s in active)
     noise = sum(s["noise"] for s in active)
+    # per-rule 分桶：仅统计带 rule_id 的三元组项（legacy 无 rule_id 项不进桶，
+    # 但仍计入上面的 micro 汇总）。n = tp+fn = 该规则的期望正例样本量。
+    per_rule: dict[str, dict] = {}
+    for s in active:
+        for kind in ("tp", "fp", "fn"):
+            for item in s[kind]:
+                if len(item) == 3:
+                    b = per_rule.setdefault(item[2], {"tp": 0, "fp": 0, "fn": 0})
+                    b[kind] += 1
+    for b in per_rule.values():
+        b["n"] = b["tp"] + b["fn"]
+        b["precision"] = _safe_div(b["tp"], b["tp"] + b["fp"])
+        b["recall"] = _safe_div(b["tp"], b["tp"] + b["fn"])
     return {
         "cases_scored": len(active),
         "cases_known_gap": len(scored) - len(active),
@@ -133,6 +174,7 @@ def aggregate(scored: list[dict]) -> dict:
         "total_findings": total,
         "noise_findings": noise,
         "noise_ratio": _safe_div(noise, total),
+        "per_rule": dict(sorted(per_rule.items())),
     }
 
 
@@ -141,14 +183,15 @@ def aggregate(scored: list[dict]) -> dict:
 
 def evaluate() -> dict:
     gt = load_ground_truth()
-    corpus = _load_corpus_module().build_cases()
+    mod = _load_corpus_module()
+    corpus = mod.build_cases() | mod.build_generated_cases()
     validate_cases(gt, corpus)
     noise_types = set(gt.get("noise_types", []))
 
-    scored = []
-    for case in gt["cases"]:
-        findings = asyncio.run(run_rules(corpus[case["case_id"]]))
-        scored.append(score_case(case, findings, noise_types))
+    findings_by_case = asyncio.run(
+        _run_all(corpus, [c["case_id"] for c in gt["cases"]]))
+    scored = [score_case(case, findings_by_case[case["case_id"]], noise_types)
+              for case in gt["cases"]]
 
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -162,22 +205,34 @@ def evaluate() -> dict:
 def _print_report(report: dict) -> None:
     s = report["summary"]
     print("\n════════ Finding 离线评测（规则层）════════")
-    print(f"{'case':<38}{'n':>4} {'TP':>3} {'FP':>3} {'FN':>3}  P/R")
-    for c in report["cases"]:
-        tag = "  [known_gap]" if c["known_gap"] else ""
-        p = "—" if c["precision"] is None else f"{c['precision']:.2f}"
-        r = "—" if c["recall"] is None else f"{c['recall']:.2f}"
-        print(f"{c['case_id']:<38}{c['n_findings']:>4} "
-              f"{len(c['tp']):>3} {len(c['fp']):>3} {len(c['fn']):>3}  {p}/{r}{tag}")
-        for kind in ("fn", "fp"):
-            for page, ftype in c[kind]:
-                label = "漏报" if kind == "fn" else "误报"
-                print(f"      {label}: p{page} {ftype}")
+    failed = [c for c in report["cases"] if c["fp"] or c["fn"]]
+    if failed:
+        print(f"{'case':<38}{'n':>4} {'TP':>3} {'FP':>3} {'FN':>3}  P/R")
+        for c in failed:
+            tag = "  [known_gap]" if c["known_gap"] else ""
+            p = "—" if c["precision"] is None else f"{c['precision']:.2f}"
+            r = "—" if c["recall"] is None else f"{c['recall']:.2f}"
+            print(f"{c['case_id']:<38}{c['n_findings']:>4} "
+                  f"{len(c['tp']):>3} {len(c['fp']):>3} {len(c['fn']):>3}  {p}/{r}{tag}")
+            for kind in ("fn", "fp"):
+                for item in c[kind]:
+                    label = "漏报" if kind == "fn" else "误报"
+                    rid = f" [{item[2]}]" if len(item) == 3 else ""
+                    print(f"      {label}: p{item[0]} {item[1]}{rid}")
+    else:
+        print("  全部 case 通过（无 FP / FN）。")
     print(f"\n汇总（{s['cases_scored']} 例，排除 {s['cases_known_gap']} 例 known_gap）：")
     print(f"  precision={s['precision']}  recall={s['recall']}  F1={s['f1']}")
     print(f"  TP={s['tp']} FP={s['fp']} FN={s['fn']}")
     print(f"  噪声 KPI：{s['noise_findings']}/{s['total_findings']} "
           f"条为噪声类型（占比 {s['noise_ratio']}）")
+    per_rule = s.get("per_rule") or {}
+    if per_rule:
+        print(f"\n  {'rule':<8}{'n':>4} {'TP':>4} {'FP':>4} {'FN':>4}  precision/recall")
+        for rid, b in per_rule.items():
+            pp = "—" if b["precision"] is None else f"{b['precision']:.3f}"
+            rr = "—" if b["recall"] is None else f"{b['recall']:.3f}"
+            print(f"  {rid:<8}{b['n']:>4} {b['tp']:>4} {b['fp']:>4} {b['fn']:>4}  {pp}/{rr}")
 
 
 def _print_real_samples_note() -> None:

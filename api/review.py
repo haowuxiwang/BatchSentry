@@ -3,7 +3,7 @@ import json
 import logging
 from typing import Optional, Any
 from urllib.parse import urlencode
-from fastapi import APIRouter, Body, HTTPException, Form, Request
+from fastapi import APIRouter, HTTPException, Form, Request
 
 from db.client import get_db
 from db.audit import insert_audit
@@ -44,8 +44,27 @@ from core.finding_quality import (  # noqa: E402
 _STATS_TOP_TYPES = 5
 
 
+def _rule_desc_map() -> dict[str, str]:
+    """内置规则 id → 中文描述（仅用于展示；取不到时静默降级为空）。
+
+    只读 ``RULE_REGISTRY`` 静态元数据，不调用 ``enabled_rule_specs()``
+    （后者会读 config，纯统计函数不应引入 IO）。
+    """
+    try:
+        from core.rules.registry import RULE_REGISTRY
+        return {s.id: s.description for s in RULE_REGISTRY}
+    except Exception:  # 注册表不可用不阻断统计
+        return {}
+
+
 def _review_stats_from_rows(rows: list[dict]) -> dict:
-    """聚合 findings 行（type/severity/source/status）为复核统计。"""
+    """聚合 findings 行（type/severity/source/rule/status）为复核统计。
+
+    ``by_rule`` 是决策回流的核心：复核员的 confirm/reject/corrected 直接
+    变成规则级精确率 ``confirmed / (confirmed + rejected + corrected)``，
+    回答"哪条规则在制造噪声"。历史行没有 rule_id（v21 之前）⇒ 归入
+    ``unattributed``，不按 type 反推（同一 type 可来自多条规则）。
+    """
     total = len(rows)
     by_status: dict[str, int] = {}
     for r in rows:
@@ -100,6 +119,41 @@ def _review_stats_from_rows(rows: list[dict]) -> dict:
             by_src.items(), key=lambda kv: (-kv[1]["total"], kv[0])
         )
     ]
+    # 按规则精确率（v21 决策回流）：confirmed/(confirmed+rejected+corrected)。
+    # 无 rule_id 的历史行/聚合摘要归 unattributed —— 不按 type 猜归属。
+    rule_desc = _rule_desc_map()
+    by_rule_map: dict[str, dict] = {}
+    for r in rows:
+        rid = str(r.get("rule_id") or "").strip()
+        if not rid:
+            if (r.get("source") or "") == "user_rule" and r.get("user_rule_id"):
+                rid = f"user:{r['user_rule_id']}"
+            else:
+                rid = "unattributed"
+        d = by_rule_map.setdefault(rid, {
+            "rule_id": rid, "total": 0, "pending": 0,
+            "confirmed": 0, "rejected": 0, "corrected": 0,
+        })
+        d["total"] += 1
+        st = r.get("status") or "pending"
+        if st in ("pending", "confirmed", "rejected", "corrected"):
+            d[st] += 1
+    by_rule = []
+    for rid, d in by_rule_map.items():
+        decided = d["confirmed"] + d["rejected"] + d["corrected"]
+        by_rule.append({
+            **d,
+            "decided": decided,
+            # 精确率：修正视为"结论方向不可直接采信"，与驳回同列分母。
+            "precision": round(d["confirmed"] / decided, 4) if decided else None,
+            "rule_desc": rule_desc.get(rid, ""),
+        })
+    # 可行动优先：有裁决的在前；精确率低的在前；样本量大的在前。
+    by_rule.sort(key=lambda x: (
+        x["decided"] == 0,
+        x["precision"] if x["precision"] is not None else 1.0,
+        -x["decided"], x["rule_id"],
+    ))
     return {
         "total": total,
         "adjudicated": adjudicated,
@@ -114,6 +168,7 @@ def _review_stats_from_rows(rows: list[dict]) -> dict:
         "reject_rate": reject_rate,
         "top_rejected_types": top_rejected,
         "by_source": by_source,
+        "by_rule": by_rule,
     }
 
 
@@ -133,7 +188,8 @@ async def get_review_stats(job_id: str, request: Request = None):
     if not (await cursor.fetchone()):
         raise HTTPException(404, "Job 不存在")
     cursor = await db.execute(
-        "SELECT type, severity, source, status FROM findings WHERE job_id = ?",
+        "SELECT type, severity, source, status, rule_id, user_rule_id "
+        "FROM findings WHERE job_id = ?",
         (job_id,),
     )
     stats = _review_stats_from_rows([dict(r) for r in await cursor.fetchall()])
@@ -330,12 +386,37 @@ async def revert_suppression(
             finding_id=new_id,
             detail=(f"suppression_id={suppression_id} page={sup['page']} "
                     f"→ finding_id={new_id}{note}"),
+            operator="local_user",
         )
         await db.commit()
     logger.info(
         f"[{job_id}] Suppression {suppression_id} reverted → finding {new_id}"
     )
     return {"ok": True, "finding_id": new_id, "page": sup["page"]}
+
+
+async def load_document_scope_findings(db, job_id: str) -> list[dict]:
+    """取该 job 的全部「文档级摘要」行（scope=document）。
+
+    SQL 只做**粗筛**（避免把每页 OCR 全文拉回 Python 再过滤）：
+    `aggregate_meta` 含 `"scope": "document"`，或历史行的 `ocr_text` 以
+    `aggregated ` 开头。最终判据仍走 `core.finding_quality.is_document_scope`
+    —— 单一真值，不在 SQL 另写一套（历史行没有 scope 字段，靠前缀兜底）。
+
+    SSR（main.py）与 AJAX（list_findings）共用本函数，否则两条路径的
+    「全份记录」会在翻页后消失或重复。
+    """
+    from core.finding_quality import is_document_scope
+    cursor = await db.execute(
+        "SELECT * FROM findings WHERE job_id = ? AND ("
+        "aggregate_meta LIKE '%\"scope\": \"document\"%' "
+        "OR ocr_text LIKE 'aggregated %')",
+        (job_id,),
+    )
+    rows = [dict(r) for r in await cursor.fetchall()]
+    for f in rows:
+        f["aggregate_meta"] = _json_or_none(f.get("aggregate_meta"))
+    return [f for f in rows if is_document_scope(f)]
 
 
 @router.get("/jobs/{job_id}/findings")
@@ -352,10 +433,11 @@ async def list_findings(
 
     统一端点：支持 status 和 page 过滤（AJAX 翻页用 page 参数）。
     分页：limit（默认 50，max 200）+ offset，防止 100+ findings 一次返回卡顿。
-    order=confidence：按置信度升序（最需要人工关注的排前面）。置信度为
-    读时计算（#8 字段级置信度）：LLM 生成型来源 + 所在页带完整性警告
-    标记 → 扣分；确定性规则层产出满分基准。不落库（无 schema 变更），
-    信号变化（如页面横幅消除后重跑）自动反映。
+    order=confidence：按"风险优先"升序（最需要人工关注的排前面）。该值是
+    `core.finding_quality.confidence_for` 的**确定性优先级代理**（来源 × 页面
+    完整性信号），**不是**校准后的正确概率；UI 文案统一写"来源优先级，非概率"
+    （T-P2-2：要么按金标校准，要么明确它只是排序口径）。读时计算（#8 字段级），
+    不落库（无 schema 变更），信号变化（如页面横幅消除后重跑）自动反映。
     """
     # P2-1: GET 读端点守卫统一（request=None 时跳过，兼容单元测试直接调用）
     from core.security import is_local_request
@@ -489,6 +571,22 @@ async def list_findings(
         assert count_row is not None  # COUNT(*) 聚合查询必返回一行
         total = count_row[0]
 
+    # 文档级摘要（scope=document）是"全份记录"口径，不属于任何单页。按页查询
+    # 时必须并集返回，否则复核员在非锚点页看不到「全份记录」区（只能靠跨页
+    # 总览发现）。SSR（main.py）用同一 helper，保证两条渲染路径同源。
+    from core.finding_quality import is_document_scope
+    if page is not None:
+        doc_rows = await load_document_scope_findings(db, job_id)
+        # total 的口径是"本页清单"，锚在本页的摘要行此前被算进了 COUNT，
+        # 但它们不属于本页 → 扣掉，避免"本页共 N 条"比清单多。
+        anchored = sum(1 for d in doc_rows if d.get("page") == page)
+        # 先剔掉本页查询带回的摘要行再算 present —— 否则锚在本页的摘要行会
+        # 既被剔除、又被"已存在"判定挡在并集外，直接从清单里消失。
+        findings = [f for f in findings if not is_document_scope(f)]
+        present = {f.get("id") for f in findings}
+        findings = findings + [d for d in doc_rows if d.get("id") not in present]
+        total = max(0, total - anchored)
+
     # 三色复核分级（M6/T6.4）：与 SSR（main.py 复核页）共用同一 core 函数，
     # 前端只读 f.tier —— 避免"SSR 一套颜色、AJAX 又一套"的映射漂移。
     from core.finding_quality import attach_review_tier, tier_counts
@@ -499,6 +597,11 @@ async def list_findings(
     for f in findings:
         f["needs_manual_check"] = needs_manual_check(f)
     manual_check_count = sum(1 for f in findings if f["needs_manual_check"])
+    # N2 复核保障分层（读时推导，与 SSR 同一 core 判据）：auto=免复核 /
+    # suggest=建议采纳 / manual=需复核。徽章只是建议，不改 finding.status。
+    from core.finding_quality import assurance_counts, attach_assurance
+    _flagged = {p for p, fl in page_flags.items() if fl}
+    attach_assurance(findings, _flagged)
 
     # P0-3 区域级证据锚：把每条 finding 锚回 OCR 版面区域（读时推导，不落库）。
     # 读时推导而非写入期固化：区域来自 page_cache.regions_json（与 OCR 产物
@@ -519,6 +622,7 @@ async def list_findings(
     # 只回传 `finding_ids` 而不是完整 items —— 同一条 finding 在响应里出现
     # 两遍会把载荷翻倍（本页最多 200 条），而前端手里已有 findings 本体。
     from core.finding_quality import group_findings
+    # 分组只针对"本页问题"：把文档级摘要按 (page,type) 分组会造出跨页伪组。
     finding_groups = [
         {
             "page": g["page"],
@@ -526,7 +630,7 @@ async def list_findings(
             "severity": g["severity"],
             "finding_ids": [f.get("id") for f in g["items"]],
         }
-        for g in group_findings(findings)
+        for g in group_findings([f for f in findings if not is_document_scope(f)])
     ]
 
     return {
@@ -538,6 +642,8 @@ async def list_findings(
         "offset": offset,
         "has_more": (offset + limit) < total,
         "tier_counts": tier_count,
+        # N2：三层保障计数（与 SSR 首屏同一口径）
+        "assurance_counts": assurance_counts(findings),
         # P0-2：同页同类型聚合骨架（顺序 = findings 首次出现顺序）
         "finding_groups": finding_groups,
         # B12-2：当前过滤集内「需人工核对」的条数（与主清单独立计数）
@@ -639,240 +745,24 @@ async def get_finding_evidence(
     )
 
 
-@router.post("/jobs/{job_id}/review-events")
-async def post_review_event(
-    job_id: str, payload: dict = Body(...), request: Request = None
-):
-    """前端复核事件埋点（W2-4）：目前只接受 ``evidence_open``。
+# ── 写侧拆分（God-file ceiling，见 CLAUDE.md）─────────────────────────────
+# review-events / finding 裁决 / 页面豁免搬入 api/review_write.py（叶子：
+# 只 import db/core，绝不反向 import 本模块）。include 位置 = 原注册位置
+# （evidence 之后、audit 之前），路由匹配顺序不变。
+# revert_suppression 留守：tests/unit/test_suppression_ledger.py 源码锁定
+# 本模块必须含回退端点路径与 `suppression_reverted` 审计动作名。
+from api.review_write import router as review_write_router  # noqa: E402
 
-    只回答"复核员是否真的打开过证据、从打开到裁决隔了多久"，**不参与**
-    任何判定。写 audit_log 而不是新表：事件量与裁决同阶，审计链已有哈希，
-    无需再造一套存储。
-    """
-    from core.security import is_local_request
-    if request is not None and not is_local_request(request):
-        raise HTTPException(403, "Forbidden (non-local request)")
-    action = str(payload.get("action") or "")
-    if action != "evidence_open":
-        raise HTTPException(400, "仅支持 action=evidence_open")
-    raw_fid = payload.get("finding_id")
-    if raw_fid is None:
-        raise HTTPException(400, "finding_id 必须是整数")
-    try:
-        finding_id = int(raw_fid)
-    except (TypeError, ValueError):
-        raise HTTPException(400, "finding_id 必须是整数")
-    db = await get_db()
-    cursor = await db.execute(
-        "SELECT page FROM findings WHERE id = ? AND job_id = ?",
-        (finding_id, job_id),
-    )
-    row = await cursor.fetchone()
-    if not row:
-        raise HTTPException(404, "问题记录不存在")
-    detail = json.dumps(
-        {"action": action, "finding_id": finding_id, "page": row["page"]},
-        ensure_ascii=False,
-    )
-    async with db_lock:
-        await insert_audit(
-            db, job_id, "evidence_open", detail=detail, finding_id=finding_id
-        )
-        await db.commit()
-    return {"ok": True}
+router.include_router(review_write_router)
 
-
-@router.post("/jobs/{job_id}/findings/{finding_id}")
-async def update_finding(
-    job_id: str,
-    finding_id: int,
-    request: Request = None,
-    status: Optional[str] = Form(default=None),
-    reviewer_note: Optional[str] = Form(default=None),
-    corrected_text: Optional[str] = Form(default=None),
-):
-    """Update a finding (confirm/reject/correct).
-
-    Phase 3 fix: parameters use Form() because the review.html frontend posts
-    application/x-www-form-urlencoded. Without Form(), FastAPI treats them as
-    query params and returns 400 'No fields to update'.
-    """
-    # 对抗审查（cr-18）：Form 编码为 CORS 简单请求（无 preflight），
-    # 恶意网页可跨站篡改 findings 状态/意见，污染 GMP 审计。与上传端点对齐。
-    from core.security import is_local_request
-    if request is not None and not is_local_request(request):
-        raise HTTPException(403, "Forbidden (non-local request)")
-    db = await get_db()
-
-    # Validate status value
-    valid_statuses = {"confirmed", "rejected", "corrected", "pending"}
-    if status and status not in valid_statuses:
-        logger.warning(f"[{job_id}] Invalid status update: finding={finding_id} status={status}")
-        raise HTTPException(400, f"无效状态: {status}. 只能是 {valid_statuses} 之一")
-
-    # GMP 数据卫生（对抗审查）：复核意见/修正文本无上限会推高 DB 体积，
-    # 且多 MB 表单文本经 aiosqlite 单连接无缓冲写入易卡顿。上限 2000 字符。
-    _MAX_NOTE_LEN = 2000
-    for label, val in (("reviewer_note", reviewer_note), ("corrected_text", corrected_text)):
-        if val is not None and len(val) > _MAX_NOTE_LEN:
-            raise HTTPException(
-                400,
-                f"{label} 超过 {_MAX_NOTE_LEN} 字符上限 "
-                f"(实际 {len(val)} 字符, 截断示例 {val[:_MAX_NOTE_LEN]!r}...)",
-            )
-
-    sets: list[str] = []
-    params: list[Any] = []
-    if status:
-        sets.append("status = ?")
-        params.append(status)
-    if reviewer_note is not None:
-        sets.append("reviewer_note = ?")
-        params.append(reviewer_note)
-    if corrected_text is not None:
-        sets.append("corrected_text = ?")
-        params.append(corrected_text)
-    if status in ("confirmed", "rejected", "corrected"):
-        sets.append("reviewed_at = datetime('now','localtime')")
-    elif status == "pending":
-        sets.append("reviewed_at = NULL")
-
-    if not sets:
-        raise HTTPException(400, "没有需要更新的字段")
-
-    params.extend([finding_id, job_id])
-
-    # P-ADV3 修复：UPDATE findings + INSERT audit_log + commit 必须在 db_lock
-    # 内原子执行，与 pipeline 的并发写入共享同一锁，防止 aiosqlite 单连接
-    # 上的事务边界被穿插。
-    #
-    # F4（2026-10-20 实测复现）：读 `old_status` 的 SELECT **也**必须在这把锁里。
-    # 此前它在锁外读、锁内写，两个并发 `confirmed` 都读到 `pending`，审计于是写成
-    # 两条 `pending → confirmed` —— 终态对，但**审计轨迹错**（21 CFR 11.10(e)：
-    # 审计不得给出错误的历史）。护栏：tests/integration/test_finding_update_audit_race.py
-    # ⚠️ 不要改成 `UPDATE ... RETURNING status`：实测（sqlite 3.45.1）RETURNING
-    # 返回的是**更新后**的值，拿不到 old_status ⇒ 解决不了本条。
-    async with db_lock:
-        cursor = await db.execute(
-            "SELECT id, status FROM findings WHERE id = ? AND job_id = ?",
-            (finding_id, job_id),
-        )
-        row = await cursor.fetchone()
-        if not row:
-            logger.warning(f"[{job_id}] Finding not found: {finding_id}")
-            raise HTTPException(404, "问题记录不存在")
-
-        old_status = row["status"]
-
-        action_parts = []
-        if status:
-            action_parts.append(f"status: {old_status} → {status}")
-        if reviewer_note is not None:
-            action_parts.append(f"note: '{reviewer_note[:50]}'")
-        if corrected_text is not None:
-            action_parts.append(f"corrected: '{corrected_text[:50]}'")
-
-        await db.execute(
-            f"UPDATE findings SET {', '.join(sets)} WHERE id = ? AND job_id = ?",
-            params,
-        )
-        await insert_audit(
-            db, job_id, "finding_update",
-            finding_id=finding_id,
-            detail="; ".join(action_parts),
-        )
-        await db.commit()
-
-    logger.info(
-        f"[{job_id}] Finding update: id={finding_id} "
-        f"{old_status}→{status or '(unchanged)'}"
-        + (f" note={reviewer_note[:30]!r}" if reviewer_note else "")
-        + (f" corrected={corrected_text[:30]!r}" if corrected_text else "")
-    )
-    return {"ok": True}
-
-
-@router.post("/jobs/{job_id}/pages/{page}/exemption")
-async def set_page_exemption(
-    job_id: str,
-    page: int,
-    request: Request = None,
-    reason: Optional[str] = Form(default=None),
-    revoke: int = Form(default=0),
-):
-    """Set or revoke a manual OCR-integrity exemption for a page.
-
-    门禁 2（docs/OCR_GOLDEN_CORPUS.md）：每页必须 integrity=ok 或带有人工
-    确认的豁免及原因。复核者对照 PDF 原图确认该页可接受后，在此记录
-    豁免原因 — 写入 page_cache.ocr_diagnostics.exemption，GMP 可追溯
-    （audit_log 记录 action=ocr_exemption / ocr_exemption_revoke）。
-    """
-    # 与 finding 更新一致：is_local_request 防 CSRF。
-    from core.security import is_local_request
-    if request is not None and not is_local_request(request):
-        raise HTTPException(403, "Forbidden (non-local request)")
-    _MAX_REASON_LEN = 500
-    if not revoke:
-        if not reason or not reason.strip():
-            raise HTTPException(400, "豁免原因不能为空")
-        if len(reason) > _MAX_REASON_LEN:
-            raise HTTPException(
-                400,
-                f"豁免原因超过 {_MAX_REASON_LEN} 字符上限（实际 {len(reason)}）",
-            )
-    db = await get_db()
-    # F3-b（2026-10-20 实测复现）：读-改-写必须在**同一临界区**。
-    # 此前 SELECT 在锁外，UPDATE 写回的是**锁外读到的那份副本** ⇒ 中间任何写者
-    # 刚写进这一行的内容会被整份覆盖；而 `self_heal._rotation_heal` 就是这样的
-    # 写者（且它根本不拿锁）。后果：设了豁免再自愈 ⇒ 豁免没了；反过来 ⇒ 自愈
-    # 诊断没了。护栏：tests/integration/test_page_exemption_atomicity.py
-    # 注：审计在这里必须用裸 INSERT —— `_audit_log` 自取 db_lock（非重入）。
-    async with db_lock:
-        cursor = await db.execute(
-            "SELECT ocr_diagnostics FROM page_cache WHERE job_id = ? AND page = ?",
-            (job_id, page),
-        )
-        row = await cursor.fetchone()
-        if not row:
-            raise HTTPException(404, "页面不存在")
-
-        diag_str = row["ocr_diagnostics"] or "{}"
-        try:
-            diag = json.loads(diag_str) if isinstance(diag_str, str) else {}
-        except json.JSONDecodeError:
-            diag = {}
-        if not isinstance(diag, dict):
-            diag = {}
-
-        if revoke:
-            had = "exemption" in diag
-            diag.pop("exemption", None)
-            if not had:
-                raise HTTPException(400, "该页面没有已记录的豁免")
-        else:
-            # 上文 650-657 已保证非 revoke 分支 reason 非空
-            assert reason is not None
-            diag["exemption"] = {
-                "reason": reason.strip()[: _MAX_REASON_LEN],
-                "created_at": __import__("time").strftime("%Y-%m-%d %H:%M:%S"),
-            }
-
-        await db.execute(
-            "UPDATE page_cache SET ocr_diagnostics = ? WHERE job_id = ? AND page = ?",
-            (json.dumps(diag, ensure_ascii=False), job_id, page),
-        )
-        action = "ocr_exemption_revoke" if revoke else "ocr_exemption"
-        detail = (
-            f"page={page} 撤销豁免"
-            if revoke
-            else f"page={page} reason={(reason or '').strip()[:100]!r}"
-        )
-        await insert_audit(db, job_id, action, detail=detail)
-        await db.commit()
-    logger.info(
-        f"[{job_id}] Page exemption {'revoked' if revoke else 'set'}: page={page}"
-    )
-    return {"ok": True, "exemption": diag.get("exemption")}
+# 入口逐名 re-export：既有 `from api.review import update_finding / ...`
+# 保持可用。⚠️ 打桩点随函数搬移 —— patch("api.review.db_lock") 不再影响
+# 这三个端点，须 patch("api.review_write.db_lock")（见两个原子性护栏测试）。
+from api.review_write import (  # noqa: E402,F401
+    post_review_event,
+    set_page_exemption,
+    update_finding,
+)
 
 
 @router.get("/jobs/{job_id}/audit")

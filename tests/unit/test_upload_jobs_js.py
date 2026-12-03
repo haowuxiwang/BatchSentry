@@ -528,6 +528,61 @@ console.log(JSON.stringify({ shown: shown, offHidden: off.classList.contains("hi
 
 
 # ─────────────────────────────────────────────────────────────────────
+# V6：遗留 DB 行的开发术语错误文案 —— 显示层人性化（双路径同口径）
+# ─────────────────────────────────────────────────────────────────────
+class TestLegacyErrorHumanized:
+    """后端文案已在 R103 修复，但旧 DB 行仍是「运行时看门狗…」「应用重启
+    恢复：原状态 ocr_running…」这类内部术语。显示层必须换成人话，
+    且**静态渲染与实时刷新两条路径同口径**（#134 的教训）；
+    新文案/普通消息必须逐字透传，原始文案留在 title 供报障。"""
+
+    WATCHDOG = "运行时看门狗：任务在「analyzing」停滞 900 秒（阈值 900 秒）无进展，已标记为失败供重试"
+    RECOVER = "应用重启恢复：原状态 ocr_running 非终态，标记为 error 供重试"
+
+    def test_static_path_humanizes_legacy_messages(self):
+        body = """
+await respondAt(0, { jobs: [
+  JOB({ id: "W", status: "error", error_message: "%s" }),
+  JOB({ id: "R", status: "error", error_message: "%s" }),
+], total_pages: 1, total_jobs: 2 });
+const w = rowOf("W").querySelector(".job-error");
+const r = rowOf("R").querySelector(".job-error");
+console.log(JSON.stringify({ w: w.textContent, r: r.textContent,
+                             wTitle: w.title, rTitle: r.title }));
+""" % (self.WATCHDOG, self.RECOVER)
+        got = _probe(body)
+        for key in ("w", "r"):
+            assert "看门狗" not in got[key] and "analyzing" not in got[key], got
+            assert "ocr_running" not in got[key] and "error 供重试" not in got[key], got
+            assert "重试" in got[key], f"人性化文案必须给出出路：{got[key]}"
+        assert got["wTitle"] == self.WATCHDOG, "原始文案必须留在 title（报障要用）"
+        assert got["rTitle"] == self.RECOVER
+
+    def test_live_path_uses_same_wording_as_static(self):
+        body = """
+await respondAt(0, { jobs: [JOB({ status: "analyzing" })], total_pages: 1, total_jobs: 1 });
+frame({ id: "J1", status: "error", error_message: "%s" });
+const live = rowOf("J1").querySelector(".job-error");
+console.log(JSON.stringify({ text: live.textContent, title: live.title,
+                             same: live.textContent === window.PbcJobRows.humanizeError("%s") }));
+""" % (self.WATCHDOG, self.WATCHDOG)
+        got = _probe(body)
+        assert got["same"] is True, "实时路径与渲染层口径分叉"
+        assert "看门狗" not in got["text"]
+        assert got["title"] == self.WATCHDOG
+
+    def test_new_backend_wording_passes_through_verbatim(self):
+        """R103 的新文案是后端单一真值，显示层**不得**再改写。"""
+        msg = "任务被中断（已完成 3/5 页分析）。OCR 结果与已分析页已保留，点「重试」会从中断处继续，不会重复消耗配额。"
+        body = """
+await respondAt(0, { jobs: [JOB({ status: "error", error_message: "%s" })],
+                     total_pages: 1, total_jobs: 1 });
+console.log(JSON.stringify({ text: rowOf("J1").querySelector(".job-error").textContent }));
+""" % msg
+        assert _probe(body)["text"] == msg
+
+
+# ─────────────────────────────────────────────────────────────────────
 # 终态：用快照重建行
 # ─────────────────────────────────────────────────────────────────────
 class TestTerminalFrameRebuildsRow:

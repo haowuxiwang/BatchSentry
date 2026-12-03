@@ -136,13 +136,13 @@ class TestSafeDiv:
 class TestGroundTruthContract:
     def test_load_and_shape(self):
         gt = ef.load_ground_truth()
-        assert gt["schema_version"] == 1
+        assert gt["schema_version"] == 2
         assert isinstance(gt["noise_types"], list) and gt["noise_types"]
         assert gt["cases"]
 
     def test_case_ids_match_corpus(self):
         gt = ef.load_ground_truth()
-        corpus = sc.build_cases()
+        corpus = sc.build_cases() | sc.build_generated_cases()
         ef.validate_cases(gt, corpus)  # 不抛即通过
 
     def test_mismatch_raises(self):
@@ -263,16 +263,95 @@ class TestRealBaselineContract:
 def test_evaluate_end_to_end_baseline():
     """跑全语料（离线规则层），断言基线达标。
 
-    M4 起 R12 落地，`self_review` 用例由 known_gap 转为验收 → 无 known_gap；
-    用例总数 11（原 7 + M4 新增 4）。
+    P1a 机器标注扩量后：11 legacy + 24 规则 × 60 生成 = 1451 例，无 known_gap。
+    判据 F1=1.0；per-rule 每规则 precision/recall=1.0 且期望样本量 n≥30
+    （这是 P2 assurance auto 层"免复核"的实测背书）。
     """
     report = ef.evaluate()
     s = report["summary"]
     assert s["cases_known_gap"] == 0
-    assert s["cases_scored"] == 11
+    assert s["cases_scored"] == 1451
     assert s["fp"] == 0 and s["fn"] == 0
     assert s["precision"] == 1.0 and s["recall"] == 1.0 and s["f1"] == 1.0
     assert s["noise_findings"] > 0
+    per_rule = s["per_rule"]
+    assert len(per_rule) == 24, "24 规则都应有实测分桶"
+    for rid, b in per_rule.items():
+        assert b["n"] >= 30, f"{rid} 期望样本量不足 30：{b['n']}"
+        assert b["precision"] == 1.0 and b["recall"] == 1.0, f"{rid} 未达全绿：{b}"
+        assert b["fp"] == 0 and b["fn"] == 0, f"{rid} 有 FP/FN：{b}"
+
+
+def test_generated_corpus_deterministic_and_seed_reproducible():
+    """种子复现：同种子逐位一致；换种子结构变化（变体确实沿 rng 维度展开）。"""
+    a = sc.build_generated_cases()
+    b = sc.build_generated_cases()
+    assert a == b, "同种子两次构造必须逐位一致"
+    assert len(a) == 24 * 60
+    other = sc.build_generated_cases(seed=1)
+    assert set(other) == set(a), "case_id 集合与种子无关"
+    assert other != a, "换种子应产生不同变体（否则 rng 未被消费）"
+
+
+def test_generated_labels_match_corpus_ids():
+    labels = sc.generated_labels()
+    corpus = sc.build_generated_cases()
+    assert [l["case_id"] for l in labels] == list(corpus)
+    for l in labels:
+        assert l["known_gap"] is False
+        assert l["allowed_extra_types"] == []
+        for e in l["expect"]:
+            assert "rule_id" in e, "生成 case 的 expect 必须带 rule_id（三元组匹配）"
+
+
+def test_negative_cases_produce_zero_findings():
+    """精度护栏：每个 *_neg_* case 全页 0 finding（expect=[] 且 allowed=[]）。"""
+    report = ef.evaluate()
+    neg = [c for c in report["cases"] if c["case_id"].endswith(tuple(
+        f"_neg_{i:02d}" for i in range(30)))]
+    assert len(neg) == 24 * 30
+    for c in neg:
+        assert c["n_findings"] == 0, f"{c['case_id']} 负例报出了 finding：{c['fp']}"
+
+
+class TestPerRuleBucket:
+    """per-rule 分桶：只统计带 rule_id 的三元组项；legacy 二元组项不进桶。"""
+
+    def test_triples_bucketed_pairs_ignored(self):
+        scored = [
+            {"known_gap": False, "n_findings": 3, "noise": 0,
+             "tp": [[1, "time_reversal", "R1a"], [1, "completeness"]],
+             "fp": [[2, "param_out_of_spec", "R3"]],
+             "fn": [[1, "step_gap", "R10"]]},
+        ]
+        pr = ef.aggregate(scored)["per_rule"]
+        assert pr["R1a"] == {"tp": 1, "fp": 0, "fn": 0, "n": 1,
+                             "precision": 1.0, "recall": 1.0}
+        assert pr["R3"]["fp"] == 1 and pr["R3"]["precision"] == 0.0
+        assert pr["R10"]["fn"] == 1 and pr["R10"]["recall"] == 0.0
+        assert "completeness" not in pr  # 二元组 legacy 项不进桶
+
+    def test_multiset_count_sensitive(self):
+        """R4 正例期望两条相同三元组：产出 1 条 → 1 TP + 1 FN（计数敏感）。"""
+        case = {"case_id": "r4_pos_00",
+                "expect": [{"page": 1, "type": "suspicious_date", "rule_id": "R4"},
+                           {"page": 1, "type": "suspicious_date", "rule_id": "R4"}]}
+        got = ef.score_case(case, [{"page": 1, "type": "suspicious_date", "rule_id": "R4"}],
+                            {"completeness"})
+        assert len(got["tp"]) == 1 and len(got["fn"]) == 1
+        assert got["recall"] == 0.5
+
+    def test_legacy_pair_absorbs_duplicates(self):
+        """legacy 无 rule_id：集合语义吸收该 pair 全部产出，重复不记 FP。"""
+        case = {"case_id": "suspicious_future_date",
+                "expect": [{"page": 1, "type": "suspicious_date"}],
+                "allowed_extra_types": ["completeness"]}
+        got = ef.score_case(case, [
+            {"page": 1, "type": "suspicious_date", "rule_id": "R4"},
+            {"page": 1, "type": "suspicious_date", "rule_id": "R4"},
+        ], {"completeness"})
+        assert len(got["tp"]) == 1 and got["fp"] == [] and got["fn"] == []
+        assert got["tp"][0] == [1, "suspicious_date", "R4"]  # 回填首条 rule_id
 
 
 class TestRealSampleContract:

@@ -50,6 +50,12 @@ _STATIC_FIELDS = {
     "llm_json_mode": "LLM_JSON_MODE",  # 结构化输出 json_object（网关不支持自动降级）
     # vLLM 思考模式：true/false/auto（auto = 不下发参数，走网关默认）
     "llm_enable_thinking": "LLM_ENABLE_THINKING",
+    # 混合路由（H0）：LLM 外溢策略与熔断参数（默认 fail-closed）
+    "llm_external_fallback": "LLM_EXTERNAL_FALLBACK",
+    "llm_fallback_order": "LLM_FALLBACK_ORDER",
+    "llm_internal_providers": "LLM_INTERNAL_PROVIDERS",
+    "llm_breaker_fails": "LLM_BREAKER_FAILS",
+    "llm_breaker_cooldown": "LLM_BREAKER_COOLDOWN",
     "kb_prompt_inject": "KB_PROMPT_INJECT",  # KB-2：知识库条文参考注入（RAG grounding，默认开）
     "paddle_ocr_api_url": "PADDLE_OCR_API_URL",
     "paddle_ocr_token": "PADDLE_OCR_TOKEN",
@@ -94,6 +100,13 @@ class SettingsUpdate(BaseModel):
     kb_prompt_inject: Optional[bool] = None
     # vLLM 思考模式：true / false / auto（auto = 不下发参数）
     llm_enable_thinking: Optional[str] = None
+    # 混合路由（H0）：外溢授权默认 False（fail-closed）；order/internal
+    # 为逗号分隔 provider 名；breaker 参数为正整数
+    llm_external_fallback: Optional[bool] = None
+    llm_fallback_order: Optional[str] = None
+    llm_internal_providers: Optional[str] = None
+    llm_breaker_fails: Optional[int] = None
+    llm_breaker_cooldown: Optional[int] = None
     # 向后兼容字段（旧前端仍可使用）
     deepseek_api_key: Optional[str] = None
     deepseek_base_url: Optional[str] = None
@@ -222,6 +235,27 @@ def _build_env_updates(
         # llm_provider 需校验为已注册的 provider（如果新增 provider 的
         # llm_providers_add 与 llm_provider 同批提交，注册表尚未更新，
         # 我们允许这次写入但内存热更新在 add 之后执行）
+        if field in ("llm_breaker_fails", "llm_breaker_cooldown"):
+            try:
+                n = int(value)
+            except (TypeError, ValueError):
+                errors.append(f"invalid {field}: {value!r} (must be a positive integer)")
+                continue
+            if n < 1:
+                errors.append(f"invalid {field}: {value!r} (must be >= 1)")
+                continue
+            env_updates[env_key] = str(n)
+            mem_updates[field] = n
+            continue
+        if field in ("llm_fallback_order", "llm_internal_providers"):
+            names = [n.strip().lower() for n in str(value).split(",") if n.strip()]
+            invalid = [n for n in names if not _validate_provider_name(n)]
+            if invalid:
+                errors.append(f"invalid provider names in {field}: {invalid}")
+                continue
+            env_updates[env_key] = ",".join(names)
+            mem_updates[field] = ",".join(names)
+            continue
         if field == "ocr_slices":
             try:
                 n = int(value)
@@ -535,6 +569,7 @@ async def update_settings(req: SettingsUpdate, request: Request):
             await insert_audit(
                 db, "system", "settings_update",
                 detail="fields=" + ",".join(sorted(env_updates.keys())),
+                operator="local_user",
             )
             await db.commit()
     except Exception as e:

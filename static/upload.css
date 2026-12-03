@@ -7,3 +7,41 @@ html, body {
 }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 4px; }
+
+/* ── 移动端历史行（≤640px）─────────────────────────────────────────────
+   根因：行内状态组与操作组均 shrink-0，文件名列（flex-1 min-w-0）在窄屏
+   被挤压到 ~1 字符宽，标题/日期逐字竖排。改为可换行：文件名独占一行，
+   状态组落到下一行，操作组随外层换行。桌面端（>640px）完全不受影响。 */
+@media (max-width: 640px) {
+    #history-list li > div { flex-wrap: wrap; row-gap: 6px; }
+    #history-list li > div > a { flex-wrap: wrap; row-gap: 4px; }
+    #history-list li > div > a > div.flex-1 { flex-basis: 100%; }
+}
+/* 触屏无 hover：归档/删除按钮（opacity-0 group-hover:opacity-100）在移动端
+   永不可见。限定真实数据行（data-job-id），骨架屏不受影响。 */
+@media (hover: none) {
+    #history-list li[data-job-id] .opacity-0 { opacity: 1; }
+}
+
+/* ── 分页条（V6）─────────────────────────────────────────────────────
+   390px 下「← 上一页」「下一页 →」按钮文字折行破版：按钮禁止换行，
+   窄屏允许整条换行居中（计数行与按钮组各占一行），桌面端不受影响。 */
+#history-pagination button { white-space: nowrap; }
+@media (max-width: 640px) {
+    #history-pagination > div {
+        flex-wrap: wrap;
+        row-gap: 4px;
+        justify-content: center;
+        text-align: center;
+    }
+}
+/* 触屏最小触控目标 44px（Apple HIG / WCAG 2.5.8）：归档/删除/恢复与分页
+   按钮桌面端保持紧凑（px-2 py-1），仅在无 hover 的触屏设备放大命中区。 */
+@media (hover: none) {
+    #history-list li[data-job-id] button[data-action],
+    #archived-list li[data-job-id] button[data-action],
+    #history-pagination button {
+        min-height: 44px;
+        min-width: 44px;
+    }
+}

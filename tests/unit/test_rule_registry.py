@@ -92,3 +92,5 @@ class TestRegistryDrivesAnalysis:
             findings = await analyze_cross_page(pages, job_id="t")
         types = {f["type"] for f in findings}
         assert types == {"self_review"}
+        # v21：执行入口统一盖章 rule_id（落库后可按规则统计精确率）
+        assert findings and all(f.get("rule_id") == "R12" for f in findings)

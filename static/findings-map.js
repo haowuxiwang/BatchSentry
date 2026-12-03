@@ -38,6 +38,7 @@
     llm_page: "LLM单页",
     llm_fallback: "LLM兜底",
     llm_cross: "LLM跨页",
+    vlm: "VLM",
     user_rule: "用户规则",
   };
 
@@ -120,6 +121,41 @@
       .replace(/'/g, "&#39;");
   }
 
+  /* 证据行显示层人性化（W2 视觉审计 P0）：batch_inconsistency 的
+   * ocr_text 是 Python repr 调试串（batch_nos=[…]；merged_aliases=[…]，
+   * 见 core/rules/rule_doc.py）。后端格式被契约测试锁定，只在显示层翻译。
+   * 与 core/zh_map.py:humanize_evidence 同口径（test_findings_map_js.py
+   * 机检锁定）；title 保留原文供追溯。其余文本逐字透传。 */
+  function humanizeEvidence(s) {
+    var text = String(s == null ? "" : s);
+    function items(inner) {
+      var out = [];
+      var re = /'([^']*)'|"([^"]*)"/g;
+      var m;
+      while ((m = re.exec(inner)) !== null) {
+        out.push(m[1] !== undefined ? m[1] : m[2]);
+      }
+      return out;
+    }
+    function repl(label) {
+      return function (all, inner) {
+        var list = items(inner);
+        return list.length ? label + list.join("、") : all;
+      };
+    }
+    return text
+      .replace(/batch_nos=\[([^\]]*)\]/g, repl("批号："))
+      .replace(/merged_aliases=\[([^\]]*)\]/g, repl("已合并别名："));
+  }
+
+  /* 描述行内加粗（W2 视觉审计 P1）：规则/LLM 描述含 **强调**
+   * （如 core/blank_form.py「**无法据此判定记录缺失**」）。
+   * esc 后再包 <strong> —— 与 SSR main.py:render_page_links 的加粗
+   * 分支同口径（先转义后包标签，无注入面；机检 parity）。 */
+  function renderBold(s) {
+    return esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  }
+
   function severityZh(key) {
     return zhOrUnknown(SEVERITY_ZH, key);
   }
@@ -144,6 +180,8 @@
     CONFIDENCE_ZH: CONFIDENCE_ZH,
     zhOrUnknown: zhOrUnknown,
     esc: esc,
+    humanizeEvidence: humanizeEvidence,
+    renderBold: renderBold,
     severityZh: severityZh,
     sourceZh: sourceZh,
     typeZh: typeZh,

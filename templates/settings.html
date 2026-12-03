@@ -34,7 +34,7 @@
             <span class="text-muted-foreground/40">/</span>
             <span class="text-[12px] text-muted-foreground">设置</span>
           </div>
-          <h1 class="text-xl font-semibold tracking-tight">设置</h1>
+          <h1 class="text-h1 font-semibold tracking-tight">设置</h1>
           <p class="text-[12px] text-muted-foreground mt-0.5">
             管理 LLM 大模型与 OCR 文档解析凭证
           </p>
@@ -134,7 +134,7 @@
             <div class="hover-lift bg-card border border-border rounded-lg overflow-hidden">
               <div class="px-5 py-4 border-b border-border flex items-center justify-between">
                 <div>
-                  <h2 class="text-[14px] font-medium">LLM 大模型</h2>
+                  <h2 class="text-[15px] font-semibold">LLM 大模型</h2>
                   <p class="text-[12px] text-muted-foreground mt-0.5">
                     用于批记录结构化分析与问题发现
                   </p>
@@ -151,12 +151,12 @@
                     class="input"
                     style="width: auto; padding: 6px 10px; font-size: 12px"
                   >
-                    <option value="auto">auto · 不下发参数（走网关默认）</option>
-                    <option value="true">true · 强制开启（更慢、更多 token）</option>
-                    <option value="false">false · 强制关闭（更快、更省 token）</option>
+                    <option value="auto">自动 · 跟随服务商默认</option>
+                    <option value="true">强制开启 · 更慢、更耗额度</option>
+                    <option value="false">强制关闭 · 更快、更省额度</option>
                   </select>
                   <div class="text-meta text-muted-foreground mt-1">
-                    仅对私有部署（vLLM 类）网关生效；关闭思考更快、更省 token，但复杂页面的判定质量可能下降。
+                    仅对部分私有部署服务生效；关闭思考更快、更省额度，但复杂页面的判定质量可能下降。
                   </div>
                 </div>
                 <div id="llm-add-section" class="pt-3 border-t border-border">
@@ -214,7 +214,7 @@
             <div class="hover-lift bg-card border border-border rounded-lg overflow-hidden">
               <div class="px-5 py-4 border-b border-border flex items-center justify-between">
                 <div>
-                  <h2 class="text-[14px] font-medium">OCR 文档解析</h2>
+                  <h2 class="text-[15px] font-semibold">OCR 文档解析</h2>
                   <p class="text-[12px] text-muted-foreground mt-0.5">
                     将 PDF 批记录转换为结构化文本
                   </p>
@@ -290,11 +290,11 @@
                     <div>
                       <label class="field-label">模型版本</label>
                       <select class="input" name="mineru_model_version" id="mineru_model_version">
-                        <option value="vlm">VLM（推荐，精度更高）</option>
-                        <option value="pipeline">Pipeline（默认，通用解析）</option>
-                        <option value="MinerU-HTML">MinerU-HTML（HTML 结构输出）</option>
+                        <option value="vlm">高精度解析（推荐）</option>
+                        <option value="pipeline">通用解析（默认）</option>
+                        <option value="MinerU-HTML">HTML 结构输出</option>
                       </select>
-                      <p class="field-hint">pipeline=通用解析（默认）；vlm=精度更高（推荐）；MinerU-HTML=HTML 结构输出，左侧 OCR 原文以 HTML 表格展示，适合批记录。</p>
+                      <p class="field-hint">通用解析为默认模式；高精度解析适合复杂版面（推荐）；HTML 结构输出可在左侧以表格展示原文，适合批记录。</p>
                     </div>
                     <div>
                       <label class="field-label">语言</label>
@@ -305,7 +305,7 @@
                     </div>
                   </div>
                   <div class="mt-3">
-                    <label class="field-label">接口地址（Base URL）</label>
+                    <label class="field-label">接口地址</label>
                     <input
                       class="input"
                       type="text"
@@ -328,7 +328,7 @@
                     </label>
                   </div>
                   <div>
-                    <label class="field-label">分片页数（流式输出）</label>
+                    <label class="field-label">每批页数（边识别边分析）</label>
                     <input
                       class="input"
                       type="number"
@@ -341,8 +341,8 @@
                       inputmode="numeric"
                     />
                     <p class="field-hint">
-                      每片 N 页：>1 时启用流式——一片 OCR 完成立即开始该片页面 LLM 分析，
-                      边处理边出结果，无需等全部页 OCR 完成。默认 1（整份一次提交）。
+                      大于 1 时，每完成一批页面的 OCR 就立即开始该批的 LLM 分析，
+                      边处理边出结果，无需等整份识别完成。默认 1（整份一次提交）。
                     </p>
                   </div>
                 </div>
@@ -366,9 +366,9 @@
           <section data-section="rules" class="stagger-in hidden" style="--i: 5">
             <div class="hover-lift bg-card border border-border rounded-lg overflow-hidden">
               <div class="px-5 py-4 border-b border-border">
-                <h2 class="text-[14px] font-medium">合规规则</h2>
+                <h2 class="text-[15px] font-semibold">合规规则</h2>
                 <p class="text-[12px] text-muted-foreground mt-0.5">
-                  用户自定义规则注入跨页 LLM 分析
+                  自定义规则用于跨页合规分析
                   <span class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-meta font-normal" id="rules-count">0 条</span>
                   <span class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-meta font-normal" id="rules-total-chars">0 / 8000 字</span>
                   <span id="rule-last-saved" class="ml-1.5 px-1.5 py-0.5 rounded bg-muted text-meta font-normal"></span>
@@ -377,7 +377,7 @@
               <div class="p-5 flex flex-col gap-3">
                 <p class="text-[12px] text-muted-foreground leading-relaxed">
                   填写工厂/产品专属合规约束（如「XX 产品中间体储存温度必须 15-25°C」「关键工序必须双人复核签名」），
-                  跨页分析时注入 LLM 逐条核对，命中后生成 user_rule 类型的问题。留空可跳过此项。
+                  跨页分析时逐条核对，命中后在问题清单中生成对应条目。留空可跳过此项。
                 </p>
                 <div id="rules-list" class="flex flex-col gap-2"></div>
                 <div class="flex items-center gap-2 pt-2">
@@ -419,7 +419,7 @@
           <section data-section="feishu" class="stagger-in hidden" style="--i: 6">
             <div class="hover-lift bg-card border border-border rounded-lg overflow-hidden">
               <div class="px-5 py-4 border-b border-border">
-                <h2 class="text-[14px] font-medium">飞书通知</h2>
+                <h2 class="text-[15px] font-semibold">飞书通知</h2>
                 <p class="text-[12px] text-muted-foreground mt-0.5">
                   任务完成/出错时推送摘要，通知失败不影响任务处理
                 </p>
@@ -560,12 +560,12 @@
             <div class="border border-border rounded-md mb-2 px-3 py-2 flex items-center justify-between gap-3">
               <label class="flex items-center gap-2 text-[12px] cursor-pointer">
                 <input type="checkbox" id="kb_prompt_inject" class="w-4 h-4 accent-foreground cursor-pointer" />
-                跨页分析注入条文参考
+                跨页分析参考条文
               </label>
               <span id="kb-inject-msg" class="text-meta text-muted-foreground" role="status" aria-live="polite"></span>
             </div>
             <p class="text-[12px] text-muted-foreground mb-3">
-              关闭后仅在问题清单里保留引用（findings.kb_refs 不受影响），不再把条文正文拼进分析提示词。
+              关闭后仅在问题清单里保留引用（条文引用不受影响），不再把条文正文纳入分析。
             </p>
 
             <!-- 来源开关（写 config.json kb.disabled_sources，即时生效） -->
@@ -579,8 +579,8 @@
               </div>
             </div>
 
-            <!-- 条款浏览（可按来源过滤） -->
-            <div class="flex items-center gap-2 mb-3">
+            <!-- 条款浏览（可按来源过滤）。kb-toolbar：窄屏换行钩子见 settings.css -->
+            <div class="kb-toolbar flex items-center gap-2 mb-3">
               <input
                 type="text"
                 id="kb-search"
@@ -614,7 +614,7 @@
             <span id="save-msg" class="text-[12px]" role="status" aria-live="polite"></span>
           </div>
           <p class="text-[12px] text-muted-foreground leading-relaxed">
-            每个 LLM 提供商的 API Key、协议、Base URL、模型请在对应卡片内点击「保存」一次性提交（即时生效，首次保存会自动设为当前）。底部"保存全部设置"用于 OCR 与飞书通知等通用字段。
+            每个 LLM 提供商的 API Key、协议、Base URL、模型请在对应卡片内点击「保存」一次性提交（即时生效，首次保存会自动设为当前）。底部"保存全部设置"用于 OCR 与飞书通知等通用设置。
             "测试连接"会并行检测 OCR + 所有已配置的 LLM 提供商。
           </p>
         </div>

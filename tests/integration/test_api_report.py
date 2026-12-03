@@ -214,6 +214,52 @@ class TestReportMarkdown:
         assert "张工" in r3.text
 
 
+    @pytest.mark.asyncio
+    async def test_report_shows_page_dwell_and_family_coverage(
+        self, report_client, test_db,
+    ):
+        """T1：报告必须能证明"每页停多久"与"一次裁决覆盖几条证据"。
+
+        埋点只写 audit_log（服务端时间戳）；这里直接插事件，锁住口径文案，
+        避免以后改指标时报告悄悄少一行、而又没人发现。
+        """
+        import json as _json
+
+        from db.audit import insert_audit
+
+        meta = {"scope": "document", "family": "signature", "count": 27,
+                "members": []}
+        cur = await test_db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, source, "
+            "description, status, aggregate_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("report-job", 2, "completeness", "info", "llm_page",
+             "全份记录共 27 处签名缺失", "pending",
+             _json.dumps(meta, ensure_ascii=False)),
+        )
+        fid = cur.lastrowid
+        await insert_audit(
+            test_db, "report-job", "page_view",
+            detail='{"action": "page_view", "page": 1}',
+            created_at="2026-11-24 09:00:00",
+        )
+        await insert_audit(
+            test_db, "report-job", "page_view",
+            detail='{"action": "page_view", "page": 2}',
+            created_at="2026-11-24 09:02:00",
+        )
+        await insert_audit(
+            test_db, "report-job", "finding_update", finding_id=fid,
+            detail='{"action": "confirmed"}', created_at="2026-11-24 09:01:00",
+        )
+        await test_db.commit()
+
+        md = (await report_client.get("/api/jobs/report-job/report.md")).text
+        assert "每页中位驻留" in md
+        assert "2 分 0 秒" in md           # 09:00 → 09:02
+        assert "族摘要裁决覆盖" in md
+        assert "1 次裁决覆盖 27 条证据" in md
+
+
 class TestReportJson:
     """GET /api/jobs/{id}/report.json。"""
 
@@ -294,3 +340,160 @@ class TestReportExportAudit:
         rows = await cur.fetchall()
         assert len(rows) == 1
         assert "json" in rows[0][0]
+
+
+class TestReportAssuranceTiering:
+    """N2 导出分层：报告必须携带与复核页同口径的三层保障计数 + 绿色通过清单。
+
+    此前 report.md / report.json 只有 findings 清单，丢失了 auto（免复核）/
+    suggest（建议采纳）/ manual（需复核）分层 —— 下游拿到导出件无从知道
+    哪些结论可抽检、哪些必须逐条复核。
+    """
+
+    @pytest.mark.asyncio
+    async def test_report_json_has_assurance_and_tier(self, report_client):
+        """每条 finding 带 assurance/tier/理由；顶层计数与条数自洽。
+
+        fixture 的规则行无 rule_id/ocr_text ⇒ 不满足 auto 判据（与校准
+        快照内容无关，测试不依赖真实快照）。
+        """
+        r = await report_client.get("/api/jobs/report-job/report.json")
+        data = r.json()
+        counts = data["assurance_counts"]
+        assert set(counts) == {"auto", "suggest", "manual"}
+        assert sum(counts.values()) == data["count"] == 3
+        assert counts == {"auto": 0, "suggest": 3, "manual": 0}
+        assert data["tier_counts"] == {"rule": 2, "llm": 1}
+        for f in data["findings"]:
+            assert f["assurance"] in ("auto", "suggest", "manual")
+            assert f["tier"] in ("rule", "llm")
+            assert f["assurance_reason"]
+
+    @pytest.mark.asyncio
+    async def test_report_md_has_assurance_section(self, report_client):
+        """Markdown 报告含分层章节与三层计数（无 auto 时不输出绿色清单）。"""
+        r = await report_client.get("/api/jobs/report-job/report.md")
+        assert "## 复核保障分层" in r.text
+        assert "**免复核（auto）**: 0 条" in r.text
+        assert "**建议采纳（suggest）**: 3 条" in r.text
+        assert "**需复核（manual）**: 0 条" in r.text
+        assert "绿色通过清单" not in r.text
+
+    @pytest.mark.asyncio
+    async def test_report_assurance_matches_review_endpoint(self, report_client):
+        """导出分层与复核页列表端点同口径（同一 core 判据，不得各算一套）。"""
+        report = (await report_client.get("/api/jobs/report-job/report.json")).json()
+        review = (await report_client.get("/api/jobs/report-job/findings")).json()
+        assert report["assurance_counts"] == review["assurance_counts"]
+        assert report["tier_counts"] == review["tier_counts"]
+
+    @pytest.mark.asyncio
+    async def test_report_auto_tier_green_list(self, test_db, monkeypatch):
+        """校准 sufficient 的规则行 ⇒ auto 层 + 绿色通过清单（md 与 json 一致）。"""
+        import core.finding_quality as fq
+        monkeypatch.setattr(fq, "_calibration_cache", {"R-AUTO": True})
+        await test_db.execute(
+            "INSERT INTO jobs (id, filename, pdf_path, status, total_pages) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("assurance-auto", "a.pdf", "/tmp/a.pdf", "review", 1),
+        )
+        await test_db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, source, "
+            "description, status, rule_id, ocr_text) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("assurance-auto", 1, "参数越界", "warning", "rule",
+             "温度 250.0 超出范围", "pending", "R-AUTO", "温度 250.0"),
+        )
+        await test_db.commit()
+        from main import app
+        from httpx import ASGITransport
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://localhost:8000"
+        ) as client:
+            md = (await client.get("/api/jobs/assurance-auto/report.md")).text
+            data = (await client.get("/api/jobs/assurance-auto/report.json")).json()
+        assert "**免复核（auto）**: 1 条" in md
+        assert "### 绿色通过清单（免复核层，建议抽检）" in md
+        assert "`R-AUTO`" in md
+        assert data["assurance_counts"]["auto"] == 1
+        assert data["findings"][0]["assurance"] == "auto"
+
+    @pytest.mark.asyncio
+    async def test_report_assurance_fail_closed_without_calibration(
+        self, test_db, monkeypatch
+    ):
+        """校准快照缺失/无条目 ⇒ auto 降 suggest（fail-closed 延伸到导出）。"""
+        import core.finding_quality as fq
+        monkeypatch.setattr(fq, "_calibration_cache", {})
+        await test_db.execute(
+            "INSERT INTO jobs (id, filename, pdf_path, status, total_pages) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("assurance-fc", "b.pdf", "/tmp/b.pdf", "review", 1),
+        )
+        await test_db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, source, "
+            "description, status, rule_id, ocr_text) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("assurance-fc", 1, "参数越界", "warning", "rule",
+             "温度 250.0 超出范围", "pending", "R-AUTO", "温度 250.0"),
+        )
+        await test_db.commit()
+        from main import app
+        from httpx import ASGITransport
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://localhost:8000"
+        ) as client:
+            md = (await client.get("/api/jobs/assurance-fc/report.md")).text
+            data = (await client.get("/api/jobs/assurance-fc/report.json")).json()
+        assert data["assurance_counts"] == {"auto": 0, "suggest": 1, "manual": 0}
+        assert "绿色通过清单" not in md
+
+    @pytest.mark.asyncio
+    async def test_report_md_cache_invalidates_on_page_flag_change(
+        self, test_db, monkeypatch
+    ):
+        """页完整性警告变化（findings 不变）⇒ 分层变化必须使报告缓存失效。
+
+        assurance 由页警告读时推导；若缓存 key 不覆盖派生字段，撤掉警告后
+        导出仍携带过期的"需复核"分层（与 P1-A 同源的静默过期风险）。
+        """
+        import json as _json
+        import core.finding_quality as fq
+        monkeypatch.setattr(fq, "_calibration_cache", {"R-AUTO": True})
+        await test_db.execute(
+            "INSERT INTO jobs (id, filename, pdf_path, status, total_pages) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("assurance-flag", "c.pdf", "/tmp/c.pdf", "review", 1),
+        )
+        await test_db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, source, "
+            "description, status, rule_id, ocr_text) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("assurance-flag", 1, "参数越界", "warning", "rule",
+             "温度 250.0 超出范围", "pending", "R-AUTO", "温度 250.0"),
+        )
+        await test_db.execute(
+            "INSERT INTO page_cache (job_id, page, raw_html, structured_json) "
+            "VALUES (?, ?, ?, ?)",
+            ("assurance-flag", 1, "<p>x</p>",
+             _json.dumps({"_ocr_warning": True})),
+        )
+        await test_db.commit()
+        from main import app
+        from httpx import ASGITransport
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://localhost:8000"
+        ) as client:
+            md1 = (await client.get("/api/jobs/assurance-flag/report.md")).text
+            assert "**需复核（manual）**: 1 条" in md1
+            assert "绿色通过清单" not in md1
+            # 撤掉页警告（findings 一行未动）
+            await test_db.execute(
+                "UPDATE page_cache SET structured_json = ? "
+                "WHERE job_id = ? AND page = 1",
+                (_json.dumps({"steps": []}), "assurance-flag"),
+            )
+            await test_db.commit()
+            md2 = (await client.get("/api/jobs/assurance-flag/report.md")).text
+        assert "**免复核（auto）**: 1 条" in md2
+        assert "### 绿色通过清单（免复核层，建议抽检）" in md2

@@ -371,7 +371,7 @@
 - **CI 尚无冻结产物 job**：`test_frozen_smoke` 8 条在 CI 上 skip；要真跑需加 PyInstaller 构建 job。
 - 设置 P1：provider 静默改写（`config.py:714-726`）、`kb_prompt_inject` 不可达（`write.py:37-64`）。
 - 知识库空洞：2 个死键、2 个规范类型无词表、gmp2010 无 license。
-- **只有一份真实批记录（丝裂霉素）** → 泛化能力无法验证，需要第二份不同工艺/版式样本。
+- **只有一份真实批记录（康泰霉素）** → 泛化能力无法验证，需要第二份不同工艺/版式样本。
 - completeness 降噪后仍 164/272 → 判定"真缺失 vs 模板属性"需 R4 真值集。
 - 🔴 **泄露的 DeepSeek/SiliconFlow key 仍生效**（`LLM_PROVIDER=siliconflow` 用的就是那把公开
   key）→ 删除无效，**只能厂商侧轮换**（用户决策待定）。

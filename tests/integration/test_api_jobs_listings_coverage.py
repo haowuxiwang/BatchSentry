@@ -159,10 +159,11 @@ class TestLiveSnapshotStillCoversTerminal:
 
     @pytest.mark.asyncio
     async def test_steady_state_query_count_drops(self, test_db, clean_cache, monkeypatch):
-        """S2 验收「稳态 QPS 可测下降」：终态 job 的快照查询数 5 → 0。
+        """S2 验收「稳态 QPS 可测下降」：终态 job 的快照查询数 6 → 0。
 
-        终态 job 每轮仍参与聚合流推送，但快照查询（1 行 + 3 COUNT + 1 分组）
-        第二轮起全部命中缓存 —— 只剩列出候选 job 的那 1 条查询。
+        终态 job 每轮仍参与聚合流推送，但快照查询（1 行 + 3 COUNT + 1 分组
+        + 1 page_coverage，N1 覆盖面诚实化新增）第二轮起全部命中缓存 ——
+        只剩列出候选 job 的那 1 条查询。
         """
         from api.jobs import _live_jobs_snapshot
 
@@ -189,7 +190,8 @@ class TestLiveSnapshotStillCoversTerminal:
         await _live_jobs_snapshot(test_db)  # 命中缓存
         second = counter["n"]
 
-        # 首轮：1（列候选）+ 3 终态 job × 5 条 = 16
-        assert first == 16, f"首轮查询数异常：{first}"
+        # 首轮：1（列候选）+ 3 终态 job × 6 条 = 19
+        # （c248259 起 _get_job_progress 含 N1 page_coverage 查询，5 → 6）
+        assert first == 19, f"首轮查询数异常：{first}"
         # 稳态：只剩 1 条候选列举，终态快照全部复用
         assert second == 1, f"稳态未复用缓存：{second} 条查询"

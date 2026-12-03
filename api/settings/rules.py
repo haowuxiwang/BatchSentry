@@ -151,6 +151,7 @@ async def update_user_rules(req: UserRulesUpdate, request: Request):
                 await insert_audit(
                     db, "system", "user_rules_update_failed",
                     detail="; ".join(errors)[:500],
+                    operator="local_user",
                 )
                 await db.commit()
         except Exception as e:
@@ -168,6 +169,7 @@ async def update_user_rules(req: UserRulesUpdate, request: Request):
             await insert_audit(
                 db, "system", "user_rules_update",
                 detail=f"{len(cleaned)} rules (active={sum(1 for r in cleaned if r['active'])})",
+                operator="local_user",
             )
             await db.commit()
     except Exception as e:

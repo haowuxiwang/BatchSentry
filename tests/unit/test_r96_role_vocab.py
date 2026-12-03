@@ -4,7 +4,7 @@
 
 `core/rules/rule_doc.py` 的 `_has_signed()` 用**三个元组**判断"这一页到底签没签"。
 旧词表只认 5 个英文名（operator / reviewer / workshop_reviewer / qa / qa_reviewer），
-而两份真实批记录（`试用批记录.pdf` 10 页 + `丝裂霉素提取批记录.pdf` 51 页）的
+而两份真实批记录（`试用批记录.pdf` 10 页 + `康泰霉素提取批记录.pdf` 51 页）的
 `page_cache.structured_json` 里实际出现了 **22 种** role —— 于是：
 
 - `qa_approver`（p1 赵阿巧、p6 孙文莉）⇒ 报「未识别到 QA 签名」，可原页明明签了
@@ -132,7 +132,7 @@ class TestSignedButReportedMissing:
 
     def test_qc_approval_counts_as_qa_signature(self):
         descs = _descs(_steps(
-            _sig("operator", "丁伟力"), _sig("reviewer", "吴伟胜"),
+            _sig("operator", "王伟力"), _sig("reviewer", "吴伟胜"),
             _sig("qc_approval", "周丹萍"),
         ))
         assert not any("QA 签名" in d for d in descs), descs
@@ -140,7 +140,7 @@ class TestSignedButReportedMissing:
     def test_review_role_counts_as_reviewer(self):
         """`review` 在 51 页里出现 19 次（17 次带姓名）。"""
         descs = _descs(_steps(
-            _sig("operator", "丁伟力"), _sig("review", "吴伟胜"),
+            _sig("operator", "王伟力"), _sig("review", "吴伟胜"),
             _sig("qa_approver", "孙文莉"),
         ))
         assert not any("复核人签名" in d for d in descs), descs
@@ -159,7 +159,7 @@ class TestDeliberateExclusions:
 
     def test_leader_signature_does_not_count_as_qa(self):
         descs = _descs(_steps(
-            _sig("operator", "丁伟力"), _sig("reviewer", "吴伟胜"),
+            _sig("operator", "王伟力"), _sig("reviewer", "吴伟胜"),
             _sig("负责人", "刘××"),
         ))
         assert any("QA 签名" in d for d in descs), descs
@@ -170,14 +170,14 @@ class TestEmptyNameStillReported:
 
     def test_empty_qa_name_still_reports_missing(self):
         descs = _descs(_steps(
-            _sig("operator", "丁伟力"), _sig("reviewer", "吴伟胜"),
+            _sig("operator", "王伟力"), _sig("reviewer", "吴伟胜"),
             _sig("qa_approver", ""),
         ))
         assert any("QA 签名" in d for d in descs), descs
 
     def test_empty_review_name_still_reports_missing(self):
         descs = _descs(_steps(
-            _sig("operator", "丁伟力"), _sig("review", ""),
+            _sig("operator", "王伟力"), _sig("review", ""),
             _sig("qa_approver", "孙文莉"),
         ))
         assert any("复核人签名" in d for d in descs), descs

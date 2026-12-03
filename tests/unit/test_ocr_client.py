@@ -139,7 +139,7 @@ class TestMinerUClient:
             )
             zf.writestr(
                 "x_full.md",
-                "## 第一页\n\n批号 112701 含量测定\n\n称量记录：\n实际投入 25.00 kg\n理论回收率 98.5%\n\n"
+                "## 第一页\n\n批号 935701 含量测定\n\n称量记录：\n实际投入 25.00 kg\n理论回收率 98.5%\n\n"
                 "\f\n## 第二页\n\n中间体储存温度 15-25°C\n\n干燥失重 ≤0.5%\n颗粒含量 99.2%\n",
             )
         zip_bytes = buf.getvalue()
@@ -155,7 +155,7 @@ class TestMinerUClient:
         # 回退 full.md → 2 页，内容完整
         assert len(pages) == 2, f"expected 2 pages, got {len(pages)}"
         joined = "\n".join(p["markdown"]["text"] for p in pages)
-        assert "批号 112701" in joined
+        assert "批号 935701" in joined
         assert "中间体储存温度 15-25°C" in joined
 
     def test_download_result_keeps_content_list_when_complete(self):
@@ -205,7 +205,7 @@ class TestMinerUClient:
             )
             zf.writestr(
                 "x_full.md",
-                "| 批号 |\n| --- |\n| 112701 |\n"
+                "| 批号 |\n| --- |\n| 935701 |\n"
                 "| 含量 |\n| --- |\n| 99.2% |\n"
                 "| 水分 |\n| --- |\n| 0.5% |\n",
             )
@@ -235,7 +235,7 @@ class TestMinerUClient:
             )
             zf.writestr(
                 "x_full.md",
-                "| 批号 | 含量 |\n| --- | --- |\n| 112701 | 99.2% |\n",
+                "| 批号 | 含量 |\n| --- | --- |\n| 935701 | 99.2% |\n",
             )
         with _patch("core.mineru_client.requests.get") as mock_get:
             resp = mock.MagicMock()

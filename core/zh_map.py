@@ -8,6 +8,9 @@ Python 后端的单一来源；前端 JS 仍各持一份（历史原因，收敛
 
 枚举取值与 db/schema.sql / models/schemas.py 保持一致。
 """
+from __future__ import annotations
+
+import re
 
 # Finding 严重度（findings.severity）
 SEVERITY_ZH = {
@@ -132,3 +135,31 @@ def status_dot_class(key: str | None) -> str:
 def zh_finding_type(key: str) -> str:
     """finding type → 中文；未知值原样返回。"""
     return FINDING_TYPE_ZH.get(key, key)
+
+
+#: 证据行 repr 列表内的引号项（Python repr 单引号为主，含 ' 时换双引号）
+_EVIDENCE_ITEM_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+
+
+def humanize_evidence(text: str | None) -> str:
+    """证据行显示层人性化（W2 视觉审计 P0）。
+
+    batch_inconsistency 的 ocr_text 是 Python repr 调试串
+    （``batch_nos=[…]；merged_aliases=[…]``，见 core/rules/rule_doc.py）。
+    后端格式被契约测试锁定（证据可追溯），**只在显示层**翻译为
+    「批号：a、b；已合并别名：c」。其余文本逐字透传。
+
+    与 JS 侧 PbcFindingsMap.humanizeEvidence 同口径
+    （tests/unit/test_findings_map_js.py 机检锁定）；title 保留原文。
+    """
+    if not text:
+        return ""
+
+    def _repl(label: str):
+        def sub(m: re.Match) -> str:
+            items = [a or b for a, b in _EVIDENCE_ITEM_RE.findall(m.group(1))]
+            return label + "、".join(items) if items else m.group(0)
+        return sub
+
+    out = re.sub(r"batch_nos=\[([^\]]*)\]", _repl("批号："), str(text))
+    return re.sub(r"merged_aliases=\[([^\]]*)\]", _repl("已合并别名："), out)

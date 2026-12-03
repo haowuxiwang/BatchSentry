@@ -299,6 +299,44 @@ class TestTypesCleanCheck:
         assert r.status == rg.FAIL
 
 
+class TestEvalF1Check:
+    """P2/T：`check_eval_f1` 的行为分支。接线由 TestOrchestration 名字清单兜底。"""
+
+    def test_pass_carries_summary_and_threshold_flag(self, monkeypatch):
+        seen = {}
+
+        def fake(cmd, **k):
+            seen["cmd"] = cmd
+            return 0, "  precision=1.0  recall=1.0  F1=1.0\n"
+
+        monkeypatch.setattr(rg, "run_cmd", fake)
+        r = rg.check_eval_f1()
+        assert r.name == "eval_f1" and r.status == rg.PASS
+        assert "F1=1.0" in r.detail
+        assert "scripts/eval_findings.py" in seen["cmd"]
+        assert "--min-f1" in seen["cmd"]
+
+    def test_below_threshold_fails_with_output_tail(self, monkeypatch):
+        monkeypatch.setattr(rg, "run_cmd",
+                            lambda *a, **k: (1, "F1 门禁未达标：0.9 < 1.0\n"))
+        r = rg.check_eval_f1()
+        assert r.status == rg.FAIL
+        assert "0.9" in r.detail
+
+    def test_crash_is_fail_not_skip(self, monkeypatch):
+        monkeypatch.setattr(rg, "run_cmd",
+                            lambda *a, **k: (1, "Traceback (most recent call last): ..."))
+        assert rg.check_eval_f1().status == rg.FAIL
+
+    def test_timeout_is_fail(self, monkeypatch):
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="eval", timeout=600)
+
+        monkeypatch.setattr(rg, "run_cmd", boom)
+        r = rg.check_eval_f1()
+        assert r.status == rg.FAIL and "超时" in r.detail
+
+
 class TestNoPiiInTrackedFiles:
     """0-68：真实数据泄漏的结构判据（`.gitignore` 里的具体文件名）。
 
@@ -311,12 +349,12 @@ class TestNoPiiInTrackedFiles:
     def test_pure_function_flags_concrete_document_names(self):
         text = (
             "# 本地真实数据\n"
-            "丝裂霉素提取批记录.pdf\n"
+            "康泰霉素提取批记录.pdf\n"
             "用户标注.png\n"
             "  data/某公司批记录.docx  \n"
         )
         assert rg.concrete_ignored_filenames(text) == [
-            "丝裂霉素提取批记录.pdf", "用户标注.png", "data/某公司批记录.docx",
+            "康泰霉素提取批记录.pdf", "用户标注.png", "data/某公司批记录.docx",
         ]
 
     def test_pure_function_allows_globs_comments_and_generic_configs(self):
@@ -439,14 +477,18 @@ class TestOrchestration:
         # 那条检查覆盖不到的事：PDF 从未入库，而真实文件名曾写在 .gitignore 里。
         # 契约变更（2026-11-20）：新增 types_clean（mypy）。与 lint_clean 同属
         # "静态契约"：配置齐全却无人跑，积了 1 个 arg-type；紧挨 lint 便于一眼看全。
+        # 契约变更（2026-12-02，P2/T）：新增 eval_f1（规则层金标 F1 门禁，
+        # 跑 eval_findings --min-f1）。属重测试（1451 例约 40-60s），放 tests
+        # 分支、排在 tests_coverage 之前 —— 更快，规则层回归先于全量套件暴露。
         assert names == ["worktree_clean", "no_build_outputs", "no_pii_in_tracked_files",
                          "lint_clean", "types_clean", "dist_variants",
                          "artifact_freshness", "packaging_files", "rules_wired",
                          "kb_corpus", "kb_packaging", "dependency_vulns",
-                         "runtime_eol", "tests_coverage"]
+                         "runtime_eol", "eval_f1", "tests_coverage"]
         assert results[-1].status == rg.SKIP
+        assert results[-2].status == rg.SKIP
         # 结构检查必须能在**不跑测试**时给出（提交前的秒级检查路径）
-        assert all(r.status != rg.SKIP for r in results[:-1])
+        assert all(r.status != rg.SKIP for r in results[:-2])
 
     def test_build_report_overall_fail_when_any_fail(self, monkeypatch):
         monkeypatch.setattr(rg, "run_cmd", lambda *a, **k: (0, "abc1234"))

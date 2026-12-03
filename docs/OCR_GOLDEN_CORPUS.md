@@ -10,7 +10,7 @@
 
 | 样本 ID | 输入特征 | 最低验收 |
 | --- | --- | --- |
-| mitomycin-51 | 丝裂霉素提取批记录；51 页；异常 3000×4000pt 页面盒 | 51 页均有正文或明确人工豁免；第 48 页表格不得为 `simple_table`/缺失占位 |
+| mitomycin-51 | 康泰霉素提取批记录；51 页；异常 3000×4000pt 页面盒 | 51 页均有正文或明确人工豁免；第 48 页表格不得为 `simple_table`/缺失占位 |
 | standard-a4 | 标准 A4 扫描 PDF | 页数一致、页序一致、关键字段均可回跳原页 |
 | landscape-table | 横向参数矩阵 | 表头、所有数据列与测量时间完整 |
 | photographed | 旋转/透视/轻度畸变照片 | 方向校正生效；正文不被页眉页脚替代 |
@@ -29,7 +29,7 @@
     "48": {
       "expected_body": true,
       "min_tables": 1,
-      "required_tokens": ["丝裂霉素", "清洗记录"],
+      "required_tokens": ["康泰霉素", "清洗记录"],
       "manual_exception": null
     }
   }

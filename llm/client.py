@@ -255,6 +255,71 @@ class LLMClient:
         response_format: dict | None = None,
         on_call_start: Callable[[], Awaitable[None]] | None = None,
     ) -> "ChatResult":
+        """H1 混合路由薄包装：首跳 self，失败后按授权有序 fallback。
+
+        无 audit_ctx.job_id（ad-hoc / 健康探测）⇒ 不路由，保持旧行为。
+        有 job_id：self 失败（RuntimeError / LLMConfigError）后查任务级
+        allow_external + 候选链（fail-closed：未授权只保留内部 provider），
+        跳过 open 熔断（half-open 试探除外），每跳前写 llm_fallback 审计；
+        全链耗尽 ⇒ 最后异常**原样 raise**（保留 LLMConfigError 类型，
+        stage2 的 job 级早停语义不被破坏）。单 provider 重试环不变，
+        在 `_chat_result_attempt`。每跳的 llm_call_audit 自动带各自
+        client.provider（实例属性）。
+        """
+        kwargs = dict(
+            max_tokens=max_tokens, temperature=temperature, retries=retries,
+            timeout=timeout, audit_ctx=audit_ctx,
+            response_format=response_format, on_call_start=on_call_start,
+        )
+        job_id = (audit_ctx or {}).get("job_id")
+        if not job_id:
+            return await self._chat_result_attempt(
+                system_prompt, user_content, **kwargs)
+
+        from llm import router
+        try:
+            result = await self._chat_result_attempt(
+                system_prompt, user_content, **kwargs)
+        except RuntimeError as first_err:  # LLMConfigError 是其子类
+            auth = router.is_auth_failure(first_err)
+            # 400 类配置错误是请求问题而非 provider 健康问题，不计熔断
+            if auth or not isinstance(first_err, LLMConfigError):
+                router.breaker.record_failure(self.provider, auth=auth)
+            allow_ext = await router.job_allows_external(job_id)
+            candidates = router.fallback_candidates(self.provider, allow_ext)
+            last_err: RuntimeError = first_err
+            for name in candidates:
+                if not router.breaker.allow(name, lone=len(candidates) == 1):
+                    continue
+                await router.audit_fallback(
+                    job_id, self.provider, name, last_err)
+                try:
+                    result = await LLMClient(name)._chat_result_attempt(
+                        system_prompt, user_content, **kwargs)
+                except RuntimeError as err:
+                    auth = router.is_auth_failure(err)
+                    if auth or not isinstance(err, LLMConfigError):
+                        router.breaker.record_failure(name, auth=auth)
+                    last_err = err
+                    continue
+                router.breaker.record_success(name)
+                return result
+            raise last_err
+        router.breaker.record_success(self.provider)
+        return result
+
+    async def _chat_result_attempt(
+        self,
+        system_prompt: str,
+        user_content: ContentInput,
+        max_tokens: int = 4000,
+        temperature: float = 0.1,
+        retries: int = 3,
+        timeout: float = 180.0,
+        audit_ctx: dict | None = None,
+        response_format: dict | None = None,
+        on_call_start: Callable[[], Awaitable[None]] | None = None,
+    ) -> "ChatResult":
         """Send a chat completion request with retry and exponential backoff.
 
         Args:
@@ -287,6 +352,13 @@ class LLMClient:
             if audit_ctx.get("stage"):
                 parts.append(f"stage={audit_ctx['stage']}")
             ctx_tag = f" [{', '.join(parts)}]" if parts else ""
+
+        # P2a：prompt 全文留痕 —— 循环前序列化一次（重试共享同一输入），
+        # 落 llm_call_audit.prompt_text，用于复算"模型当时看到了什么"。
+        prompt_full = (
+            _serialize_prompt(system_prompt, user_content)
+            if audit_ctx is not None else None
+        )
 
         last_error = None
         last_result: "ChatResult | None" = None
@@ -358,7 +430,8 @@ class LLMClient:
                 # Phase 7: GMP audit — record this call for traceability
                 if audit_ctx is not None:
                     await _record_llm_call(
-                        audit_ctx, self, result, last_latency_ms, success=True
+                        audit_ctx, self, result, last_latency_ms, success=True,
+                        prompt_text=prompt_full,
                     )
 
                 return result
@@ -383,6 +456,7 @@ class LLMClient:
                             audit_ctx, self, last_result, last_latency_ms,
                             success=False,
                             error=_mask_secrets(str(last_error))[:200],
+                            prompt_text=prompt_full,
                         )
                     raise RuntimeError(
                         f"LLM call timed out{ctx_tag}: "
@@ -402,6 +476,7 @@ class LLMClient:
                             audit_ctx, self, last_result, last_latency_ms,
                             success=False,
                             error=_mask_secrets(str(last_error))[:200],
+                            prompt_text=prompt_full,
                         )
                     raise LLMConfigError(
                         f"LLM call failed (non-retryable){ctx_tag}: "
@@ -424,6 +499,7 @@ class LLMClient:
             await _record_llm_call(
                 audit_ctx, self, last_result, last_latency_ms,
                 success=False, error=_mask_secrets(str(last_error))[:200],
+                prompt_text=prompt_full,
             )
         raise RuntimeError(
             f"LLM call failed after {retries} attempts{ctx_tag}: "
@@ -794,6 +870,40 @@ def reset_llm_client() -> None:
     _default_client = None
 
 
+#: P2a：全文留痕的单字段上限（字符）。超限截断并显式标记 —— 留痕是
+#: 追溯通道不是无限存储；200K 字符远超正常页分析 prompt（~10K）。
+_PROMPT_TEXT_CAP = 200_000
+
+
+def _cap_text(text: str | None) -> str | None:
+    if text is None or len(text) <= _PROMPT_TEXT_CAP:
+        return text
+    return text[:_PROMPT_TEXT_CAP] + f"…[truncated, original {len(text)} chars]"
+
+
+def _serialize_prompt(system_prompt: str, user_content: ContentInput) -> str:
+    """P2a：prompt 全文序列化（复算模型输入）。
+
+    图像**不落 base64**，只落 sha256 + 字节数 + mime 占位 —— 可由原 PDF
+    重渲染复现，与 page_cache 同一隐私口径（DB 已 gitignore）。
+    """
+    if isinstance(user_content, str):
+        body = user_content
+    else:
+        parts = []
+        for p in user_content:
+            if isinstance(p, str):
+                parts.append(p)
+            else:
+                digest = hashlib.sha256(p.data).hexdigest()
+                parts.append(
+                    f"[image sha256={digest} bytes={len(p.data)} "
+                    f"mime={p.media_type}]"
+                )
+        body = "\n".join(parts)
+    return f"[system]\n{system_prompt}\n[user]\n{body}"
+
+
 async def _record_llm_call(
     ctx: dict,
     llm_client: "LLMClient",
@@ -801,6 +911,7 @@ async def _record_llm_call(
     latency_ms: int,
     success: bool = True,
     error: str | None = None,
+    prompt_text: str | None = None,
 ) -> None:
     """Persist a row to llm_call_audit for GMP traceability.
 
@@ -825,8 +936,8 @@ async def _record_llm_call(
                    (job_id, page, stage, provider, protocol, model,
                     prompt_version, prompt_tokens, completion_tokens,
                     total_tokens, latency_ms, success, error, kb_used,
-                    finish_reason, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    finish_reason, prompt_text, response_text, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                            datetime('now','localtime'))""",
                 (
                     ctx.get("job_id", ""),
@@ -850,6 +961,9 @@ async def _record_llm_call(
                     # v13/0-38：归一化结束原因（stop|length|other）；
                     # None = 未采集（异常路径）或上游未报 ⇒ 与「正常收尾」区分。
                     (result.finish_reason or None) if result else None,
+                    # P2a：prompt/响应全文留痕（200K 截断；图像只留占位）。
+                    _cap_text(prompt_text),
+                    _cap_text(result.content if result else None),
                 ),
             )
             await db.commit()

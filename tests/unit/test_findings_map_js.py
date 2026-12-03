@@ -212,3 +212,78 @@ class TestBehaviorFallbacks:
             "PbcFindingsMap.esc(undefined)]));"
         )
         assert out == ["", ""]
+
+
+class TestDisplayHumanizers:
+    """W2 显示层人性化：证据行 repr 翻译 + 描述 **加粗**。
+
+    SSR（core/zh_map.py:humanize_evidence、main.py:render_page_links 加粗分支）
+    与 AJAX（PbcFindingsMap.humanizeEvidence / renderBold）必须同口径 ——
+    否则同一 finding 首屏与翻页后文案不一致（与本文件既有映射护栏同因）。
+    """
+
+    EVIDENCE_SAMPLES = [
+        "batch_nos=['240101', '240102']；merged_aliases=['240101A']",
+        "batch_nos=['240101']",
+        "batch_nos=[]；merged_aliases=[]",  # 空列表 → 原样透传（不编造标签）
+        'batch_nos=["24\'01"]',  # 含单引号时 Python repr 换双引号
+        "第3页 进料压力 46bar，规格 30–40bar",  # 普通证据逐字透传
+        "",
+    ]
+
+    BOLD_SAMPLES = [
+        "这些页面**没有任何可判定的填写内容**，请核对",
+        "**无法据此判定记录缺失**。请对照 PDF 原页确认",
+        "<img src=x onerror=alert(1)> **强调**",  # 先转义后包标签
+        "无加粗的普通描述",
+        "**未闭合的星号",
+        "",
+    ]
+
+    def test_humanize_evidence_parity(self):
+        from core.zh_map import humanize_evidence
+
+        js = _run_in_node(
+            "console.log(JSON.stringify("
+            + json.dumps(self.EVIDENCE_SAMPLES, ensure_ascii=False)
+            + ".map(PbcFindingsMap.humanizeEvidence)));"
+        )
+        py = [humanize_evidence(s) for s in self.EVIDENCE_SAMPLES]
+        assert js == py, f"证据行人性化 SSR/JS 漂移：JS={js} PY={py}"
+
+    def test_humanize_evidence_translates_repr(self):
+        from core.zh_map import humanize_evidence
+
+        assert humanize_evidence(self.EVIDENCE_SAMPLES[0]) == (
+            "批号：240101、240102；已合并别名：240101A"
+        )
+        assert humanize_evidence(None) == ""
+
+    def test_render_bold_parity(self):
+        # 样本不含「第N页」—— SSR 侧 render_page_links 还会插页码链接，
+        # 那是 SSR 独有功能（JS 侧历史无页码链接），不在本护栏口径内。
+        from main import render_page_links
+
+        js = _run_in_node(
+            "console.log(JSON.stringify("
+            + json.dumps(self.BOLD_SAMPLES, ensure_ascii=False)
+            + ".map(PbcFindingsMap.renderBold)));"
+        )
+        py = [str(render_page_links(s, "job-x")) for s in self.BOLD_SAMPLES]
+        assert js == py, f"描述加粗 SSR/JS 漂移：JS={js} PY={py}"
+
+    def test_render_bold_escapes_before_tagging(self):
+        out = _run_in_node(
+            "console.log(JSON.stringify("
+            "PbcFindingsMap.renderBold('<b>**x**</b>')));"
+        )
+        assert out == "&lt;b&gt;<strong>x</strong>&lt;/b&gt;"
+
+    def test_review_paths_use_humanizers(self):
+        """两条渲染路径真的接上了人性化函数（防共享件写了没人用）。"""
+        html = REVIEW_HTML.read_text(encoding="utf-8")
+        assert "humanize_evidence" in html, "SSR 证据行未走 humanize_evidence"
+        js = (REPO / "static" / "review-findings.js").read_text(encoding="utf-8")
+        assert "FM.humanizeEvidence(f.ocr_text)" in js
+        assert "FM.renderBold(f.description)" in js
+        assert "证据：${esc(f.ocr_text)}" not in js, "AJAX 证据行仍直出 repr"

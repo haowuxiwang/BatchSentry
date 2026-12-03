@@ -40,7 +40,8 @@ async def _audit_llm_test(provider: str, action: str, detail: str) -> None:
         db = await get_db()
         from core.pipeline import db_lock
         async with db_lock:
-            await insert_audit(db, "system", action, detail=detail)
+            await insert_audit(db, "system", action, detail=detail,
+                               operator="local_user")
             await db.commit()
     except Exception as e:
         logger.warning(f"[settings] audit write failed ({action}): {e}")
@@ -295,6 +296,7 @@ async def test_feishu(req: TestFeishuRequest, request: Request):
                 await insert_audit(
                     db, "system", "feishu_test",
                     detail=f"mode=app_bot ok={ok} {detail}",
+                    operator="local_user",
                 )
                 await db.commit()
         except Exception:
@@ -328,6 +330,7 @@ async def test_feishu(req: TestFeishuRequest, request: Request):
             await insert_audit(
                 db, "system", "feishu_test",
                 detail=f"mode=webhook ok={ok} {detail}",
+                operator="local_user",
             )
             await db.commit()
     except Exception:

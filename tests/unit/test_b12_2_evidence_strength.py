@@ -149,7 +149,7 @@ class TestAggregationPropagation:
             self._items(EVIDENCE_STRENGTH_UNREADABLE), total_pages=8,
         )
         assert report["aggregated_total"] == 8
-        summary = report["aggregated"]["reviewer"]["summary"]
+        summary = report["aggregated"]["signature"]["summary"]
         assert summary["evidence_strength"] == EVIDENCE_STRENGTH_UNREADABLE
         assert needs_manual_check(summary)
 
@@ -158,7 +158,7 @@ class TestAggregationPropagation:
         items = self._items(EVIDENCE_STRENGTH_UNREADABLE, 4) + \
             self._items(EVIDENCE_STRENGTH_ABSENT, 4)
         kept, report = reduce_completeness_noise(items, total_pages=8)
-        summary = report["aggregated"]["reviewer"]["summary"]
+        summary = report["aggregated"]["signature"]["summary"]
         assert "evidence_strength" not in summary or not summary["evidence_strength"]
         assert not needs_manual_check(summary)
 

@@ -52,7 +52,7 @@ async def test_exemption_write_does_not_clobber_a_concurrent_heal_write(test_db)
     await _seed(test_db)
 
     lock = asyncio.Lock()
-    with patch("api.review.db_lock", lock):
+    with patch("api.review_write.db_lock", lock):
         await lock.acquire()
         try:
             task = asyncio.create_task(

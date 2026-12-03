@@ -8,7 +8,7 @@ from fastapi import HTTPException, Request
 
 from db.client import get_db
 from api.jobs import _TERMINAL_STATUSES, router
-from api.jobs.page_image import _page_finding_counts
+from api.jobs.page_image import _page_finding_counts, page_coverage
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +69,11 @@ async def get_job_status(job_id: str, request: Request = None):
     review_findings = _pending_row[0]
 
     page_finding_counts = await _page_finding_counts(db, job_id)
+    # N1 覆盖面诚实化：每页可审核状态（与 SSR 导航同源，读时推导）。
+    page_coverage_map = await page_coverage(
+        db, job_id, job["total_pages"] or 0,
+        _parse_failed_pages(job["failed_pages"]) or [],
+    )
 
     return {
         "id": job["id"],
@@ -94,6 +99,7 @@ async def get_job_status(job_id: str, request: Request = None):
         "phase": _derive_phase(job["status"], pages_analyzed, job["total_pages"] or 0,
                                cross_started=bool(_parse_cross_progress(job["ocr_progress"] if "ocr_progress" in job.keys() else None))),
         "page_finding_counts": page_finding_counts,
+        "page_coverage": page_coverage_map,
         "ocr_backend_used": job["ocr_backend_used"] if "ocr_backend_used" in job.keys() else None,
         "ocr_backend_display": _ocr_backend_display(job),
         "stall": _stall_payload(job),
@@ -188,6 +194,11 @@ async def _get_job_progress(db, job_id: str) -> dict | None:
     total_findings = _findings_row[0]
 
     page_finding_counts = await _page_finding_counts(db, job_id)
+    # N1 覆盖面诚实化：每页可审核状态（与 SSR 导航同源，读时推导）。
+    page_coverage_map = await page_coverage(
+        db, job_id, job["total_pages"] or 0,
+        _parse_failed_pages(job["failed_pages"]) or [],
+    )
 
     progress = {
         "id": job["id"],
@@ -208,6 +219,7 @@ async def _get_job_progress(db, job_id: str) -> dict | None:
         "phase": _derive_phase(job["status"], pages_analyzed, job["total_pages"] or 0,
                                cross_started=bool(_parse_cross_progress(job["ocr_progress"] if "ocr_progress" in job.keys() else None))),
         "page_finding_counts": page_finding_counts,
+        "page_coverage": page_coverage_map,
         "ocr_backend_used": job["ocr_backend_used"] if "ocr_backend_used" in job.keys() else None,
         "ocr_backend_display": _ocr_backend_display(job),
         # P2 停滞可见性（派生）：SSE 每 2s 一帧，用户据此在"被杀之前"就知道

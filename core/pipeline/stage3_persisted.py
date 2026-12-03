@@ -328,7 +328,7 @@ async def _collapse_persisted_document_facts(db, job_id: str) -> dict:
 
     cursor = await db.execute(
         "SELECT id, page, type, severity, description, source, status, "
-        "guard_reason FROM findings WHERE job_id = ? "
+        "guard_reason, aggregate_meta FROM findings WHERE job_id = ? "
         "AND source IN ('llm_page', 'llm_cross') "
         "AND type IN ('completeness', 'suspicious_date')",
         (job_id,),

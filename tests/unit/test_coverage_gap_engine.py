@@ -440,12 +440,14 @@ async def test_sliced_without_children_handles_queue_timeout(test_db, monkeypatc
     await engine._run_sliced_stage1_2(
         test_db, "eng-job", "x.pdf", 2, lambda *args: None
     )
-    assert await _status(test_db, "eng-job") == "analyzing"
+    # H3(b)：零产出早退 — 不转 ocr_done/analyzing、不自愈，保持
+    # ocr_running 交由 engine 改走整份主备链。
+    assert await _status(test_db, "eng-job") == "ocr_running"
     audit = await (
         await test_db.execute(
             "SELECT action FROM audit_log WHERE job_id = ? AND action = ?",
             ("eng-job", "stage1_complete"),
         )
     ).fetchone()
-    assert audit is not None
-    heal.assert_awaited_once()
+    assert audit is None
+    heal.assert_not_awaited()

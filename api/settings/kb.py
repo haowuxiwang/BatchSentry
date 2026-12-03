@@ -106,6 +106,7 @@ async def update_kb_sources(req: KbSourceUpdate, request: Request):
             await insert_audit(
                 db, "system", "kb_sources_update",
                 detail=f"disabled={sorted(set(req.disabled))}",
+                operator="local_user",
             )
             await db.commit()
     except Exception as e:  # 审计写失败不阻断设置保存

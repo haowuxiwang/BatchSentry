@@ -89,6 +89,7 @@ async def set_active_provider(req: SetActiveRequest, request: Request):
             await insert_audit(
                 db, "system", "provider_switch",
                 detail=f"active_provider={name}",
+                operator="local_user",
             )
             await db.commit()
     except Exception as e:

@@ -67,10 +67,11 @@ async def test_persisted_llm_completeness_collapsed(test_db):
     summaries = [dict(r) for r in await cur.fetchall()]
     assert len(summaries) == 2
     metas = [json.loads(s["aggregate_meta"]) for s in summaries]
-    assert {m["family"] for m in metas} == {"reviewer", "missing_year"}
-    reviewer = next(m for m in metas if m["family"] == "reviewer")
-    assert reviewer["count"] == 9
-    assert reviewer["pages"] == list(range(1, 10))
+    # 展示族：reviewer 归入 signature，missing_year 归入 date。
+    assert {m["family"] for m in metas} == {"signature", "date"}
+    signature = next(m for m in metas if m["family"] == "signature")
+    assert signature["count"] == 9
+    assert signature["pages"] == list(range(1, 10))
 
     # 规则行与已裁决行必须原样保留（边界：只动 pending 的 LLM 行）。
     cur = await test_db.execute(

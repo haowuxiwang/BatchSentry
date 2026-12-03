@@ -1067,6 +1067,30 @@ class TestTryUnitNormalizeEdge:
         assert converted == 50.0
         assert note == ""
 
+    def test_ocr_truncated_pp_spec_is_read_as_ppm(self):
+        """印版 ``≤900pp`` 实为 ``≤900ppm`` 的 OCR 截断（实测 p31 残留溶剂）。
+
+        实测单位明确为 ppm 时才认这个截断；返回原值 + 可追溯 note，
+        不得再走 unit_mismatch（否则 18 页 25 条残留溶剂全进主清单）。
+        """
+        converted, note = _try_unit_normalize(195.0, "ppm", "≤900pp")
+        assert converted == 195.0
+        assert note != "unit_mismatch"
+        assert "OCR truncation" in note
+        assert "'pp'" in note and "'ppm'" in note
+
+    def test_pp_spec_not_guessed_when_actual_is_ppb(self):
+        """实测是 ppb 时，``pp`` 可能是 ppb 的截断 ⇒ 必须继续 fail-closed。"""
+        converted, note = _try_unit_normalize(20.0, "ppb", "≤900pp")
+        assert converted is None
+        assert note == "unit_mismatch"
+
+    def test_pp_actual_is_not_guessed(self):
+        """只修正**规格**侧截断；实测 ``pp`` 仍不可猜（可能是 ppm/ppb/ppt）。"""
+        converted, note = _try_unit_normalize(195.0, "pp", "≤900ppm")
+        assert converted is None
+        assert note == "unit_mismatch"
+
 
 # ===========================================================================
 # _normalize_pages 异常输入
@@ -2065,6 +2089,53 @@ class TestUnitMismatchFailClosedIntegration:
         assert findings[0]["type"] == "param_out_of_spec"
         assert "归一化" in findings[0]["description"] or "normalized" in findings[0]["description"]
 
+    def test_ocr_truncated_pp_in_spec_no_longer_emits_finding(self):
+        """``≤900pp`` + ``195ppm`` ⇒ 按 ppm 比较后合格，不得再报"单位不一致"。"""
+        pages = _norm([
+            _make_page(1, [
+                _make_step(1, parameters=[
+                    {"name": "残留溶剂-甲醇", "spec_range": "≤900pp",
+                     "value": "195ppm", "unit": "ppm"},
+                ]),
+            ]),
+        ])
+        llm_queue = []
+        findings = _check_param_out_of_spec(pages, llm_queue)
+        assert findings == []
+        assert llm_queue == []
+
+    def test_ocr_truncated_pp_still_flags_real_exceedance(self):
+        """归一后仍越界 ⇒ 必须发 param_out_of_spec（不能为了降噪漏报）。"""
+        pages = _norm([
+            _make_page(1, [
+                _make_step(1, parameters=[
+                    {"name": "残留溶剂-丙酮", "spec_range": "≤50pp",
+                     "value": "99ppm", "unit": "ppm"},
+                ]),
+            ]),
+        ])
+        llm_queue = []
+        findings = _check_param_out_of_spec(pages, llm_queue)
+        assert len(findings) == 1
+        assert findings[0]["type"] == "param_out_of_spec"
+        assert "OCR truncation" in findings[0]["description"]
+
+    def test_pp_spec_with_ppb_actual_stays_fail_closed(self):
+        """实测 ppb 时不能把规格 ``pp`` 猜成 ppm（量纲差 1000 倍）。"""
+        pages = _norm([
+            _make_page(1, [
+                _make_step(1, parameters=[
+                    {"name": "残留溶剂-丙酮", "spec_range": "≤900pp",
+                     "value": "20ppb", "unit": "ppb"},
+                ]),
+            ]),
+        ])
+        llm_queue = []
+        findings = _check_param_out_of_spec(pages, llm_queue)
+        assert len(findings) == 1
+        assert findings[0]["type"] == "spec_unverifiable"
+        assert "单位不一致" in findings[0]["description"]
+
 
 # ===========================================================================
 # R7: 批号跨页一致性检查
@@ -2110,11 +2181,11 @@ class TestBatchConsistency:
         （空格/·/° 分隔符、截断提取、i→1 数字混淆、-02~-06 工序后缀），
         归一化后应归并为同一批号 → 不报 critical。"""
         variants = [
-            "1127011N 250101", "1127011N250101-02", "1127011N 250101 -03",
-            "1127011N·250101 -04", "112701", "1127011N·250101-04",
-            "1127011N250101-05", "1127011N 250101 -05", "1127011N·250101-06",
-            "1127011N", "1127011N250101", "1127011N 250101 -04",
-            "1127011N 25010i", "1127011N250101-03",
+            "9357011N 250101", "9357011N250101-02", "9357011N 250101 -03",
+            "9357011N·250101 -04", "935701", "9357011N·250101-04",
+            "9357011N250101-05", "9357011N 250101 -05", "9357011N·250101-06",
+            "9357011N", "9357011N250101", "9357011N 250101 -04",
+            "9357011N 25010i", "9357011N250101-03",
         ]
         pages = [{"page": i + 1, "page_info": {"batch_no": v}} for i, v in enumerate(variants)]
         findings = _check_batch_consistency(pages)
@@ -2124,8 +2195,8 @@ class TestBatchConsistency:
         """真实不同批号（B202201 vs B202202）仍报 critical —
         归一化只针对分隔符/截断/工序后缀，不吞真实批次差异。"""
         pages = [
-            {"page": 1, "page_info": {"batch_no": "1127011N 250101"}},
-            {"page": 2, "page_info": {"batch_no": "1127011N250101-02"}},
+            {"page": 1, "page_info": {"batch_no": "9357011N 250101"}},
+            {"page": 2, "page_info": {"batch_no": "9357011N250101-02"}},
             {"page": 5, "page_info": {"batch_no": "2245D P20260115"}},
         ]
         findings = _check_batch_consistency(pages)
@@ -2137,11 +2208,11 @@ class TestBatchConsistency:
     def test_batch_no_normalizer(self):
         from core.rules.parsing import _normalize_batch_no
 
-        assert _normalize_batch_no("1127011N 250101") == "1127011N250101"
-        assert _normalize_batch_no("1127011N·250101 -04") == "1127011N250101-04"
-        assert _normalize_batch_no("1127011N° 241203") == "1127011N241203"
-        assert _normalize_batch_no("1127011N 25010i") == "1127011N250101"
-        assert _normalize_batch_no("　1127011N２５０１０１　") == "1127011N250101"
+        assert _normalize_batch_no("9357011N 250101") == "9357011N250101"
+        assert _normalize_batch_no("9357011N·250101 -04") == "9357011N250101-04"
+        assert _normalize_batch_no("9357011N° 241203") == "9357011N241203"
+        assert _normalize_batch_no("9357011N 25010i") == "9357011N250101"
+        assert _normalize_batch_no("　9357011N２５０１０１　") == "9357011N250101"
         assert _normalize_batch_no("") == ""
         assert _normalize_batch_no(None) == ""
 
@@ -2150,19 +2221,19 @@ class TestBatchConsistency:
         上标/标点混进批号，不是批号的有效内容（"-" 例外，留给工序后缀切分）。"""
         from core.rules.parsing import _normalize_batch_no
 
-        assert _normalize_batch_no("1127011N^*250101") == "1127011N250101"
-        assert _normalize_batch_no("11270111/250101") == "11270111250101"
-        assert _normalize_batch_no("1127011N(250101)") == "1127011N250101"
-        assert _normalize_batch_no("1127011N·250101-04") == "1127011N250101-04"
+        assert _normalize_batch_no("9357011N^*250101") == "9357011N250101"
+        assert _normalize_batch_no("93570111/250101") == "93570111250101"
+        assert _normalize_batch_no("9357011N(250101)") == "9357011N250101"
+        assert _normalize_batch_no("9357011N·250101-04") == "9357011N250101-04"
 
     def test_symbol_and_single_char_variants_voted_away(self):
         """R2 投票归一：归一后仍会剩"多组批号"，但逐组看是**同一批号**的 OCR
         写法 —— `^*` 符号噪声、`/` 分隔符、`N`↔`1` 单字符误读。多数读法覆盖
         ≥60% 时，编辑距离 ≤1 的组被吸收为变体 → 不再报 critical。"""
         variants = (
-            ["1127011N250101"] * 8
-            + ["1127011N^*250101"] * 5
-            + ["11270111/250101"] * 3
+            ["9357011N250101"] * 8
+            + ["9357011N^*250101"] * 5
+            + ["93570111/250101"] * 3
         )
         pages = [{"page": i + 1, "page_info": {"batch_no": v}}
                  for i, v in enumerate(variants)]
@@ -2171,7 +2242,7 @@ class TestBatchConsistency:
     def test_vote_not_decisive_reports_all_groups(self):
         """多数批号覆盖不足 `_BATCH_VOTE_MIN_SHARE` → 投票不决定性 →
         近邻变体也照原样全报（保守：宁可多报，不可把真实混批吃掉）。"""
-        variants = ["1127011N250101"] * 2 + ["11270111250101"] * 2
+        variants = ["9357011N250101"] * 2 + ["93570111250101"] * 2
         pages = [{"page": i + 1, "page_info": {"batch_no": v}}
                  for i, v in enumerate(variants)]
         findings = _check_batch_consistency(pages)
@@ -2182,8 +2253,8 @@ class TestBatchConsistency:
         """被归一吸收的变体数量与被吸收的**别名读法**必须**明示**在描述里
         （不静默归一）。"""
         variants = (
-            ["1127011N250101"] * 10
-            + ["11270111250101"] * 2      # 单字符近邻（N→1）→ 被吸收
+            ["9357011N250101"] * 10
+            + ["93570111250101"] * 2      # 单字符近邻（N→1）→ 被吸收
             + ["2245DP20260115"] * 2      # 真实不同批号 → 存活
         )
         pages = [{"page": i + 1, "page_info": {"batch_no": v}}
@@ -2193,7 +2264,7 @@ class TestBatchConsistency:
         desc = findings[0]["description"]
         assert "已归并 1 个" in desc
         # 别名必须点名，复核员才知道哪个读法被并掉了
-        assert "11270111250101" in desc
+        assert "93570111250101" in desc
         assert "并入基准" in desc
         assert "2245DP20260115" in findings[0]["ocr_text"]
 

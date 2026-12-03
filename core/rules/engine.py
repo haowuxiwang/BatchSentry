@@ -118,6 +118,12 @@ async def analyze_cross_page(
     specs = _run_enabled_specs()
     for spec in specs:
         found = spec.check(pages, ctx)
+        # v21：规则 provenance 统一在这里盖章 —— 规则实现不必知道自己的 id
+        # （R9b 例外：它会显式带 rule_id 供守卫层识别，setdefault 保留原值）。
+        # 落库后复核员的 confirm/reject 才能聚合成**规则级**精确率。
+        for f in found:
+            if isinstance(f, dict):
+                f.setdefault("rule_id", spec.id)
         rule_findings.extend(found)
         ctx.record(found)
         logger.info(f"[{job_id}] {spec.id} {spec.type}: {len(found)}")
@@ -142,6 +148,10 @@ async def analyze_cross_page(
         except Exception:
             pass
     llm_fallback_findings = await _run_llm_fallback(ctx.llm_queue, job_id=job_id)
+    # 兜底判定的来源是 R3 收集的队列 ⇒ provenance 记 R3（不是 LLM 自由发现）。
+    for f in llm_fallback_findings:
+        if isinstance(f, dict):
+            f.setdefault("rule_id", "R3")
     rule_findings.extend(llm_fallback_findings)
 
     # LLM semantic check (catches what rules missed)

@@ -36,6 +36,7 @@ D. **判定谓词不过度匹配**（`dist-electron` 前缀不得命中 `dist-el
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -326,7 +327,7 @@ class TestNoShadowDirectories:
     派生式的价值：登记表要靠人想到才能加，而这一条**下次自己会红**。
 
     ⚠️ 必须用 `rg._tracked_paths()`（内部走 `git ls-files -z`）而不是裸
-    `git ls-files`：后者会把非 ASCII 路径**加引号转义**（`samples/丝裂霉素…` 输出成
+    `git ls-files`：后者会把非 ASCII 路径**加引号转义**（`samples/康泰霉素…` 输出成
     `"samples/\350\235…"`），首段于是变成 `"samples` —— 判定的目录名全部对不上，
     本检查会**静默变成恒真**（实测：`samples` 因此被误报为影子目录）。
     这与 `release_gate._tracked_paths` 的 docstring 是同一条教训。
@@ -490,3 +491,116 @@ class TestIgnoreRulesAreRootAnchored:
             "根 `build/`（PyInstaller workpath）居然没被忽略 —— 检测器没工作，"
             "上一条断言是空的。"
         )
+
+
+# ── 上帝文件上限（2026-12-02 立）─────────────────────────────────────────────
+# 约定见 CLAUDE.md「Conventions · God-file ceiling」：生产代码单文件 >1200
+# 物理行必须拆分。本守护对**新增与存量**超限文件都立即红，防"拆完再长回去"。
+# 三个等价拆分先例（release_gate→gate_facts、finding_quality→finding_types、
+# mineru_client→mineru_markdown）均遵循「纯判据下沉 + 入口逐名 re-export +
+# 新模块叶子化」；搬移前先 grep 测试面（monkeypatch / 源码断言）定留守清单。
+#
+# 范围刻意排除 tests/：测试文件镜像被测模块，拆分需夹具迁移，属另行任务
+# （本项目历轮上帝模块治理均只针对生产代码）。构建产物 / node_modules /
+# devlogs 等经 rg.is_build_output 排除 —— 与门禁 no_build_outputs 同口径。
+
+GOD_FILE_LINE_LIMIT = 1200
+
+#: 存量豁免登记 {仓库相对路径: 理由}。加豁免必须写明"为什么不可拆"；
+#: `test_exemptions_still_exceed_limit` 强制在文件缩回阈值下时移除登记。
+GOD_FILE_EXEMPTIONS: dict[str, str] = {
+    "static/review-findings.js": (
+        "多份契约测试锁定其源码文本位置：test_review_annotations_js.py 要求 "
+        "init:/setMode:/handleKey:/selectedId: 出现在本文件；"
+        "integration/test_api_review.py 锁 emptyFindingsNote；"
+        "test_r100_param_verdict.py 锁证据 esc 行；"
+        "test_innerhtml_escaping.py 锁 4 条精确子串各恰 1 处。"
+        "标注块与渲染/裁决双向耦合（applyAnnotationFilter 被调 5 处、"
+        "actionInFlight 为三裁决函数共用），且本身已是 review.js 的拆分产物"
+        "（R63 P1-A）。再拆会同时破坏源码锁定面与状态耦合，收益不抵风险。"
+    ),
+}
+
+
+def _iter_source_files(root: Path):
+    """产出生产代码 ``*.py``/``*.js`` 的 ``(仓库相对路径, 物理行数)``。
+
+    遍历时**剪枝**构建产物目录（不进 node_modules/dist* 等 GB 级产物树），
+    否则一条纯结构检查会扫到磁盘尽头。物理行按**二进制**计数（免疫 BOM/
+    编码差异，与 `wc -l` 同口径）。`root` 可注入 ⇒ 可直接单测检测器本身。
+    """
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in {".git", "__pycache__"}
+            and not (rel_dir == "." and d == "tests")
+            and not rg.is_build_output(
+                f"{d}/probe" if rel_dir == "." else f"{rel_dir}/{d}/probe")
+        ]
+        for fn in filenames:
+            if Path(fn).suffix not in (".py", ".js"):
+                continue
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            with open(Path(dirpath) / fn, "rb") as fh:
+                yield rel, sum(1 for _ in fh)
+
+
+class TestNoGodFiles:
+    """不变式 E：生产代码单文件 ≤ 1200 物理行（约定见 CLAUDE.md）。"""
+
+    def test_no_production_file_exceeds_limit(self):
+        found = {
+            rel: n for rel, n in _iter_source_files(REPO)
+            if n > GOD_FILE_LINE_LIMIT and rel not in GOD_FILE_EXEMPTIONS
+        }
+        assert not found, (
+            f"上帝文件（>{GOD_FILE_LINE_LIMIT} 物理行）：{found}。\n"
+            f"⇒ 按 CLAUDE.md「God-file ceiling」拆分：先 grep 测试面定留守清单，"
+            f"纯判据下沉、入口逐名 re-export、新模块叶子化、字节级搬移。"
+            f"确不可拆则在 GOD_FILE_EXEMPTIONS 登记并写明理由。"
+        )
+
+    def test_detector_scanned_the_tree(self):
+        """防空转：必须真的扫到足量生产文件，且包含已知入口。"""
+        seen = dict(_iter_source_files(REPO))
+        assert len(seen) > 150, (
+            f"只扫到 {len(seen)} 个文件 —— 剪枝或后缀过滤写错了，上面的断言是空的"
+        )
+        assert "main.py" in seen and "core/mineru_client.py" in seen
+
+    def test_exemptions_still_exceed_limit(self):
+        """豁免登记反腐坏：路径必须存在、仍超限、且写了理由。"""
+        seen = dict(_iter_source_files(REPO))
+        for rel, reason in GOD_FILE_EXEMPTIONS.items():
+            assert rel in seen, (
+                f"豁免路径 {rel} 不存在（或已被剪枝排除）—— 从 GOD_FILE_EXEMPTIONS 移除"
+            )
+            assert seen[rel] > GOD_FILE_LINE_LIMIT, (
+                f"{rel} 已缩回 {seen[rel]} 行（≤{GOD_FILE_LINE_LIMIT}）—— "
+                f"豁免不再必要，移除登记"
+            )
+            assert len(reason) > 20, f"{rel} 的豁免必须写明理由"
+
+    def test_detector_flags_a_planted_god_file(self, tmp_path):
+        """阳性对照：1201 行必须报出；1200 行（边界值）不得报。"""
+        (tmp_path / "god.py").write_text(
+            "x = 1\n" * (GOD_FILE_LINE_LIMIT + 1), encoding="utf-8")
+        (tmp_path / "ok.py").write_text(
+            "x = 1\n" * GOD_FILE_LINE_LIMIT, encoding="utf-8")
+        found = {
+            rel: n for rel, n in _iter_source_files(tmp_path)
+            if n > GOD_FILE_LINE_LIMIT
+        }
+        assert found == {"god.py": GOD_FILE_LINE_LIMIT + 1}
+
+    def test_detector_skips_tests_and_build_outputs(self, tmp_path):
+        """范围对照：tests/ 镜像与构建产物不计入生产上限（剪枝真的生效）。"""
+        big = "x = 1\n" * (GOD_FILE_LINE_LIMIT + 1)
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_big.py").write_text(big, encoding="utf-8")
+        (tmp_path / "dist").mkdir()
+        (tmp_path / "dist" / "big.py").write_text(big, encoding="utf-8")
+        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules" / "big.js").write_text(big, encoding="utf-8")
+        assert dict(_iter_source_files(tmp_path)) == {}

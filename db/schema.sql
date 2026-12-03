@@ -22,12 +22,13 @@ CREATE TABLE IF NOT EXISTS jobs (
                                     -- 而 CURRENT_TIMESTAMP 是 UTC，与全库 localtime 口径冲突；
                                     -- 故由代码在写入点显式赋值，新库与迁移库行为一致。
                                     -- NULL = 不可判定 → 看门狗跳过（宁缺勿错，绝不误杀）
-    deleted_at TIMESTAMP            -- v16: 软删除标记（0-18）。非 NULL = 用户已删除：
+    deleted_at TIMESTAMP,           -- v16: 软删除标记（0-18）。非 NULL = 用户已删除：
                                     -- 列表/详情/报告/PDF 等**用户可见读端点**一律按
                                     -- `deleted_at IS NULL` 过滤；`audit_log` 与
                                     -- `llm_call_audit` **永不随删除销毁**（GMP：记录
                                     -- 销毁动作本身必须可追溯，11.10(e)）。
                                     -- page_cache / findings 仍物理删除（数据最小化）。
+    allow_external INTEGER          -- v23: 任务级 LLM 外溢授权（NULL=跟随全局默认；1=显式允许；0=显式禁止）
 );
 
 CREATE TABLE IF NOT EXISTS page_cache (
@@ -54,8 +55,9 @@ CREATE TABLE IF NOT EXISTS findings (
     reviewer_note TEXT,
     status TEXT DEFAULT 'pending',
     corrected_text TEXT,
-    source TEXT DEFAULT 'rule',  -- Phase 3: rule | llm_page | llm_fallback | llm_cross
+    source TEXT DEFAULT 'rule',  -- Phase 3: rule | llm_page | llm_fallback | llm_cross | vlm
     user_rule_id TEXT,           -- Phase 11: 命中的用户规则 id（source='user_rule' 时，GMP 溯源）
+    rule_id TEXT,                -- v21: 内置规则 id（R1a/R3/…，规则层落库溯源；非规则来源为 NULL）
     gmp_basis TEXT,
     kb_refs TEXT,                -- v8: 知识库引用 JSON [{entry_id,label,excerpt,score}]              -- v7: 法规依据引用（GMP 2010/ALCOA+ 等知识库映射，gmp_basis.py）
     confidence REAL,             -- v10: 写入期置信度 [0.30,0.95]（core.finding_quality），旧行 NULL 时读取期兜底
@@ -81,7 +83,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
     -- 可被离线复算（GET /api/audit/verify），这才是"可验证"的关键。
     -- 写入统一走 db/audit.py::insert_audit；不回填非法行、不自动修复。
     prev_hash TEXT,
-    row_hash TEXT
+    row_hash TEXT,
+    -- P2a (v22): 操作者通道（pipeline / local_user）。无认证 ⇒ 归因到
+    -- 通道而非自然人；非 NULL 时进入 v2 哈希载荷（防篡改）。
+    operator TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_anchor (
@@ -119,6 +124,10 @@ CREATE TABLE IF NOT EXISTS llm_call_audit (
     -- 收尾」与「被 max_tokens 截断」。GMP 追溯：能回答"这页为何失败"。
     finish_reason TEXT,
     created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+    -- P2a (v22): prompt/响应全文留痕 —— 只存版本号无法复算模型输入输出。
+    -- 图像不落 base64，只落 sha256+字节数占位（可由原 PDF 重渲染复现）。
+    prompt_text TEXT,
+    response_text TEXT,
     FOREIGN KEY (job_id) REFERENCES jobs(id)
 );
 
@@ -201,6 +210,7 @@ CREATE TABLE IF NOT EXISTS findings_archive (
     corrected_text TEXT,
     source TEXT,
     user_rule_id TEXT,
+    rule_id TEXT,                -- v21: 与 findings 同名同义（归档保留规则溯源）
     gmp_basis TEXT,
     kb_refs TEXT,
     confidence REAL,

@@ -1,7 +1,7 @@
 """R109 / CR-24：`production_date` 只取**生产**语义。
 
 实测 `0c5cfb00` p1：整页没有「生产日期」栏，只有「执行日期：2022.06.01」
-（SOP 执行日期）与「产品批号：1127011N 25010…」。LLM 把执行日期填进了
+（SOP 执行日期）与「产品批号：9357011N 25010…」。LLM 把执行日期填进了
 `production_date` ⇒ 该页日期锚点比真实生产日期早 **2.5 年**，下游所有
 "时间先后"判定都建在这个错锚点上。
 
@@ -9,7 +9,7 @@
 所以不能靠"文件过期"解释，只能把**字段**分清楚。
 
 ⚠️ 本模块**不修 OCR 读错的年份**：`0c5cfb00` p2/p3 原文写的就是 `2015.01.20`
-（批号却是 `1127011N250101` ⇒ 2025）。那是识别错误，由 `suspicious_date`
+（批号却是 `9357011N250101` ⇒ 2025）。那是识别错误，由 `suspicious_date`
 报"相差 10 年"给复核员；悄悄改成 2025 就是编造。
 """
 from __future__ import annotations
@@ -22,9 +22,9 @@ from core.pipeline import stage2
 
 #: 真实 p1 形态：只有执行日期，没有生产日期栏。
 REAL_P1 = (
-    "<table><tr><td>产品负责人审核： 孙俊燕 2022.05.09</td>"
-    "<td>QA 经理审核： 闫鑫 2022.05.12</td></tr>"
-    "<tr><td>执行日期：2022.06.01</td><td>产品批号：1127011N 250101</td></tr></table>"
+    "<table><tr><td>产品负责人审核： 李俊燕 2022.05.09</td>"
+    "<td>QA 经理审核： 韩鑫 2022.05.12</td></tr>"
+    "<tr><td>执行日期：2022.06.01</td><td>产品批号：9357011N 250101</td></tr></table>"
 )
 
 #: 真实 p2 形态：开始/结束生产日期写在同一行。
@@ -101,10 +101,10 @@ class TestApplyToPage:
         assert apply_to_page({"page_info": None}, REAL_P1) == "absent"
 
     def test_does_not_mutate_other_fields(self):
-        page = {"page_info": {"title": "批记录", "batch_no": "1127011N250101"}}
+        page = {"page_info": {"title": "批记录", "batch_no": "9357011N250101"}}
         apply_to_page(page, REAL_P2)
         assert page["page_info"]["title"] == "批记录"
-        assert page["page_info"]["batch_no"] == "1127011N250101"
+        assert page["page_info"]["batch_no"] == "9357011N250101"
 
 
 class TestStage2Wiring:

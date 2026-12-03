@@ -138,7 +138,8 @@ async def test_insert_audit_self_heals_missing_anchor_table(tmp_path):
             "CREATE TABLE audit_log ("
             " id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,"
             " finding_id INTEGER, action TEXT NOT NULL, detail TEXT,"
-            " created_at TIMESTAMP, prev_hash TEXT, row_hash TEXT)")
+            " created_at TIMESTAMP, prev_hash TEXT, row_hash TEXT,"
+            " operator TEXT)")
         await db.commit()
 
         await insert_audit(db, "job-1", "a", detail="d1")
@@ -260,3 +261,80 @@ async def test_verify_endpoint_is_local_only(test_client, monkeypatch):
     monkeypatch.setattr(core.security, "is_local_request", lambda request: False)
     resp = await test_client.get("/api/audit/verify")
     assert resp.status_code == 403
+
+
+# ── 操作者通道（P2a v22）──────────────────────────────────────────────────
+# operator 非 NULL ⇒ v2 载荷；历史行（NULL）⇒ v1 载荷逐字节不变。
+# 篡改 operator 的任何方向都必须被定位。
+
+
+@pytest.mark.asyncio
+async def test_operator_rows_verify_ok(test_db):
+    await insert_audit(test_db, "job-1", "a", detail="d1")  # 历史口径（None）
+    await insert_audit(test_db, "job-1", "finding_update", detail="d2",
+                       operator="local_user")
+    await insert_audit(test_db, "job-1", "status_transition", detail="d3",
+                       operator="pipeline")
+    await test_db.commit()
+    result = await verify_audit_chain(test_db)
+    assert result == {"ok": True, "rows": 3, "first_bad_id": None, "reason": None}
+
+
+@pytest.mark.asyncio
+async def test_operator_none_keeps_v1_hash(test_db):
+    """不传 operator 与显式 None 必须产出同一哈希（历史行可复算）。"""
+    from db.audit import audit_row_hash
+
+    kw = dict(prev_hash="", job_id="j", finding_id=None, action="a",
+              detail=None, created_at="2026-01-01 00:00:00")
+    assert audit_row_hash(**kw) == audit_row_hash(**kw, operator=None)
+    assert audit_row_hash(**kw) != audit_row_hash(**kw, operator="pipeline")
+
+
+@pytest.mark.asyncio
+async def test_tampered_operator_value_is_detected(test_db):
+    await insert_audit(test_db, "job-1", "finding_update", detail="d",
+                       operator="local_user")
+    await test_db.commit()
+    await test_db.execute("UPDATE audit_log SET operator = 'pipeline' WHERE id = 1")
+    await test_db.commit()
+    result = await verify_audit_chain(test_db)
+    assert result["ok"] is False
+    assert result["first_bad_id"] == 1
+
+
+@pytest.mark.asyncio
+async def test_stripping_operator_is_detected(test_db):
+    """把 v2 行的 operator 抹成 NULL（退回 v1 复算）⇒ 哈希不符。"""
+    await insert_audit(test_db, "job-1", "finding_update", detail="d",
+                       operator="local_user")
+    await test_db.commit()
+    await test_db.execute("UPDATE audit_log SET operator = NULL WHERE id = 1")
+    await test_db.commit()
+    result = await verify_audit_chain(test_db)
+    assert result["ok"] is False
+    assert result["first_bad_id"] == 1
+
+
+@pytest.mark.asyncio
+async def test_adding_operator_to_history_row_is_detected(test_db):
+    """给历史 v1 行补 operator（升到 v2 复算）⇒ 哈希不符。"""
+    await insert_audit(test_db, "job-1", "a", detail="d")
+    await test_db.commit()
+    await test_db.execute("UPDATE audit_log SET operator = 'local_user' WHERE id = 1")
+    await test_db.commit()
+    result = await verify_audit_chain(test_db)
+    assert result["ok"] is False
+    assert result["first_bad_id"] == 1
+
+
+@pytest.mark.asyncio
+async def test_verify_tolerates_missing_operator_column(test_db):
+    """v17 迁移中途（v22 加列之前）调用 verify：列缺失按 NULL 复算，不抛错。"""
+    await insert_audit(test_db, "job-1", "a", detail="d1")
+    await insert_audit(test_db, "job-1", "b", detail="d2")
+    await test_db.commit()
+    await test_db.execute("ALTER TABLE audit_log DROP COLUMN operator")
+    await test_db.commit()
+    result = await verify_audit_chain(test_db)
+    assert result == {"ok": True, "rows": 2, "first_bad_id": None, "reason": None}

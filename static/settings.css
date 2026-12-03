@@ -67,6 +67,9 @@
 }
 .settings-nav-mobile .settings-nav-link.active {
   background: transparent;
+  /* 桌面 active 是黑底白字；移动端改透明底后必须把 color 一并改回，
+     否则继承白字 → 白底白字，选中标签文案不可见 */
+  color: hsl(var(--foreground));
   border-bottom-color: hsl(var(--foreground));
 }
 
@@ -149,6 +152,12 @@ body {
 }
 .input::placeholder {
   color: hsl(var(--muted-foreground) / 0.5);
+}
+/* 下拉是点选控件：pointer 光标提示可交互（文本输入框保持 text 光标） */
+select.input,
+#feishu-mode,
+#kb-source-filter {
+  cursor: pointer;
 }
 
 /* Segmented control — OCR 后端切换 */
@@ -455,4 +464,88 @@ body {
 #save-msg {
   font-size: 12px;
   line-height: 1.4;
+}
+
+/* ── 窄屏布局根因修复 ─────────────────────────────────────────────────
+   settings-layout 是 flex ROW：移动端可见的三个兄弟（横排 tabs /
+   测试连接 / panels）同行排列，panels 被挤成 ~70px 竖条。
+   窄屏改纵向堆叠（tabs 与测试连接自带 mb-6，gap 归零避免双重间距）；
+   桌面（≥768px）sidebar 布局不变。 */
+@media (max-width: 767px) {
+  .settings-layout {
+    flex-direction: column;
+    gap: 0;
+  }
+  .settings-panels {
+    width: 100%;
+  }
+}
+
+/* Provider 行窄屏换行：操作组（设为当前/测试/展开/移除）shrink-0 占 ~200px，
+   名称列被挤到逐字竖排。名称行独占一行，操作组落第二行。 */
+@media (max-width: 640px) {
+  .provider-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .provider-name-row {
+    flex-basis: 100%;
+  }
+}
+
+/* ── 知识库窄屏溢出修复 ────────────────────────────────────────────────
+   ① 来源行：truncate 只给了 overflow:hidden，flex 子项 min-width:auto
+      仍按完整标题撑宽 ⇒ 长法规名把整行推出视口（390px 实测 scrollWidth
+      598）。min-width:0 让 ellipsis 真正生效。
+   ② 条款工具行：select 的固有宽度由最长 option（法规全名）决定，
+      shrink-0 的计数又不可压 ⇒ 搜索框被挤成 26px。窄屏换行：搜索框
+      独占一行，select 允许收缩（min-width:0），计数留在第二行。 */
+#kb-sources .truncate {
+  min-width: 0;
+}
+/* select 固有宽度由最长 option（法规全名）决定（实测 352px），
+   960px 桌面下把搜索框挤到 84px。封顶后默认选中项「全部来源」完整显示，
+   长法规名在展开列表里仍可读全。 */
+.kb-toolbar select {
+  max-width: 240px;
+}
+@media (max-width: 640px) {
+  .kb-toolbar {
+    flex-wrap: wrap;
+  }
+  .kb-toolbar #kb-search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .kb-toolbar select {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  /* OCR 表单双列（API 地址/模型、模型版本/语言）在 390px 下每列不足
+     160px，下拉文案截断。单列堆叠。 */
+  [data-backend-form] .grid-cols-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 触屏触控目标（WCAG 2.5.5 AAA 44px）：与 review.css 同口径，
+   桌面端保持 24px 紧凑密度不变。 */
+@media (pointer: coarse), (hover: none) {
+  .provider-use-btn,
+  .provider-test-btn,
+  .provider-toggle-btn,
+  .provider-remove-btn,
+  .btn-primary-small,
+  .btn-danger-small,
+  .btn-text {
+    height: auto;
+    min-height: 44px;
+    padding: 10px 12px;
+  }
+  .seg button {
+    min-height: 44px;
+  }
+  #test-conn-btn {
+    min-height: 44px;
+  }
 }

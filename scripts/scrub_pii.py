@@ -50,7 +50,10 @@ DEFAULT_MAP = ROOT / "devlogs" / "_verify" / "pii_map.json"
 # 只处理这些后缀：二进制（pdf/png/db）本来就不该有字面量，也不需要改写。
 # ⚠️ **无后缀的文件也要处理**（`suffix == ""`）：`.gitignore` 就属于这一类，
 #    而它正是真实文件名藏身的地方之一（首版漏了它 —— 逐后缀过滤把 dotfile 全跳过了）。
-SUFFIXES = {".py", ".md", ".json", ".txt", ".js", ".html", ".sql", ".yml", ".yaml", ".ps1", ".bat"}
+# R139：前端/打包脚本后缀（.ts/.css/.spec/.mjs/.cjs）一并纳入 —— 0-65 扩展语料
+#    清洗实际覆盖了这些文件，门禁若只扫旧后缀集会对它们静默放行。
+SUFFIXES = {".py", ".md", ".json", ".txt", ".js", ".html", ".sql", ".yml", ".yaml", ".ps1", ".bat",
+            ".spec", ".css", ".ts", ".mjs", ".cjs"}
 
 
 def _is_text_candidate(p: Path) -> bool:

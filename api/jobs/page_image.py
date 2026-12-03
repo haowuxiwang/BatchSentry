@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import threading
@@ -350,3 +351,52 @@ async def _page_finding_counts(db, job_id: str) -> dict[int, dict]:
             entry[sev] += 1
         entry["total"] += 1
     return counts
+
+
+# N1 覆盖面诚实化：每页的可审核状态。旧导航只给"有 finding 的页"画点，
+# 失败页/空白页/未分析页与"已分析且干净"的页在视觉上完全相同 —— 复核员
+# 会把"没点"读成"没问题"（GMP 假阴性）。状态枚举：
+#   failed   — jobs.failed_pages（OCR 缺页/整页分析失败，无任何产出）
+#   error    — page_cache._parse_error（LLM 解析失败，清单为空≠无问题）
+#   empty    — page_cache._ocr_empty（空白/低质量页，未执行分析）
+#   analyzed — 已完成分析（无论有无 finding）
+#   pending  — 尚无 page_cache 行（排队/进行中）
+# 与 _page_finding_counts 一样是读时推导：重分析后状态自动跟进，不落库。
+_COVERAGE_RANK = {"analyzed": 3, "error": 2, "empty": 1}
+
+
+async def page_coverage(
+    db, job_id: str, total_pages: int, failed_pages: list[int] | None = None
+) -> dict[int, str]:
+    """返回 1..total_pages 每页的可审核状态（供 SSR 导航与 SSE 共用）。"""
+    failed = set(failed_pages or [])
+    best: dict[int, str] = {}
+    cursor = await db.execute(
+        "SELECT page, structured_json FROM page_cache WHERE job_id = ?",
+        (job_id,),
+    )
+    for row in await cursor.fetchall():
+        page = int(row["page"])
+        state = "analyzed"
+        raw = row["structured_json"]
+        if raw:
+            try:
+                payload = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                payload = None
+            if isinstance(payload, dict):
+                if payload.get("_parse_error"):
+                    state = "error"
+                elif payload.get("_ocr_empty"):
+                    state = "empty"
+            else:
+                # 存了 JSON 却解析不出 dict：保守按解析失败处理
+                state = "error"
+        # 同页多行（重试/多后端）取最优：analyzed > error > empty
+        prev = best.get(page)
+        if prev is None or _COVERAGE_RANK[state] > _COVERAGE_RANK[prev]:
+            best[page] = state
+    return {
+        p: ("failed" if p in failed else best.get(p, "pending"))
+        for p in range(1, max(0, total_pages) + 1)
+    }

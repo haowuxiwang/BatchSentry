@@ -10,7 +10,7 @@ import time
 import requests
 
 BASE = "http://127.0.0.1:58765"
-PDF = "samples/丝裂霉素提取批记录.pdf"
+PDF = "samples/康泰霉素提取批记录.pdf"
 
 
 def upload(pdf_path: str) -> str:

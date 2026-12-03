@@ -79,7 +79,7 @@ _MIN_HEALTHY_DPI = 250.0
 def _page_dict(pno: int) -> dict:
     """模拟 stage1 传入 assess_ocr_page 的页对象（含正文，避免空文本误判）。"""
     return {
-        "markdown": {"text": f"## 第 {pno} 页\n批号 1127011N250101 温度 25.0"},
+        "markdown": {"text": f"## 第 {pno} 页\n批号 9357011N250101 温度 25.0"},
         "_ocr_diagnostics": {"source": "e2e"},
         "_source": "e2e",
     }

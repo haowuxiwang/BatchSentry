@@ -329,7 +329,7 @@ class TestExtractMinerU:
         page = {
             "_space": [595, 842],
             "_regions": [
-                {"label": "paragraph", "bbox": [77, 54, 277, 74], "text": "批号 112701"},
+                {"label": "paragraph", "bbox": [77, 54, 277, 74], "text": "批号 935701"},
                 {"label": "table", "bbox": [50, 100, 545, 400], "text": "含量 99.0 %"},
             ],
         }
@@ -452,7 +452,7 @@ class TestMineruPageRegions:
     def test_builds_regions_from_blocks(self):
         out = _page_regions(
             [
-                {"type": "text", "bbox": [77, 54, 277, 74], "text": "批号 112701"},
+                {"type": "text", "bbox": [77, 54, 277, 74], "text": "批号 935701"},
                 {"type": "table", "bbox": [50, 100, 545, 400],
                  "table_body": "<table><tr><td>含量</td></tr></table>"},
             ],
@@ -461,7 +461,7 @@ class TestMineruPageRegions:
         assert out["_space"] == [595.0, 842.0]
         assert [r["label"] for r in out["_regions"]] == ["text", "table"]
         assert out["_regions"][0]["bbox"] == [77.0, 54.0, 277.0, 74.0]
-        assert "批号 112701" in out["_regions"][0]["text"]
+        assert "批号 935701" in out["_regions"][0]["text"]
 
     def test_skips_malformed_blocks(self):
         """非 dict 块 / 无 bbox / bbox 长度非 4 / bbox 非序列 —— 全部跳过。"""

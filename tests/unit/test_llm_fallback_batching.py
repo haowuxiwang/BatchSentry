@@ -7,7 +7,7 @@
 **零 `param_out_of_spec` 产出**。
 
 真实证据（``devlogs/_verify/r91b_161_real_sample_evidence.py``，只读 DB 可复跑）：
-job ``670672f3-d0f``（丝裂霉素，51 页）有 **356** 条该 reason 的 findings
+job ``670672f3-d0f``（康泰霉素，51 页）有 **356** 条该 reason 的 findings
 （分布页 5–47），而**用户标注页 page 6** 恰在其中 ⇒ 该页 **0 条
 `param_out_of_spec`**，实测值 ``6.88`` 在全 job findings 中命中 **0 次**。
 

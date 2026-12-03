@@ -73,6 +73,7 @@ import os
 from datetime import datetime
 
 from core import activity_clock
+from core.zh_map import zh_job_status
 from db.client import get_db
 from core.pipeline.state import _STUCK_STATUSES
 # 上游封顶的**单一真值**：OCR 轮询上限 + 本地 CPU 重活封顶。看门狗基准必须
@@ -475,8 +476,8 @@ async def recover_stalled_jobs(*, now: datetime | None = None) -> int:
                 "UPDATE jobs SET status = 'error', error_message = ?, "
                 "finished_at = datetime('now','localtime') "
                 "WHERE id = ? AND status = ?",
-                (f"运行时看门狗：任务在「{old_status}」停滞 {item['elapsed_s']:.0f} 秒"
-                 f"（阈值 {item['limit_s']:.0f} 秒）无进展，已标记为失败供重试", job_id, old_status),
+                (f"看门狗：任务在「{zh_job_status(old_status)}」阶段已 {item['elapsed_s'] / 60:.0f} 分钟无进展"
+                 f"（超过 {item['limit_s'] / 60:.0f} 分钟上限），已自动标记为失败 — 可点击「重试」继续处理", job_id, old_status),
             )
             await db.commit()
             changed = cursor.rowcount

@@ -390,6 +390,15 @@ def aggregate_by_root_cause(
     return out, merged_rows
 
 
+def _single_rule_id(members: list[dict]) -> str | None:
+    """成员共享同一 rule_id 时返回它；混合来源返回 None（不臆断归属）。"""
+    ids = {
+        str(m.get("rule_id")) for m in members
+        if isinstance(m, dict) and m.get("rule_id")
+    }
+    return ids.pop() if len(ids) == 1 else None
+
+
 def _merge_group(key: tuple, members: list[dict]) -> tuple[dict, dict]:
     parts = members[0].get(AGG_PARTS) or {}
     # 时间点直接取成员携带的部件（不解析任何文本）。
@@ -413,6 +422,9 @@ def _merge_group(key: tuple, members: list[dict]) -> tuple[dict, dict]:
         ),
         "operator": "",
         "source": "rule",
+        # v21：聚合摘要保留成员的规则溯源。同一聚合键正常只来自 R3；
+        # 若混入多个规则 id 则不臆断单一来源（置 None，统计归 unattributed）。
+        "rule_id": _single_rule_id(members),
     }
     row = {
         "agg_key": key,

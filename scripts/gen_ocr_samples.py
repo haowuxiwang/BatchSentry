@@ -55,7 +55,7 @@ def small_box_pdf(path) -> Path:
     """200×120pt 微型页 + 同尺寸栅格 + 8pt 标签 → 放大到目标 DPI，页盒不变。"""
     return make_pdf(path, [{
         "w": 200, "h": 120, "image": (200, 120),
-        "text": [(12, 60, "label 1127011N250101", 8)],
+        "text": [(12, 60, "label 9357011N250101", 8)],
     }])
 
 
@@ -64,7 +64,7 @@ def extreme_aspect_pdf(path) -> Path:
     """250×2000pt（8:1）条状页 + 同尺寸栅格 → 放宽长边上限并抬升短边。"""
     return make_pdf(path, [{
         "w": 250, "h": 2000, "image": (250, 2000),
-        "text": [(12, 120, "strip 1127011N250101", 8)],
+        "text": [(12, 120, "strip 9357011N250101", 8)],
     }])
 
 
@@ -102,7 +102,7 @@ def small_font_low_dpi_pdf(path) -> Path:
     return make_pdf(path, [{
         "w": 595, "h": 842,
         "image": (595, 842),
-        "text": [(72, 120, "batch 1127011N250101", 4)],
+        "text": [(72, 120, "batch 9357011N250101", 4)],
     }])
 
 
@@ -111,7 +111,7 @@ def small_text_only_pdf(path) -> Path:
     """200×120pt 纯文本微型页（无栅格）→ 不应被重渲染。"""
     return make_pdf(path, [{
         "w": 200, "h": 120,
-        "text": [(10, 40, "label 1127011N250101", 10)],
+        "text": [(10, 40, "label 9357011N250101", 10)],
     }])
 
 

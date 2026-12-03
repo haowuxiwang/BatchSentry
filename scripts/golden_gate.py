@@ -9,7 +9,7 @@
 
 用法（对运行中的 dev/frozen 服务执行，仅用 HTTP API + 本地文件系统）：
   python scripts/golden_gate.py --job-id <id> \
-      --check 48:丝裂霉素 --check 48:清洗记录 --expect-pages 51
+      --check 48:康泰霉素 --check 48:清洗记录 --expect-pages 51
   python scripts/golden_gate.py --upload samples/xxx.pdf --expect-pages 51
 
 退出码：0 = 全部通过；1 = 任一 FAIL。WARN 不影响退出码。
@@ -52,9 +52,15 @@ class GateRunner:
 
     def get_audit(self, job_id):
         try:
-            return self._get(f"/api/jobs/{job_id}/audit")
+            # limit 默认 50 会截断长 job 的早期审计（dual_compare 在 OCR 阶段写入）
+            data = self._get(f"/api/jobs/{job_id}/audit?limit=1000")
         except error.HTTPError:
             return []
+        # API 契约是 {"entries": [...], "count": N}（api/review.py get_audit_log）。
+        # 旧实现把 dict 当 list 迭代 ⇒ 拿到字符串键，gate-3 AttributeError。
+        if isinstance(data, dict):
+            return data.get("entries", [])
+        return data
 
     def upload(self, pdf_path: str) -> str:
         boundary = "----goldenGateBoundary"

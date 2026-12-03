@@ -20,8 +20,16 @@ html, body {
 .review-grid { grid-template-columns: 180px 1fr 440px; }
 @media (max-width: 1200px) { .review-grid { grid-template-columns: 150px 1fr 380px; } }
 @media (max-width: 1000px) { .review-grid { grid-template-columns: 120px 1fr 340px; } }
-@media (max-width: 860px) { .review-grid { grid-template-columns: 96px 1fr 300px; } }
-@media (max-width: 700px) { .review-grid { grid-template-columns: 1fr; } }
+/* ≤860px 直接单列：三列在此宽度下 PDF 仅剩 ~300px，A4 批记录不可读；
+   单列 + 横向页码条（下方 ≤860px 块）比挤三列更可用。 */
+@media (max-width: 860px) { .review-grid { grid-template-columns: 1fr; } }
+/* ≤1000px 左列仅 120–150px：表头「页码 + 可审核 N/N + 总数」三件套被挤成
+   单字竖排。改为整组换行 + 词内禁折，窄列下读成两行而非竖排。 */
+@media (max-width: 1000px) {
+    .review-grid > aside > div:first-child { flex-wrap: wrap; row-gap: 2px; }
+    .review-grid > aside > div:first-child h3,
+    .review-grid > aside > div:first-child > span { white-space: nowrap; }
+}
 
 /* finding 定位高亮 — 点击 finding 卡片后在 OCR 面板标记对应片段。
    琥珀色底 + 描边，在灰色 OCR 文本中醒目且不刺眼。 */
@@ -45,10 +53,13 @@ mark.finding-locate-mark {
     min-height: 24px;
     font-size: 12px;
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (hover: none) {
     .review-actions button,
     .finding-card button {
         min-height: 44px;
+        min-width: 44px;
+        padding-left: 10px;
+        padding-right: 10px;
     }
 }
 
@@ -120,4 +131,43 @@ mark.finding-locate-mark {
     margin-top: 4px;
     padding-left: 6px;
     border-left: 2px solid hsl(var(--success) / 0.5);
+}
+
+/* ── 窄屏（≤860px）单列布局修复 ─────────────────────────────────────────
+   ① 页码导航：单列化后 51 项竖排占满首屏，PDF 被推出视口。改横向滚动条
+      （高度 ≈ 1 行）。updatePageNavActive 用 scrollIntoView（inline 默认
+      nearest），对横向容器同样生效，JS 定位滚动不受影响。
+   ② 顶栏：元素多 + 宽度窄导致按钮文案逐字竖排。改不换行 + 横向滚动
+      （隐藏滚动条保持 48px 高度），文件名保留 truncate 可收缩。
+   ③ PDF 容器：flex-1 + 绝对定位内容在 auto 行高下内容高度为 0，
+      单列布局时整块塌缩 —— 给最小高度保证原图可见。 */
+@media (max-width: 860px) {
+    #page-nav {
+        display: flex;
+        flex-direction: row;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+    }
+    #page-nav .page-nav-item {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        gap: 6px;
+    }
+    header > div {
+        overflow-x: auto;
+        scrollbar-width: none;
+        gap: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+    header > div::-webkit-scrollbar { display: none; }
+    header > div > * { flex-shrink: 0; white-space: nowrap; }
+    header > div > span.truncate { flex-shrink: 1; min-width: 4em; }
+    header nav > * { flex: 0 0 auto; white-space: nowrap; }
+    #center-panel > div:last-child { min-height: 70vh; }
+    /* PDF 工具栏：窄屏放不下时整组换行（标题一行、控件一行），
+       避免标题被截成两行半句 */
+    #center-panel > div:first-child { flex-wrap: wrap; row-gap: 8px; }
+    #center-panel > div:first-child h2 { white-space: nowrap; }
 }

@@ -18,6 +18,9 @@
 - `match.uid`（`"<page>#<页内序号>"`）是**优先**匹配：声明即只按 uid 判，
   不再看 `text_all`/`text_any`。标注表「关键词」列是人工解释而不是定位串，
   拿它做文本匹配会让 `expect 0` 恒成立（B12-0 实测，假通过）。
+- `match.fingerprint`（`finding_fingerprint` 内容键）与 uid 同纪律：声明即
+  只按内容判。uid 跨运行会因页内条目增减整体漂移，**仲裁合并的金标**
+  （merge_arbitration.py）一律用 fingerprint 定位，跨运行仍可判。
 - 顶层 `forbid_text` 是全文档禁用措辞（指控性文案），任一命中即失败。
 
 用法：
@@ -97,6 +100,11 @@ def _matches(f: dict, m: dict, uid: str | None = None) -> bool:
         # （"因为这个批记录把清洗记录与清洗指令合并…"），拿它做 text_all
         # 会让 `expect 0` 恒成立 —— 那不是修好了，是根本没测。
         return uid == want_uid
+    want_fp = m.get("fingerprint")
+    if want_fp:
+        # 指纹是**内容**标识：声明了就只按它判（与 uid 同纪律）。
+        # 跨运行页内序号漂移不影响命中 —— 仲裁金标靠它跨轮判分。
+        return finding_fingerprint(f) == want_fp
     page = m.get("page")
     if page is not None and f.get("page") != page:
         return False

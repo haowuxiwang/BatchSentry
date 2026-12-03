@@ -386,9 +386,9 @@ class TestDocVersion:
     def test_same_file_code_two_versions_warns(self):
         pages = _norm([
             _page(1, [_step(1, start_time="2025-01-01 08:00")],
-                  page_info={"file_code": "H3-MPD-10133-R23", "version": "R23"}),
+                  page_info={"file_code": "H3-MPD-80266-R23", "version": "R23"}),
             _page(2, [_step(2, start_time="2025-01-01 09:00")],
-                  page_info={"file_code": "H3-MPD-10133-R23", "version": "09"}),
+                  page_info={"file_code": "H3-MPD-80266-R23", "version": "09"}),
         ])
         fs = _check_doc_version(pages)
         assert _types(fs) == ["doc_version"]
@@ -398,8 +398,8 @@ class TestDocVersion:
     def test_different_file_codes_no_finding(self):
         """关键反例：不同表单编号（R20/R22/R23…）本就不同，不得误报。"""
         pages = _norm([
-            _page(1, [_step(1)], page_info={"file_code": "H3-MPD-10133-R20", "version": "09"}),
-            _page(2, [_step(2)], page_info={"file_code": "H3-MPD-10133-R22", "version": "09"}),
+            _page(1, [_step(1)], page_info={"file_code": "H3-MPD-80266-R20", "version": "09"}),
+            _page(2, [_step(2)], page_info={"file_code": "H3-MPD-80266-R22", "version": "09"}),
         ])
         assert _check_doc_version(pages) == []
 

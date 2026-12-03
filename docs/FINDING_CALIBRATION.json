@@ -1,0 +1,227 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-02T14:43:57",
+  "seed": 20261202,
+  "thresholds": {
+    "min_precision": 0.98,
+    "min_n": 30
+  },
+  "per_rule": {
+    "R-M1": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R-M2": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R10": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R11": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R12": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R13": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R14": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R15": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R16": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R17": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R18": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R1a": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R1b": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R2": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R3": {
+      "tp": 46,
+      "fp": 0,
+      "fn": 0,
+      "n": 46,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R4": {
+      "tp": 61,
+      "fp": 0,
+      "fn": 0,
+      "n": 61,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R5": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R6": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R7": {
+      "tp": 31,
+      "fp": 0,
+      "fn": 0,
+      "n": 31,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R8": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R8b": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R9": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R9a": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    },
+    "R9b": {
+      "tp": 30,
+      "fp": 0,
+      "fn": 0,
+      "n": 30,
+      "precision": 1.0,
+      "recall": 1.0,
+      "sufficient": true
+    }
+  }
+}

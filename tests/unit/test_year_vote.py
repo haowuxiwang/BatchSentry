@@ -51,14 +51,14 @@ class TestSingleDigitVariant:
 
 class TestBatchYear:
     @pytest.mark.parametrize("raw,expected", [
-        ("1127011N250101", 2025),
-        ("1127011N250101-04", 2025),
-        ("1127011N^*250101", 2025),
+        ("9357011N250101", 2025),
+        ("9357011N250101-04", 2025),
+        ("9357011N^*250101", 2025),
         ("A010297-M250104", 2025),
         ("", None),
         (None, None),
-        ("1127011", None),
-        ("1127011N2501017800L", None),  # 年份段后紧跟数字 → 不误判
+        ("9357011", None),
+        ("9357011N2501017800L", None),  # 年份段后紧跟数字 → 不误判
     ])
     def test_batch_year(self, raw, expected):
         assert batch_year(raw) == expected
@@ -71,7 +71,7 @@ class TestYearsInText:
 
     def test_ignores_digits_inside_long_runs(self):
         # 批号里的 2501 后紧跟 01 → 不是年份，不得命中
-        assert years_in_text("1127011N250101") == set()
+        assert years_in_text("9357011N250101") == set()
 
     def test_ignores_out_of_range(self):
         assert years_in_text("编号 1234 与 9999") == set()
@@ -107,7 +107,7 @@ class TestCollectorEquivalence:
 # ---------------------------------------------------------------------------
 
 
-def _pages_with(years_by_page: dict[int, list[int]], batch_no: str | None = "1127011N250101"):
+def _pages_with(years_by_page: dict[int, list[int]], batch_no: str | None = "9357011N250101"):
     """构造最小页面集：每页把年份放进 event_year_groups.production。"""
     return [
         {
@@ -126,11 +126,11 @@ class TestResolveGates:
               minority=2015, batch=True):
         pages = _pages_with(
             {p: [majority] for p in range(1, majority_pages + 1)},
-            batch_no="1127011N250101" if batch else None,
+            batch_no="9357011N250101" if batch else None,
         )
         pages += _pages_with(
             {100 + p: [minority] for p in range(1, minority_pages + 1)},
-            batch_no="1127011N250101" if batch else None,
+            batch_no="9357011N250101" if batch else None,
         )
         return build_year_vote(pages)
 
@@ -188,7 +188,7 @@ class TestResolveGates:
         assert vote.resolve(2015) == (2015, None)
 
     def test_deterministic(self):
-        pages = _pages_with({p: [2025] for p in range(1, 21)}, batch_no="1127011N250101")
+        pages = _pages_with({p: [2025] for p in range(1, 21)}, batch_no="9357011N250101")
         assert build_year_vote(pages) == build_year_vote(pages)
 
     def test_empty_returns_no_majority(self):
@@ -206,12 +206,12 @@ class TestResolveGates:
 def _contradiction_pages(majority_pages: int, minority: list[int]):
     """多数页 production=2025 + 1 页含 [2025, minority] 的歧义。"""
     pages = [
-        {"page": p, "page_info": {"batch_no": "1127011N250101"},
+        {"page": p, "page_info": {"batch_no": "9357011N250101"},
          "steps": [], "event_year_groups": {"production": [2025]}}
         for p in range(1, majority_pages + 1)
     ]
     pages.append({
-        "page": 99, "page_info": {"batch_no": "1127011N250101"}, "steps": [],
+        "page": 99, "page_info": {"batch_no": "9357011N250101"}, "steps": [],
         "event_year_groups": {"production": [minority[0], minority[1]]},
     })
     return pages
@@ -234,7 +234,7 @@ class TestYearContradictionWiring:
         assert _check_year_contradiction(pages) == []
 
 
-def _sig_pages(prod_year: str, sign_year: str, *, batch="1127011N250101"):
+def _sig_pages(prod_year: str, sign_year: str, *, batch="9357011N250101"):
     """多数页 production=2025 + 一页签名时间在 sign_year（早于操作时间）。"""
     pages = [
         {"page": p, "page_info": {"batch_no": batch, "production_date": "2025-01-20"},
@@ -297,20 +297,20 @@ class TestTimeReversalWiring:
         —— 真实文档里这类页正是年份证据的来源（无日期的页对投票无贡献）。
         """
         pages = [
-            {"page": p, "page_info": {"batch_no": "1127011N250101",
+            {"page": p, "page_info": {"batch_no": "9357011N250101",
                                       "production_date": "2025-01-20"},
              "steps": [], "event_year_groups": {}}
             for p in range(3, 23)
         ]
         pages.append({
-            "page": 1, "page_info": {"batch_no": "1127011N250101",
+            "page": 1, "page_info": {"batch_no": "9357011N250101",
                                      "production_date": "2025-01-20"},
             "event_year_groups": {},
             "steps": [{"step_no": 1, "start_time": f"{first_year} 08:00",
                        "end_time": f"{first_year} 12:00", "signatures": []}],
         })
         pages.append({
-            "page": 2, "page_info": {"batch_no": "1127011N250101",
+            "page": 2, "page_info": {"batch_no": "9357011N250101",
                                      "production_date": "2025-01-20"},
             "event_year_groups": {},
             "steps": [{"step_no": 2, "start_time": f"{second_year} 09:00",
@@ -339,13 +339,13 @@ class TestTimeReversalWiring:
 
 class TestEditDistanceLe1:
     @pytest.mark.parametrize("a,b,expected", [
-        ("1127011N250101", "1127011N250101", True),
-        ("1127011N250101", "11270111250101", True),    # 单字符替换 N↔1
-        ("1127011N250101", "127011N250101", True),     # 单字符删除
-        ("1127011N250101", "1127011N2501011", True),   # 单字符插入
-        ("1127011N250101", "1127011X250101", True),    # 任意单字符
-        ("1127011N250101", "11270112X0101", False),    # 两处差异
-        ("1127011N250101", "2245DP20260115", False),   # 长度 + 内容全变
+        ("9357011N250101", "9357011N250101", True),
+        ("9357011N250101", "93570111250101", True),    # 单字符替换 N↔1
+        ("9357011N250101", "127011N250101", True),     # 单字符删除
+        ("9357011N250101", "9357011N2501011", True),   # 单字符插入
+        ("9357011N250101", "9357011X250101", True),    # 任意单字符
+        ("9357011N250101", "93570112X0101", False),    # 两处差异
+        ("9357011N250101", "2245DP20260115", False),   # 长度 + 内容全变
         ("", "", True),
     ])
     def test_edit_distance_le1(self, a, b, expected):

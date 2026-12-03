@@ -78,8 +78,8 @@ class TestRecordTypeRouting:
 
 # ── R7 批号一致性 ────────────────────────────────────────────────────
 class TestBatchConsistencyRouting:
-    #: 真实语料：清洗批 112701 与生产批 1127011N250101 合法地不同。
-    _PRODUCTION_BATCH = "1127011N250101"
+    #: 真实语料：清洗批 935701 与生产批 9357011N250101 合法地不同。
+    _PRODUCTION_BATCH = "9357011N250101"
     _CLEANING_BATCH = "C20240101"
 
     def _pages(self):

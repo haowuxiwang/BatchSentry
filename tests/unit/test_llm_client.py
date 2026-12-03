@@ -739,3 +739,105 @@ class TestRecordLlmCall:
             assert row["prompt_tokens"] is None
             assert row["completion_tokens"] is None
             assert row["total_tokens"] is None
+
+
+class TestPromptTextAudit:
+    """P2a：prompt/响应全文留痕 —— 只存版本号无法复算模型输入输出。"""
+
+    def test_serialize_prompt_plain_text(self):
+        from llm.client import _serialize_prompt
+
+        out = _serialize_prompt("SYS", "USER BODY")
+        assert out == "[system]\nSYS\n[user]\nUSER BODY"
+
+    def test_serialize_prompt_image_is_placeholder_not_base64(self):
+        import hashlib
+
+        from llm.adapters.base import ImagePart
+        from llm.client import _serialize_prompt
+
+        data = b"\xff\xd8fake-jpeg-bytes"
+        out = _serialize_prompt("SYS", ["前文", ImagePart(data=data, media_type="image/jpeg"), "后文"])
+        digest = hashlib.sha256(data).hexdigest()
+        assert f"[image sha256={digest} bytes={len(data)} mime=image/jpeg]" in out
+        assert "前文" in out and "后文" in out
+        # 图像字节不得以任何编码形态进入留痕（隐私 + 体积）
+        import base64
+        assert base64.b64encode(data).decode() not in out
+
+    def test_cap_text(self):
+        from llm.client import _cap_text, _PROMPT_TEXT_CAP
+
+        assert _cap_text(None) is None
+        assert _cap_text("short") == "short"
+        long = "x" * (_PROMPT_TEXT_CAP * 2)
+        capped = _cap_text(long)
+        assert capped.startswith("x" * 100)
+        assert "truncated" in capped
+        assert str(len(long)) in capped
+        assert len(capped) < len(long)
+
+    @pytest.mark.asyncio
+    async def test_chat_persists_prompt_and_response_full_text(self, test_db):
+        from unittest.mock import AsyncMock
+
+        from llm.adapters.base import ChatResult
+        from llm.client import get_llm_client, reset_llm_client
+
+        await test_db.execute(
+            "INSERT INTO jobs (id, filename, status) VALUES (?, ?, ?)",
+            ("pt-job", "test.pdf", "analyzing"),
+        )
+        await test_db.commit()
+
+        mock_cfg = _mock_config("deepseek")
+        with patch("llm.client.config", mock_cfg):
+            reset_llm_client()
+            client = get_llm_client()
+            result = ChatResult(content='{"findings": []}', model="test-model")
+            ctx = {"job_id": "pt-job", "page": 1, "stage": "page_analysis"}
+            with patch.object(client.adapter, "chat", AsyncMock(return_value=result)):
+                await client.chat("SYSTEM-P", "USER-B", audit_ctx=ctx)
+
+            cursor = await test_db.execute(
+                "SELECT prompt_text, response_text FROM llm_call_audit WHERE job_id = ?",
+                ("pt-job",),
+            )
+            row = dict(await cursor.fetchone())
+            assert "SYSTEM-P" in row["prompt_text"]
+            assert "USER-B" in row["prompt_text"]
+            assert row["response_text"] == '{"findings": []}'
+        reset_llm_client()
+
+    @pytest.mark.asyncio
+    async def test_failed_call_still_records_prompt_text(self, test_db):
+        """失败路径同样留痕 prompt（复算"模型当时看到了什么"与成败无关）。"""
+        from unittest.mock import AsyncMock
+
+        from llm.client import get_llm_client, reset_llm_client
+
+        await test_db.execute(
+            "INSERT INTO jobs (id, filename, status) VALUES (?, ?, ?)",
+            ("pt-fail-job", "test.pdf", "analyzing"),
+        )
+        await test_db.commit()
+
+        mock_cfg = _mock_config("deepseek")
+        with patch("llm.client.config", mock_cfg):
+            reset_llm_client()
+            client = get_llm_client()
+            ctx = {"job_id": "pt-fail-job", "page": 1, "stage": "page_analysis"}
+            with patch.object(client.adapter, "chat",
+                              AsyncMock(side_effect=TimeoutError("boom"))):
+                with pytest.raises(RuntimeError):
+                    await client.chat("SYSTEM-F", "USER-F", audit_ctx=ctx)
+
+            cursor = await test_db.execute(
+                "SELECT success, prompt_text, response_text FROM llm_call_audit "
+                "WHERE job_id = ?", ("pt-fail-job",),
+            )
+            row = dict(await cursor.fetchone())
+            assert row["success"] == 0
+            assert "SYSTEM-F" in row["prompt_text"]
+            assert row["response_text"] is None
+        reset_llm_client()

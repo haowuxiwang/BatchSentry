@@ -249,7 +249,7 @@ class TestO6AndFlags:
 
         pdf_diag = _pdf_page_diagnostics(str(src))[1]
         page = {
-            "markdown": {"text": "## 第 1 页\n批号 1127011N250101 温度 25.0"},
+            "markdown": {"text": "## 第 1 页\n批号 9357011N250101 温度 25.0"},
             "_ocr_diagnostics": {"source": "mineru"},
         }
         diag, reasons = assess_ocr_page(page, pdf_diag)

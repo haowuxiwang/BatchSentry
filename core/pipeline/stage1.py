@@ -30,6 +30,8 @@ async def _run_stage1_full(
         _pdf_page_count as _run_pdf_page_count,
         _run_ocr_with_failover as _run_failover,
     )
+    # Runtime resolution — tests rebuild core.pipeline.db_lock.
+    from core.pipeline import db_lock
     stage1_start = time.time()
     failed_pages: list[int] = []
     ocr_backend = config["app"].ocr_backend
@@ -119,13 +121,16 @@ async def _run_stage1_full(
             )
         err_msg = "; ".join(err_parts)[:2000]
         logger.error(f"[{job_id}] {err_msg}")
-        await db.execute(
-            "UPDATE jobs SET error_message = ?, finished_at = datetime('now','localtime'), "
-            "stage1_ms = ? WHERE id = ?",
-            (err_msg, stage1_ms, job_id),
-        )
+        # F2 同款：UPDATE + commit 同持 db_lock；transition_status 自取锁并
+        # commit（P-C2），其后原裸 commit 会把其他协程的半成品事务提前提交。
+        async with db_lock:
+            await db.execute(
+                "UPDATE jobs SET error_message = ?, finished_at = datetime('now','localtime'), "
+                "stage1_ms = ? WHERE id = ?",
+                (err_msg, stage1_ms, job_id),
+            )
+            await db.commit()
         await transition_status(db, job_id, "error", "OCR 失败（所有后端）")
-        await db.commit()
         await _audit_log(db, job_id, "stage1_failed", err_msg)
         return None
 
@@ -299,8 +304,10 @@ async def _run_stage1_full(
     # 与 Stage 0 前后检查点同模式：取消即整体退出，不进入 Stage 2。
     if await _run_is_cancelled(job_id):
         return None
+    # transition_status 自取锁并 commit（P-C2，会连同上方待提交的
+    # ocr_backend_used UPDATE 一起提交）；裸 commit 会提前提交其他协程的
+    # 半成品事务，故移除。
     await transition_status(db, job_id, "ocr_done", f"OCR 识别完成：共 {len(pages)} 页")
-    await db.commit()
     logger.info(
         f"[{job_id}] DB: page_cache inserted {new_pages} new pages, "
         f"jobs.total_pages={len(pages)} ({len(existing_pages)} cached)"
