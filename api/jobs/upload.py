@@ -100,6 +100,11 @@ async def create_job(
     (query param), which lets users re-analyze the same batch record
     intentionally (e.g. after SOP/rule changes).
 
+    force 语义（T1-6 披露，与 DEPLOYMENT.md「重传（force）的并行语义」一致）：
+    只绕过 MD5 去重，创建**独立新 job**；旧 job 不取消、继续跑，新旧并行，
+    各占一个并发额度（_MAX_CONCURRENT_JOBS，默认 5）。「停旧跑新」须调用方
+    先 POST /api/jobs/{旧id}/cancel —— 本端点不做级联取消（设计如此）。
+
     allow_external (query, optional): 任务级 LLM 外溢授权（H0 混合路由）。
     省略 = 跟随全局 llm_external_fallback（默认 False，fail-closed）；
     true = 显式允许该任务在内部 provider 失败时有序 fallback 到外部云；

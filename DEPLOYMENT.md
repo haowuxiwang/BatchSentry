@@ -320,6 +320,18 @@ curl http://127.0.0.1:58765/api/health/downstream
 Startup recovery: 3 stuck jobs marked as error (ids: [...])
 ```
 
+### 重传（force）的并行语义
+
+`POST /api/jobs?force=true` **只绕过 MD5 去重**（同内容重传默认 409），创建一个**独立的新 job**：
+
+- **旧 job 不会被取消**，会继续跑到自己的终态；新旧两个 job **并行运行**；
+- 两者**各占一个并发额度**（默认 5，环境变量 `MAX_CONCURRENT_JOBS` 可覆盖）；
+- 想要「停旧跑新」，须先手动 `POST /api/jobs/{旧job_id}/cancel` 再重传。
+
+这是设计语义（`api/jobs/upload.py` 的 force 分支只做去重豁免，不做级联取消）。
+运维上注意：对同一份大 PDF 反复 force 重传会叠加 OCR/LLM 消耗与并发占用，
+属预期行为而非泄漏；额度占满时新上传会收到「并发已满」拒绝，稍后重试即可。
+
 ### 优雅关闭
 
 关闭窗口时 Electron 走这条链（`electron/main.js::gracefulShutdown`）：

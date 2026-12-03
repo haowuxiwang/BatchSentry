@@ -59,6 +59,22 @@ def test_budget_exceeds_measured_duration(kind, monkeypatch):
     )
 
 
+# ── S2 复验（TODO 0-90 ①）：预算必须覆盖 OCR 冷启动 ─────────────────
+# R139 实测：docling 冷启动单 OCR 即 514s；旧 S2 脚本写死 600s，
+# attempt 1（冷启动 + 分析）被假超时误杀。S2 v2 改用 _round_budget_s("pdf")
+# 后，本条锁住「1 页预算也必须覆盖冷启动」—— 基线/斜率被缩小时即红。
+_S2_COLD_START_MEASURED_S = 514
+
+
+def test_pdf_budget_covers_docling_cold_start(monkeypatch):
+    _with_pages(monkeypatch, 1)
+    budget = e2e_run._round_budget_s("x.pdf", "pdf")
+    assert budget > _S2_COLD_START_MEASURED_S, (
+        f"pdf 轮 1 页预算 {budget}s ≤ docling 冷启动实测 "
+        f"{_S2_COLD_START_MEASURED_S}s —— S2 复验会重演 0-90 的假超时"
+    )
+
+
 @pytest.mark.parametrize("kind", sorted(_MEASURED))
 def test_budget_scales_with_pages(kind, monkeypatch):
     """页数变化必须真的改变预算（防"又变回常数"）。"""

@@ -9,6 +9,38 @@
 
 （暂无未发布改动 —— 下一轮 Round 从此处追加）
 
+## [1.3.1] — 2026-12-03
+
+> **阶段①发布清障批次**（TODO §0.2 T1-5 / T1-6 / T1-8）。
+> 版本 1.3.0 → 1.3.1（`main.py::APP_VERSION` / `package.json` /
+> `package-lock.json` / `CLAUDE.md` / `PORTABLE_README.txt` 同步，
+> `test_version_consistency` 机检口径）。**产物未重建**：T1-7 须在本提交
+> 边界上联网全链条重建（阶段②③改动不得混入本次发布产物）。
+
+### 发布清障（Round 139 后续，2026-12-03）
+
+- **T1-5（0-90 验证脚本弱点）**：S2 复验脚本 v2（`devlogs/_verify/e2e_s2_rerun_v2.py`，
+  gitignored；v1 原样保留保证既有证据可比）——① 终态预算改派生量
+  （复用 `e2e_run._round_budget_s`，不再写死 600s 误杀 docling 冷启动）；
+  ② internal-only 判据改由应用自报 internal 集合 + 探针身份派生
+  （`tests/e2e_coverage.s2_internal_only_verdict`，三道闸 fail-closed：
+  探针须注册 / 须有调用证据 / 白名单收窄到仅探针；空集不再空转通过）。
+  护栏：`tests/unit/test_e2e_s2_verdict.py`（12 条，含与产品路由归一化
+  的漂移对照）+ `test_e2e_round_budget.py` 新增冷启动回归；
+  变异脚本 `devlogs/_verify/r139_s2_mutation.py`（6 变异 + 阴性对照）。
+- **T1-6（0-89 force 语义披露）**：DEPLOYMENT.md 新增「重传（force）的
+  并行语义」小节 + README 去重条目 + `api/jobs/upload.py` 端点 docstring
+  三处一致披露：force 只绕过 MD5 去重创建独立新 job，旧 job 不取消、
+  新旧并行各占并发额度（默认 5）；「停旧跑新」须先手动 cancel。
+  护栏：`tests/unit/test_force_semantics_doc.py`（5 条：披露存在性 +
+  并发默认值与实现一致 + cancel 端点存在性）。UI 级联取消经拍板**不做**
+  （另列独立决策，见 TODO §0.2 决策记录）。
+
+**诚实声明（不掩盖）**：本批次在工作区执行受限下完成（只写码不跑项目
+脚本）⇒ 全量 pytest / release_gate / 冻结 e2e / S2 v2 活体 / 变异脚本 /
+产物重建 / mineru·deepseek 凭据换新**均待用户执行**（TODO §0.2 阶段①
+「用户跑」项）。新增测试与变异脚本的预期结果未经实跑确认。
+
 ## [1.3.0] — 2026-12-03
 
 > **版本正式化**：本节吞并 [1.2.0] 之后的全部 dev 增量 —— 期间版本号曾随产物

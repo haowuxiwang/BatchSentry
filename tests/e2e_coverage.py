@@ -358,3 +358,56 @@ def required_gaps(cov: Coverage, require_llm: bool | None = None) -> list[str]:
 def exit_code(failed_assertions: int, gaps) -> int:
     """退出码：(有断言失败) 或 (有未满足的硬要求) ⇒ 1。"""
     return 1 if (failed_assertions or list(gaps)) else 0
+
+
+# ── S2 复验 internal-only 判据（T1-5 / TODO 0-90 ②）─────────────────
+# 前科：判据写死 `provs <= {"internaldead"}` —— 探针 provider 名写死在
+# 判据里，换名即空转/误判；且 provs 为空集时恒真（空转通过）。
+# 修法：判据由**应用自报的 internal 集合 + 探针身份**派生，白名单收窄到
+# 「只允许探针 provider 出现」。判不了一律 fail-closed（判不了 ≠ 已验，
+# 与 llm_audit_verdict 同纪律）。纯函数放本模块（committed），gitignored
+# 的 devlogs 复验脚本引用 —— 护栏与变异验证必须随仓库可追溯。
+
+
+def parse_internal_providers(raw) -> frozenset[str]:
+    """把 settings 自报的 ``llm.routing.internal_providers`` 解析成集合。
+
+    归一化与产品侧 ``llm.router._internal_set`` 相同（逗号分隔、strip、
+    lower；漂移由 tests/unit/test_e2e_s2_verdict.py 锁住）。非字符串/
+    非序列输入返回空集 ⇒ 上游判据 fail-closed，不静默接受。
+    """
+    if isinstance(raw, str):
+        items = raw.split(",")
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = [str(x) for x in raw]
+    else:
+        return frozenset()
+    return frozenset(n.strip().lower() for n in items if n.strip())
+
+
+def s2_internal_only_verdict(provs, internal_raw, probe_provider: str) -> tuple[bool, str]:
+    """S2「未授权绝不外溢」判据：返回 ``(ok, reason)``。
+
+    三道闸，任一不满足即 fail-closed：
+      1. 探针 provider 必须已注册进**应用自报**的 internal 集合 ——
+         否则本轮验的根本不是「内部不可达」，判据不可信；
+      2. 必须有 LLM 调用证据（provs 非空）—— 空集不是「没外溢」，
+         是「没验到」（v1 写死白名单对空集恒真，正是此洞）；
+      3. 出现过的 provider ⊆ {探针} —— 收窄白名单：即便配置了其它
+         internal provider，也不该被调用（被调用即路由行为与本轮
+         假设不符，须人工归因，不得静默放行）。
+    """
+    internal = parse_internal_providers(internal_raw)
+    probe = (probe_provider or "").strip().lower()
+    if not probe or probe not in internal:
+        return False, (
+            f"探针 provider {probe!r} 未注册进应用自报 internal 集合 "
+            f"{sorted(internal)} —— 判据不可信"
+        )
+    seen = {str(p).strip().lower() for p in provs}
+    if not seen:
+        return False, "无 LLM 调用证据（provs 为空）—— 判不了 ≠ 已验"
+    extra = seen - {probe}
+    if extra:
+        return False, f"出现非探针 provider 调用: {sorted(extra)}（外溢或路由异常）"
+    return True, "仅探针 provider 被调用，无外溢"
