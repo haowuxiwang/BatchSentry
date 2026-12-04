@@ -140,6 +140,20 @@ class TestSpecBoundsAndParsing:
         assert bounds is not None
         assert bounds.high == 100.0
 
+    def test_parse_chinese_compare_words(self):
+        """Round 144：大于/小于/大于等于/小于等于（模板 KB 印刷规格实证）。"""
+        b = _parse_spec("大于0.2Mpa")
+        assert b is not None and b.op == "gt" and b.low == 0.2
+        b = _parse_spec("大于等于30分钟")
+        assert b is not None and b.op == "ge" and b.low == 30.0
+        b = _parse_spec("小于5%")
+        assert b is not None and b.op == "lt" and b.high == 5.0
+        b = _parse_spec("小于等于0.1")
+        assert b is not None and b.op == "le" and b.high == 0.1
+        # 近似值刻意不解析（fail-closed，交人工）
+        assert _parse_spec("约5000L") is None
+        assert _parse_spec("56℃左右") is None
+
     def test_parse_percent_range_spec(self):
         """M4：带百分号的区间 "99%~101%"（物料平衡率/收率常见写法）须可解析。
 

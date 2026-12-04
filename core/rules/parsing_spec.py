@@ -241,6 +241,22 @@ def _parse_spec(spec: Optional[str]) -> Optional[SpecBounds]:
     if m:
         return SpecBounds(op="ge", low=float(m.group(1)), high=None)
 
+    # 中文比较词（Round 144 模板 KB 实证：「蒸汽总压应大于0.2Mpa」）。
+    # 只在本会返回 None 的位置新增能力，既有可解析写法行为逐字不变。
+    # 「约/左右」类近似值**刻意不解析**：无明确界限，硬判会误报。
+    m = re.match(r"^大于等于\s*(-?\d+\.?\d*)", s)
+    if m:
+        return SpecBounds(op="ge", low=float(m.group(1)), high=None)
+    m = re.match(r"^大于\s*(-?\d+\.?\d*)", s)
+    if m:
+        return SpecBounds(op="gt", low=float(m.group(1)), high=None)
+    m = re.match(r"^小于等于\s*(-?\d+\.?\d*)", s)
+    if m:
+        return SpecBounds(op="le", low=None, high=float(m.group(1)))
+    m = re.match(r"^小于\s*(-?\d+\.?\d*)", s)
+    if m:
+        return SpecBounds(op="lt", low=None, high=float(m.group(1)))
+
     # ── CR-35（R100）：括号写法（真实 10 页语料 8 处）────────────────────
     # 两种形态此前**整条解析失败** ⇒ 这些监控值从未被判过（不是误报，是
     # 静默不判）：

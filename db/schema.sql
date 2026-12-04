@@ -253,3 +253,45 @@ CREATE TABLE IF NOT EXISTS finding_verdicts (
 );
 CREATE INDEX IF NOT EXISTS idx_verdicts_job ON finding_verdicts(job_id);
 CREATE INDEX IF NOT EXISTS idx_verdicts_fingerprint ON finding_verdicts(fingerprint);
+
+-- v25: 模板规格知识库（Round 144）：从空白批记录模板抽取印刷参数范围，
+-- 已填写记录按 page_info.file_code+version 匹配回填缺失 spec_range（R3 判定）。
+-- 抽取 fail-closed：_parse_spec 可解析 + 证据原文命中页文本才入库；
+-- 人工确认前 status='pending'，**只有 confirmed 参与回填**。
+-- ⚠️ 本表可能含第三方受控文件信息（产品名/文件编号/工艺参数范围）：
+-- DB 文件在 data/（gitignored），禁止导出到被跟踪路径。
+CREATE TABLE IF NOT EXISTS templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    md5 TEXT UNIQUE,                    -- 文件字节哈希：重复副本去重
+    filename TEXT,
+    file_code TEXT,                     -- 首页正则抽取（可空：抽不到不猜）
+    version TEXT,
+    title TEXT,
+    page_count INTEGER,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','skipped')),
+    skip_reason TEXT,                   -- corrupt/scanned/duplicate（弃用留痕）
+    created_at TIMESTAMP DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS template_specs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id INTEGER NOT NULL,
+    file_code TEXT,
+    version TEXT,
+    page INTEGER,
+    param_name TEXT NOT NULL,
+    spec_raw TEXT NOT NULL,             -- 印刷规格原文（判定权威 _parse_spec 解析）
+    unit TEXT,
+    record_field TEXT,                  -- 对应记录栏位名（回填匹配键之一）
+    critical INTEGER NOT NULL DEFAULT 0,-- 下划线=关键工艺参数 / ★=质量控制点
+    evidence TEXT,                      -- 页文本逐字片段（人工核对锚）
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','confirmed','disabled','needs_review')),
+    review_reason TEXT,                 -- needs_review 原因（unparseable/evidence_not_found/…）
+    reviewer_note TEXT,
+    created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+    confirmed_at TIMESTAMP,
+    FOREIGN KEY (template_id) REFERENCES templates(id)
+);
+CREATE INDEX IF NOT EXISTS idx_tspec_match ON template_specs(file_code, version, status);
+CREATE INDEX IF NOT EXISTS idx_tspec_template ON template_specs(template_id);

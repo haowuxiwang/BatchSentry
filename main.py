@@ -62,6 +62,7 @@ from api.jobs import router as jobs_router
 from api.review import router as review_router
 from api.report import router as report_router
 from api.settings import router as settings_router
+from api.templates import router as templates_router
 from core.zh_map import status_dot_class, zh_ocr_backend
 
 
@@ -593,6 +594,7 @@ app.include_router(review_router)  # 先注册 review（findings 路由优先）
 app.include_router(jobs_router)
 app.include_router(report_router)
 app.include_router(settings_router)
+app.include_router(templates_router)
 
 
 def _max_concurrent_jobs() -> int:
@@ -674,6 +676,12 @@ async def index(request: Request, page: int = 1):
 async def settings_page(request: Request):
     """Settings page — configure LLM / OCR credentials."""
     return templates.TemplateResponse(request, "settings.html", {})
+
+
+@app.get("/template-specs", response_class=HTMLResponse)
+async def template_specs_page(request: Request):
+    """模板规格知识库确认页（Round 144）：抽取规格的人工核对/确认/停用。"""
+    return templates.TemplateResponse(request, "template-specs.html", {})
 
 
 @app.get("/health")

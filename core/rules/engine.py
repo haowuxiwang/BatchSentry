@@ -37,6 +37,43 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+async def _backfill_from_template_kb(pages: list[dict], job_id: str) -> list[dict]:
+    """v25/Round 144：模板规格知识库回填（confirmed 规格，file_code+version 匹配）。
+
+    fail-safe：DB 不可用 / 无 confirmed 规格 / 任何异常 → 返回 []，
+    规则层行为与引入前逐字一致（精度护栏：无匹配零写入由 inject 保证）。
+    冲突 finding 带 rule_id="TKB"，由 inject 构造。
+    """
+    try:
+        import asyncio
+        import sqlite3
+
+        from config import config as _cfg
+        from core.template_spec.inject import backfill_specs
+        from core.template_spec.store import list_confirmed_specs
+
+        def _load() -> list[dict]:
+            conn = sqlite3.connect(str(_cfg["app"].database_path))
+            try:
+                return list_confirmed_specs(conn)
+            finally:
+                conn.close()
+
+        specs = await asyncio.to_thread(_load)
+        if not specs:
+            return []
+        res = backfill_specs(pages, specs)
+        st = res["stats"]
+        logger.info(
+            f"[{job_id}] template KB backfill: matched {st['matched_pages']} pages, "
+            f"filled {st['filled']}, conflicts {st['conflicts']}"
+        )
+        return res["findings"]
+    except Exception as e:
+        logger.warning(f"[{job_id}] template KB backfill skipped: {e}")
+        return []
+
+
 async def analyze_cross_page(
     page_structures: list[dict], job_id: str = "", progress_cb=None
 ) -> list[dict]:
@@ -79,6 +116,8 @@ async def analyze_cross_page(
         f"[{job_id}] Cross-page analysis start: {len(pages)} pages "
         f"(from {len(page_structures)} structures)"
     )
+    # ── 模板规格知识库回填（v25）：须在规则循环前，R3 才能读到回填的 spec ──
+    tkb_findings = await _backfill_from_template_kb(pages, job_id)
     # value_source 覆盖率统计（手写体存疑原则的可观测性）：LLM 语义标注
     # 优先，_backfill_value_source 按列名启发式兜底；覆盖率过低说明 OCR
     # 列名识别质量差，会影响降噪路径（边缘超差 → info）的可信度。
@@ -131,6 +170,8 @@ async def analyze_cross_page(
         f"[{job_id}] rule layer: {len(rule_findings)} findings across "
         f"{len(specs)} rules, {len(ctx.llm_queue)} queued for LLM fallback"
     )
+    # 模板规格冲突发现（TKB）：与规则层发现同通道落库/复核。
+    rule_findings.extend(tkb_findings)
 
     # Per-page LLM findings pass-through:
     # When per-page LLM (v3) produces findings directly (e.g. page2 time_reversal

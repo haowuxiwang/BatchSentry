@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>模板规格库 - 制药批记录审查系统</title>
+    <link rel="stylesheet" href="/static/design-tokens.css?v={{ asset_ver('design-tokens.css') }}">
+    <link rel="stylesheet" href="/static/app.css?v={{ asset_ver('app.css') }}">
+    <style>
+        .tkb-layout { display: grid; grid-template-columns: 340px 1fr; gap: 16px; padding: 16px; }
+        .tkb-panel { background: var(--color-surface, #fff); border: 1px solid var(--color-border, #ddd); border-radius: 8px; padding: 12px; }
+        .tkb-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .tkb-table th, .tkb-table td { border-bottom: 1px solid var(--color-border, #eee); padding: 6px 8px; text-align: left; vertical-align: top; }
+        .tkb-table tr.tkb-selected { background: var(--color-primary-bg, #eef4ff); }
+        .tkb-evidence { max-width: 320px; word-break: break-all; color: var(--color-text-secondary, #666); font-size: 12px; }
+        .tkb-badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+        .tkb-badge.pending { background: #fff7e6; color: #ad6800; }
+        .tkb-badge.confirmed { background: #f6ffed; color: #389e0d; }
+        .tkb-badge.disabled { background: #f5f5f5; color: #999; }
+        .tkb-badge.needs_review { background: #fff1f0; color: #cf1322; }
+        .tkb-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+        .tkb-btn { padding: 2px 10px; border-radius: 4px; border: 1px solid var(--color-border, #ccc); background: #fff; cursor: pointer; font-size: 12px; }
+        .tkb-btn.confirm { color: #389e0d; border-color: #389e0d; }
+        .tkb-btn.disable { color: #cf1322; border-color: #cf1322; }
+        .tkb-muted { color: var(--color-text-secondary, #888); font-size: 12px; }
+        @media (max-width: 900px) { .tkb-layout { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <header class="app-header">
+        <div style="display:flex;align-items:center;gap:16px">
+            <a href="/" class="header-back">← 返回首页</a>
+            <div class="breadcrumb">
+                <span>模板规格库</span>
+            </div>
+        </div>
+        <div class="header-actions">
+            <span class="tkb-muted">从空白模板抽取的印刷规格，人工确认后用于回填审查</span>
+        </div>
+    </header>
+
+    <div class="tkb-layout">
+        <section class="tkb-panel">
+            <h3>模板列表</h3>
+            <table class="tkb-table" id="tkb-templates">
+                <thead><tr><th>标题</th><th>编号/版本</th><th>规格数</th></tr></thead>
+                <tbody></tbody>
+            </table>
+            <p class="tkb-muted" id="tkb-templates-empty" hidden>暂无模板，请先运行摄取脚本。</p>
+        </section>
+
+        <section class="tkb-panel">
+            <div class="tkb-toolbar">
+                <h3 style="margin:0">规格明细</h3>
+                <label>状态
+                    <select id="tkb-status-filter">
+                        <option value="">全部</option>
+                        <option value="pending">pending</option>
+                        <option value="needs_review">needs_review</option>
+                        <option value="confirmed">confirmed</option>
+                        <option value="disabled">disabled</option>
+                    </select>
+                </label>
+                <button class="tkb-btn" id="tkb-clear-template">清除模板过滤</button>
+                <span class="tkb-muted" id="tkb-spec-count"></span>
+            </div>
+            <table class="tkb-table" id="tkb-specs">
+                <thead><tr>
+                    <th>页</th><th>参数名</th><th>规格</th><th>单位</th>
+                    <th>证据原文</th><th>状态</th><th>复核原因</th><th>操作</th>
+                </tr></thead>
+                <tbody></tbody>
+            </table>
+            <p class="tkb-muted" id="tkb-specs-empty" hidden>无符合条件的规格。</p>
+        </section>
+    </div>
+
+    <script src="/static/template-specs.js?v={{ asset_ver('template-specs.js') }}"></script>
+</body>
+</html>

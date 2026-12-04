@@ -22,7 +22,7 @@ def _get_init_lock() -> asyncio.Lock:
     return _db_init_lock
 
 # Current schema migration level, persisted via PRAGMA user_version.
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 
 async def get_db() -> aiosqlite.Connection:
@@ -158,6 +158,9 @@ async def migrate(db: aiosqlite.Connection):
 
     if current_version < 24:
         await _migrate_v24(db)
+
+    if current_version < 25:
+        await _migrate_v25(db)
 
     # PRAGMA user_version cannot be parameterized; SCHEMA_VERSION is an int
     # constant defined in this module, so f-string is safe.
@@ -811,6 +814,17 @@ async def _migrate_v24(db: aiosqlite.Connection):
     外无 try/except，DDL 失败即中止启动，``user_version`` 不前进、下次重试。
     """
     logger.info("Migration: v24 finding_verdicts declared in schema.sql (no DDL here)")
+
+
+async def _migrate_v25(db: aiosqlite.Connection):
+    """v25: 模板规格知识库 ``templates`` / ``template_specs``（Round 144）。
+
+    与 ``_migrate_v24`` 同一取舍：**表结构只声明在 db/schema.sql**，本函数
+    不写 DDL —— ``get_db()`` 先跑 ``init_schema()``（schema.sql 全量执行）
+    ⇒ 走到这里表一定已存在。fail-closed 由 ``init_schema`` 保证：DDL 失败
+    即中止启动，``user_version`` 不前进、下次重试。
+    """
+    logger.info("Migration: v25 templates/template_specs declared in schema.sql (no DDL here)")
 
 
 async def close_db():

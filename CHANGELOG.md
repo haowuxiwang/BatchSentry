@@ -12,6 +12,36 @@
 > 误插已定版节，本轮移回此处（结构修复：正文不改，标题按机检形态补批号，
 > 延续第四十五批之后的计数）。
 
+### 模板规格知识库（Round 145 第四十九批，2026-12-04）
+
+> 用真实空白批记录模板建「模板规格知识库」，破标注死胡同：从岗位操作
+> 指导的印刷参数范围抽取规格，已填写批记录按 file_code+version 匹配
+> 回填缺失 spec_range，交既有 R3 判超差。**未放宽任何业务阈值**；
+> 只有人工 confirmed 的规格参与回填（fail-closed）。
+
+- **新模块 `core/template_spec/`（schema v25）**：ingest 探测（corrupt/
+  scanned/duplicate 跳过、乱码页 fail-closed）、extract LLM 抽取 + 四重
+  校验（可解析 / 证据原文命中 / 数字须出自证据 / OCR 空格归一）、store
+  CRUD、inject 回填（无匹配零写入、已有规格冲突产 TKB warning 且不改
+  原值）。`db/schema.sql` v25 增 templates / template_specs 两表，
+  `_migrate_v25` 仅日志（DDL 权威只在 schema.sql）。
+- **engine 注入 + 本机确认页**：`analyze_cross_page` 规则循环前
+  `_backfill_from_template_kb`（DB 不可用/无 confirmed/任何异常 → []，
+  行为与引入前逐字一致）；`/template-specs` 确认页 + 三端点
+  （列表计数 / 明细过滤 / 人工确认·停用·退回，均本机守卫）。
+- **解析增强**：`parsing_spec` 支持中文比较词 大于/小于/大于等于/
+  小于等于；「约/左右」类近似词刻意不解析（宁缺毋滥）。
+- **合成校准 label-by-construction**：`build_template_calibration.py`
+  零 LLM、全合成规格，n=34 tp=20 fp=0 fn=0，precision/recall=1.0
+  （快照落 gitignored data/template_specs/）；单测 52 用例全合成内容。
+- **全量复跑判读**：6155 passed / 2 failed / 3 skipped，覆盖率 97.10%
+  （≥97 门槛；首跑 96.87% 缺口在 api/templates.py 40%，补 5 个端点
+  用例后 100%）。仅余 2 红仍为预期 asar 产物版本红（1.2.3≠1.3.2），
+  挂重打包验收解除。
+- **隐私口径**：`docs/空白/` 与 `data/template_specs/` 均 gitignored
+  零跟踪；PII 复扫命中 0、密钥历史泄漏 0；提交源码 grep 真实企业/
+  文件编号标识 0 命中。真实模板摄取走内网 LLM，派生数据只落本地。
+
 ### 全量复跑判读与空白模板隐私加固（Round 144 第四十八批，2026-12-04）
 
 > Round 143 修复后的全量 pytest 复跑判读 + 空白批记录模板投放目录的
