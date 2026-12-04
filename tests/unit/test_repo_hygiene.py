@@ -241,6 +241,27 @@ class TestSensitiveDataDrops:
             f"必须整目录排除（禁止入库；远端为公开 repo）"
         )
 
+    @pytest.mark.parametrize("name", [
+        "__hygiene_probe__.pdf",     # 空白模板主形态
+        "__hygiene_probe__.docx",    # 证明是"整目录"忽略而非按扩展名
+        "__hygiene_probe__.txt",
+    ])
+    def test_docs_blank_templates_is_ignored(self, name: str):
+        """空白批记录模板投放目录同样整目录忽略（Round 144）。
+
+        空白模板虽无批号/签名等执行数据，但含第三方企业产品名/文件编号/
+        工艺参数范围，同属受控文件。此前仅靠"untracked 勿提交"的人工纪律
+        保护，`git add -A` 即泄露。
+        """
+        path = f"docs/空白/{name}"
+        ignored = _ignored_paths([path])
+        if ignored is None:
+            pytest.skip("git check-ignore 不可用")
+        assert path in ignored, (
+            f"`{path}` 未被忽略 —— docs/空白/ 是空白模板投放目录，"
+            f"必须整目录排除（禁止入库；远端为公开 repo）"
+        )
+
 
 class TestPredicateDoesNotOverMatch:
     """不变式 D：判定只看第一段路径，前缀不得过度匹配。"""

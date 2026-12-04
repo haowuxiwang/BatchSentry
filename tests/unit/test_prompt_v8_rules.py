@@ -56,10 +56,21 @@ def test_rule_blocks_carry_key_semantics():
 def test_version_chain_is_append_only():
     """v3 起每版 user_suffix 必须完整包含前一版（审计可比性）。"""
     versions = sorted(PROMPTS, key=_version_num)
+    # 已披露例外（仅 v3→v4 这一对）：c248259 在 v3 schema 示例**中间**插入
+    # completeness_notes 锚定行（PARSE 论文口径，见 page_prompts.py L140-146
+    # 注释），早于本护栏引入。v4 文本是历史审计证据，不回改；此处仅移除该
+    # 披露插入行后再做包含断言，其余版本对维持严格 append-only。
+    v4_inserted = (
+        '"ocr_noise":[],\n'
+        ' "completeness_notes":"仅当可从原文确证缺失时逐项填写；禁止推测；同类合并",'
+    )
     for prev, cur in zip(versions, versions[1:]):
         if _version_num(prev) < 3:
             continue  # v2→v3 是重写，不是追加
-        assert PROMPTS[prev]["user_suffix"] in PROMPTS[cur]["user_suffix"], (
+        cur_suffix = PROMPTS[cur]["user_suffix"]
+        if (prev, cur) == ("v3", "v4"):
+            cur_suffix = cur_suffix.replace(v4_inserted, '"ocr_noise":[],', 1)
+        assert PROMPTS[prev]["user_suffix"] in cur_suffix, (
             f"{cur} 未完整继承 {prev} 的 user_suffix —— 版本链被破坏"
         )
 

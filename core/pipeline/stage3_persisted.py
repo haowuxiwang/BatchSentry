@@ -177,7 +177,9 @@ async def _suppress_persisted_llm_noise(db, job_id: str) -> dict:
     drop: dict[int, str] = {}
     for r in rows:
         if r["type"] == "self_review" and r["page"] in unreadable:
-            drop[r["id"]] = "unfounded_self_review（同页签名被规则层判为辨认不可靠）"
+            # T3-7：台账 reason 必须可抽检到触发规则类型（兄弟 reason 均带
+            # 机器可辨前缀），嵌入 signature_unreadable 而非只写人类文案。
+            drop[r["id"]] = "unfounded_self_review（同页 signature_unreadable：签名被规则层判为辨认不可靠）"
 
     keep: dict[tuple, dict] = {}
     for r in rows:

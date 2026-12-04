@@ -28,9 +28,13 @@ _EXPECTED_COLS = {
 async def _seed_v23_db(db):
     """最小 v23 结构库：只有 jobs/findings 与旧数据，user_version=23。"""
     db.row_factory = aiosqlite.Row
+    # created_at 必须带上：真实 v23 库的 jobs 自初始提交就有该列
+    # （schema.sql idx_jobs_created_at 依赖它）。夹具缺列时 init_schema 的
+    # CREATE INDEX 会报 no such column，升级路径根本走不到 v24。
     await db.execute(
         "CREATE TABLE jobs (id TEXT PRIMARY KEY, filename TEXT NOT NULL, "
-        "status TEXT NOT NULL DEFAULT 'pending')"
+        "status TEXT NOT NULL DEFAULT 'pending', "
+        "created_at TIMESTAMP DEFAULT (datetime('now','localtime')))"
     )
     await db.execute(
         "INSERT INTO jobs (id, filename, status) VALUES ('old', 'old.pdf', 'review')"

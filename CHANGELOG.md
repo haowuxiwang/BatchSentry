@@ -5,7 +5,95 @@
 
 ---
 
+## [Unreleased]
+
+> 定版后修复批：[1.3.2] 节于 9d9e987 定版；其后的 Round 记在本节，
+> **随 1.3.2 便携包一并分发**（版本号不再 bump）。Round 142 曾被 10e66f5
+> 误插已定版节，本轮移回此处（结构修复：正文不改，标题按机检形态补批号，
+> 延续第四十五批之后的计数）。
+
+### 全量复跑判读与空白模板隐私加固（Round 144 第四十八批，2026-12-04）
+
+> Round 143 修复后的全量 pytest 复跑判读 + 空白批记录模板投放目录的
+> 隐私加固。**未放宽任何业务阈值**。
+
+- **全量复跑判读**：6099 passed / 2 failed / 3 skipped，覆盖率 97.04%
+  （≥97 门槛）。仅余 2 红均为**预期产物版本红**（`test_bundle_manifest`
+  / `test_distribution_parity`：win-unpacked 的 app.asar 内版本 1.2.3 ≠
+  源码 APP_VERSION 1.3.2），挂重打包验收解除，非源码缺陷。
+- **空白模板隐私加固**：`.gitignore` 整目录忽略 `docs/空白/`（不写具体
+  文件名，同 docs/batch/ 口径 —— 忽略规则本身被跟踪，写真名等于公开
+  受控文件清单）；`test_repo_hygiene.py::TestSensitiveDataDrops` 补
+  行为化用例（pdf/docx/txt 三形态探针，`git check-ignore` 实证命中）。
+  空白模板虽无执行数据，但含产品名/文件编号/工艺参数范围，同属机密。
+
+### 执行侧验收修复二批（Round 143 第四十七批，2026-12-04）
+
+> 完整门禁复跑 14 PASS / 2 FAIL。`tests_coverage` 暴露 **30 个潜伏失败**
+> （此前全量 pytest 在收集阶段被 ImportError 中断，这些用例从未真正跑过）。
+> 逐簇定位、最小修复，**未放宽任何业务阈值**。对抗性发现登记
+> `docs/ADVERSARIAL_AUDIT.md` §21.4。
+
+- **Form 默认值陷阱（源码）**：`api/review_write.py::update_finding` 改
+  `Annotated[Optional[str], Form()] = None`。旧 `= Form(default=None)` 在
+  护栏测试直接调用本函数（不经 FastAPI 依赖解析）时，缺省参数拿到 Form
+  对象本身 ⇒ `len(Form)` TypeError /「无效状态」400。HTTP 行为两口径一致。
+- **抑制台账 reason 缺规则类型（源码）**：`stage3_persisted.py` 的
+  `unfounded_self_review` reason 嵌入 `signature_unreadable` —— T3-7 要求
+  台账可抽检到触发规则类型，兄弟 reason 均带机器可辨前缀，此条独缺。
+- **测试跟进而非回退（2 处）**：`test_reject_finding` 补驳回理由（Round
+  140/141 起 rejected 必须带理由，守卫本体在 test_finding_verdict_write）；
+  `test_r100_param_verdict` CR-23 断言改 `FM.humanizeEvidence` 包裹口径
+  （Round 139 W2 引入，test_findings_map_js 机检锁定）。
+- **测试夹具修复（3 处）**：v24 迁移夹具 jobs 补 `created_at`（真实 v23 库
+  自初始提交即有该列，缺列时 init_schema 的 CREATE INDEX 报错，升级路径
+  走不到 v24）；LLM 审计失败路径测试同步 patch `llm.router.config`
+  （failover 独立引用，此前读真实多 provider 配置产生第二跳 —— 每跳各记
+  一条审计是设计，非重复记账）；年份投票「单字符删除」用例改真单字符删除
+  对（原参数对真实编辑距离=3；函数与 ≤1 语义不动）。
+- **prompt 版本链精确豁免**：v3→v4 对移除已披露的 `completeness_notes`
+  schema 锚定插入行（c248259，PARSE 论文口径）后再做包含断言；v4 文本是
+  历史审计证据不回改；其余版本对维持严格 append-only。
+- **CHANGELOG 结构修复**：恢复 `## [Unreleased]`，Round 142 移回本节；
+  本批（Round 143）记顶部。防空转下限（≥2 条）与单调性判据**未动**。
+- **变异脚本锚演进 + 判据修复**：`r139_verdict_flow_mutation.py` M2 锚随
+  R141 P2 `effective_status` 口径；r139×3 + r141×3 六脚本补 `-o addopts=`
+  （此前子集跑被 pytest.ini 覆盖率门槛恒判 exit 1，「exit≠0=击杀」空转、
+  阴性对照必假红；按 r127/r128/r139_s2 既有口径修复，全量覆盖率门禁不动）。
+- **验证**：定向复测 62/62 + 211/211 绿；全量门禁、变异脚本、重打包与
+  产物验收执行结果见本轮 devlogs 报告。
+- **仍红（预期，非代码缺陷）**：`artifact_freshness` / asar 版本比对 ——
+  产物还是 1.2.3，待重打包后消除。凭据 401 / 1.8 连通性仍待用户换新 key。
+
+### 执行侧验收首批修复（Round 142 第四十六批，2026-12-04）
+
+> **阶段④ T4-5 执行侧验收开跑**（工作区已信任，本轮起测试/门禁/变异/打包
+> 由 agent 实际执行，不再只是静态落码）。首次完整门禁 13 PASS / 3 FAIL，
+> 逐一定位后最小修复：
+
+- **测试收集中断（潜伏自 Round 139）**：`test_real_calibration_verdicts.py`
+  import 的 `_write_findings/_write_sheet` 在 `test_build_real_calibration.py`
+  里**从未存在**（该文件 d2733d0 新建时即缺）⇒ 全套件收集阶段 ImportError
+  中断（0 passed 假象）。已补两个 helper（JSON 落盘 / 两列 csv，口径与
+  `load_sheet` 一致）。
+- **verdicts 测试 sheet 键格式错（Round 141 引入）**：8 处用 `J1|1`
+  （job|id），而 `assign_uids` 真实口径是 `页#页内序号`（`1#1`）⇒ 标注行
+  永不命中、6 例全落 UI 分支假红。已改键为真实口径；**builder 的仲裁隔离
+  逻辑（Round 141 F4/F5）经复核正确，未动产品代码**。
+- **mypy 16 条类型错误清零**（types_clean 门禁项）：
+  `llm/client.py` 异构 kwargs 显式 `dict[str, Any]`（类型安全由被调签名
+  保证）；`vision_gate.py` verdicts 循环变量改名 `fv`（消除与上文 dict
+  循环变量的 Optional 冲突）；`api/report.py` 保障节调用点显式判 None
+  （与 has_assurance 同条件赋值，语义等价）；`main.py` render_page_links
+  bold 步骤用新变量（str 不再赋回 Markup 名）。均为类型层修复，行为不变。
+- **验证**：mypy 0 错；两个校准测试文件 34/34 绿；PII 复扫 CLEAN
+  （39 键 / 572 文件 / 0 命中）。
+- **仍红（预期，非代码缺陷）**：`artifact_freshness` —— 产物还是 1.2.3
+  旧版，待本轮重新打包后消除。凭据 401 / 1.8 连通性仍待用户换新 key。
+
 ## [1.3.2] - 2026-12-04
+
+> 定版后修复批（Round 142+）记录在上方 [Unreleased] 节，随本版本便携包一并分发。
 
 ### 阶段④ 对抗性审查与修复（Round 141，2026-12-04）
 
@@ -78,32 +166,6 @@
   执行受限 + OCR/LLM 凭据待换新）⇒ 冻结 e2e、真实语料回归、v8 A/B
   均待用户跑；本批只是静态迁移 + 披露，不构成「1.8 已验证」的宣称。
   在跑的 dev server 仍持有启动时的旧配置，须重启后才生效（用户操作）。
-
-### 执行侧验收首批修复（Round 142，2026-12-04）
-
-> **阶段④ T4-5 执行侧验收开跑**（工作区已信任，本轮起测试/门禁/变异/打包
-> 由 agent 实际执行，不再只是静态落码）。首次完整门禁 13 PASS / 3 FAIL，
-> 逐一定位后最小修复：
-
-- **测试收集中断（潜伏自 Round 139）**：`test_real_calibration_verdicts.py`
-  import 的 `_write_findings/_write_sheet` 在 `test_build_real_calibration.py`
-  里**从未存在**（该文件 d2733d0 新建时即缺）⇒ 全套件收集阶段 ImportError
-  中断（0 passed 假象）。已补两个 helper（JSON 落盘 / 两列 csv，口径与
-  `load_sheet` 一致）。
-- **verdicts 测试 sheet 键格式错（Round 141 引入）**：8 处用 `J1|1`
-  （job|id），而 `assign_uids` 真实口径是 `页#页内序号`（`1#1`）⇒ 标注行
-  永不命中、6 例全落 UI 分支假红。已改键为真实口径；**builder 的仲裁隔离
-  逻辑（Round 141 F4/F5）经复核正确，未动产品代码**。
-- **mypy 16 条类型错误清零**（types_clean 门禁项）：
-  `llm/client.py` 异构 kwargs 显式 `dict[str, Any]`（类型安全由被调签名
-  保证）；`vision_gate.py` verdicts 循环变量改名 `fv`（消除与上文 dict
-  循环变量的 Optional 冲突）；`api/report.py` 保障节调用点显式判 None
-  （与 has_assurance 同条件赋值，语义等价）；`main.py` render_page_links
-  bold 步骤用新变量（str 不再赋回 Markup 名）。均为类型层修复，行为不变。
-- **验证**：mypy 0 错；两个校准测试文件 34/34 绿；PII 复扫 CLEAN
-  （39 键 / 572 文件 / 0 命中）。
-- **仍红（预期，非代码缺陷）**：`artifact_freshness` —— 产物还是 1.2.3
-  旧版，待本轮重新打包后消除。凭据 401 / 1.8 连通性仍待用户换新 key。
 
 ### 裁决回流自动化 + prompt v8 + 校准防篡改门禁（Round 140，2026-12-03）
 

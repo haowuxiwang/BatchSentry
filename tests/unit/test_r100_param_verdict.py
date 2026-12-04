@@ -407,7 +407,9 @@ class TestOcrTextCarriesUnit:
         js = (REPO / "static" / "review-findings.js").read_text(encoding="utf-8")
         # 只认**模板里的标签**：注释里也写着「证据：」三个字（说明改动理由），
         # 拿 `"证据：" in js` 做断言会被注释骗过去（变异 M16 抓不住）。
-        assert '>证据：${esc(f.ocr_text)}</p>' in js, (
+        # Round 139 W2 起证据行经 FM.humanizeEvidence 人性化（批号别名翻译，
+        # test_findings_map_js.py 机检锁定）；title 仍保留原文。
+        assert '>证据：${esc(FM.humanizeEvidence(f.ocr_text))}</p>' in js, (
             "CR-23：证据行标签应为「证据：」而非「OCR：」"
         )
         assert '>OCR：${' not in js, "CR-23：证据行不得退回实现语「OCR：」"

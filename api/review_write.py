@@ -14,7 +14,7 @@ tests/unit/test_suppression_ledger.py 源码锁定该模块必须含回退端点
 """
 import json
 import logging
-from typing import Optional, Any
+from typing import Annotated, Optional, Any
 
 from fastapi import APIRouter, Body, HTTPException, Form, Request
 
@@ -109,9 +109,13 @@ async def update_finding(
     job_id: str,
     finding_id: int,
     request: Request = None,
-    status: Optional[str] = Form(default=None),
-    reviewer_note: Optional[str] = Form(default=None),
-    corrected_text: Optional[str] = Form(default=None),
+    # Annotated 口径：Form 元数据放注解里，Python 默认值是真正的 None。
+    # 旧写法 `= Form(default=None)` 在护栏测试直接调用本函数（不经 FastAPI
+    # 依赖解析）时，缺省参数会拿到 Form 对象本身 ⇒ len(Form) TypeError /
+    # 「无效状态」。HTTP 行为两种写法完全一致。
+    status: Annotated[Optional[str], Form()] = None,
+    reviewer_note: Annotated[Optional[str], Form()] = None,
+    corrected_text: Annotated[Optional[str], Form()] = None,
 ):
     """Update a finding (confirm/reject/correct).
 

@@ -355,7 +355,10 @@ class TestChatAuditContext:
     async def test_chat_with_audit_ctx_records_failure(self):
         """最终失败 + audit_ctx 时应记录审计 success=False（covers line 127）。"""
         mock_cfg = _mock_config("deepseek")
-        with patch("llm.client.config", mock_cfg):
+        # failover 读的是 llm.router.config（独立引用）：不同步 patch 会读到
+        # 真实多 provider 配置产生第二跳（每跳各记一条审计是设计）。本用例
+        # 钉「单跳失败恰一条」，两侧配置都要 mock。
+        with patch("llm.client.config", mock_cfg), patch("llm.router.config", mock_cfg):
             client = LLMClient(provider="deepseek")
             client.adapter.chat = AsyncMock(side_effect=Exception("API down"))
 

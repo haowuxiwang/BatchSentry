@@ -204,9 +204,11 @@ class TestUpdateFinding:
 
     @pytest.mark.asyncio
     async def test_reject_finding(self, review_client):
+        # 阶段③ T3-3 / R141 P2 起：rejected 必须带有效理由（护栏见
+        # tests/integration/test_finding_verdict_write.py），无理由驳回 400。
         r = await review_client.post(
             "/api/jobs/review-job/findings/2",
-            data={"status": "rejected"},
+            data={"status": "rejected", "reviewer_note": "合成驳回理由：模板占位，非实际缺陷"},
         )
         assert r.status_code == 200
         assert r.json()["ok"] is True

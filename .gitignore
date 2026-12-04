@@ -190,6 +190,14 @@ devlogs/
 #    `tests/unit/test_repo_hygiene.py::TestSensitiveDataDrops` 行为化锁定。
 docs/batch/
 
+# 空白批记录模板投放目录（第三方企业受控文件：虽无批号/签名等执行数据，
+# 但含产品名/文件编号/工艺参数范围，同样禁止入库/入包）。
+# ⚠️ 整目录忽略，不写具体文件名（同上方"申报材料"的理由）。
+#    此前仅靠"untracked 勿提交"的人工纪律保护 —— 实测 git check-ignore
+#    未命中，一次 `git add -A` 即泄露。判据由
+#    `tests/unit/test_repo_hygiene.py::TestSensitiveDataDrops` 行为化锁定。
+docs/空白/
+
 # 外部工具产物：@tencent/slidep 以 **cwd** 为落点写 slidep.log ⇒ 在本仓库根
 # 生成 .slidep/。实测（2026-10-15）：该目录仅含 slidep.log，靠第 81 行 `*.log`
 # 侥幸被忽略；一旦工具写入非 .log 文件，`git status` 会立刻冒出 `?? .slidep/`
