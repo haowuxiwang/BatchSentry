@@ -1742,6 +1742,73 @@ H5 单元/集成/对抗测试+活体 e2e；H6 文档+汇报。
    无公开真实批记录数据集；公开基准（OCRBench v2/ContractNLI 任务形式/
    Sino-US-DrugQA/FDA 483）可合法外发评测，与本文 fail-closed 策略互补。
 
+---
+
+## 21. Round 141：阶段④对抗性审查 —— Round 140 全部改动 + OCR 1.8 迁移（2026-12-04）
+
+**方法**：三路独立只读审查 + 主 agent 静态证实 + 修复后独立 diff 复核
+（trust but verify）。工作区执行限制 ⇒ 无运行时证据，全部运行项标「待用户跑」。
+修复分三簇并行（裁决写路径 / 校准护栏 / UI·指纹），各簇配变异脚本（用户跑）。
+
+### 21.1 已修复发现（静态证实 ⇒ 落码 ⇒ 护栏测试）
+
+**簇1 裁决写路径**（`api/review_write.py`、`core/pipeline/stage3_persisted.py`）：
+
+| 编号 | 级别 | 发现 | 处置 |
+|---|---|---|---|
+| C1-1 | P0 | 4 个写锁块（page_view / evidence_open / update_finding / 豁免）中途异常无 rollback ⇒ 半写态可被下次 commit 固化 | except ⇒ rollback ⇒ raise（不吞异常，只读块未动）；新增原子性测试（注入 insert_audit 抛错 ⇒ 原值/audit/台账/链锚点全净） |
+| C1-2 | P0 | note-only 更新既有 rejected 行可置空理由，绕过 T3-3「rejected 无理由 ⇒ 400」 | `effective_status = status or old_status` + 新 note 或既有 note 统一 400；台账入账条件（显式三态）不变；新增 note-only 三例 |
+| C1-3 | P1 | T3-7 持久化重算 SELECT/DELETE 无 `status='pending'` 围栏 ⇒ 已裁决行（审计证据）可被重算扫掉 | SELECT/DELETE 双围栏 + blank_form DELETE SQL 双保险；新增围栏测试 3 例。**偏差登记**：修复声明称 4 例在 integration 文件，实际 3 例在 `tests/unit/test_r121_doc_level_collapse.py`，复核断言实质、非夹带 |
+| C1-4 | P1 | 测试缺陷：`_seed` 缺最小 jobs 行；`evidence_json` 列名错误（实为 `evidence`）⇒ 相关用例未打真实 schema | 已修（DDL 核实） |
+
+**簇2 校准护栏**（`scripts/calibration_guard.py`、`scripts/build_real_calibration.py`、
+`scripts/release_gate.py`、`docs/CALIBRATION_MANIFEST.json`、`pbc-server.spec`）：
+
+| 编号 | 级别 | 发现 | 处置 |
+|---|---|---|---|
+| F1 | P1 | 非字典登记项静默 `continue` ⇒ fail-open | ⇒ problem（fail-closed）+ 测试 |
+| F2 | P0 | 原始字节 sha256 + git autocrlf ⇒ Linux checkout 必红（跨平台假红）；哈希政策未钉死 | CRLF→LF 规范化（政策号 `sha256-lf-normalized-v1`）+ 清单携带政策号且 verify 校验 + 清单迁移。**披露**：三份文件原始哈希与登记一致（未被篡改），迁移纯为政策升级；LF 值独立重算核实 |
+| F3 | P1 | builder 可冒名（任意字符串登记）；GOLD 的 REGISTERED=None 从不校验 | REGISTERED[GOLD]="manual (--record)"；record/verify 双侧强制 builder 匹配 + 测试 |
+| F4 | P0 | 真实校准仲裁键仅指纹 ⇒ **跨 job 污染**（J1 的 xlsx 标签覆盖 J2 同指纹的 UI 裁决） | 仲裁键含 job_id；披露：同 job 内仲裁仍传播（设计意图）+ 跨 job 隔离测试 |
+| F5 | P1 | DB 分支 origin 硬编码 "ui" ⇒ arbitration 行冒充 ui 被 xlsx 覆盖；verdicts_applied 漏计 arbitration | origin 如实传播；仲裁覆盖仅 origin=='ui'；非法 origin ⇒ ValueError + 测试 |
+| F6 | P1 | `load_verdicts` SELECT 缺 `reviewer_note` ⇒ rejected 理由校验形同虚设 | 补列；rejected 理由 strip 后空 ⇒ ValueError + 测试 |
+| F7 | 测试缺口 | REAL 阈值漂移 / F1-F3 判别力 / CRLF↔LF 等价 / deep / 跨 job / origin / 理由均无测试 | 补齐（guard +9、real +6、gate +2 用例） |
+| F8 | P2 | spec 缺 5 个函数级延迟导入 guard 模块（spec_guard / llm_finding_guard / llm_guard_checks / llm_guard_dates / llm_guard_values） | 预防性登记 + 注释披露（PyInstaller 通常能抓函数级静态 from-import；打包后冒烟必须覆盖护栏路径，不能只凭清单声称已打包） |
+| deep | 新防线 | 自洽计数的协同伪造（改计数 + 重登记哈希）可绕过哈希+复算两层 | 合成快照 vs 当前构建器**现算比对**（schema_version/seed/thresholds/per_rule，豁免 generated_at）；随完整门禁启用、`--skip-tests` 关闭保秒级快检；现算异常 ⇒ fail-closed。**边界**：真实快照/金标不可零成本现算，不在此层 |
+
+**簇3 UI/指纹**（`static/review-findings.js`、指纹/迁移护栏测试）：
+
+| 编号 | 级别 | 发现 | 处置 |
+|---|---|---|---|
+| C3-1 | P1 | `updateFinding` 单飞丢弃分支静默 ⇒ 用户误以为已提交 | 补 showToast（既有 helper，无新 innerHTML）+ 测试 |
+| C3-2 | P1 | 指纹无金向量 ⇒ 布局/归一化/截断位数漂移不可检出 | 金向量 ×2（raw 布局逐字段核对实现，摘要独立离线重算匹配） |
+| C3-3 | P1 | fetch 失败回滚 / 单飞丢弃无测试 | 补 network reject / HTTP 500 回滚两例 + 丢弃 toast 一例 |
+| C3-4 | P1 | 模型默认值四落点（config.py / .env.example / e2e_run.py / tests/e2e_frozen.py）无一致性机检 ⇒ 迁移漂移风险 | 新增 `test_model_default_consistency.py`：四正则各恰 1 命中 + 四值相等 + 前缀带版本后缀（fail-closed，不钉 1.8） |
+
+### 21.2 仅登记项（TODO 0-96，本轮不修，下一轮排期）
+
+1. suppression 去重键缺 source（跨源同指纹行可能误去重）；
+2. 裁决回退 pending 无台账墓碑（历史轨迹缺口）；
+3. 清单新鲜度 / git HEAD 绑定缺口（真实快照/金标侧；deep 已覆盖合成侧）；
+4. A 路运行时疑点（审查报告提出，静态未证实；工作区执行限制下无运行时证据，待用户跑/插桩）；
+5. `correctFinding` 单飞检查同样静默丢弃（与 C3-1 同类，簇3 范围外，现场发现登记）。
+
+### 21.3 边界披露与诚实声明
+
+- 本轮全部为**静态落码**；测试/变异/门禁/e2e/打包**均待用户跑**；1.8 连通性
+  未实测（凭据 401）。生产就绪/可分发**暂不能声称**。
+- **Round 140 过强声明更正**（append-only，详见 CHANGELOG [1.3.2]）：
+  ①T3-5「篡改后重登记哈希也逃不过复算层」过强（协同伪造可绕过，deep 补合成侧）；
+  ②T3-3「rejected 无理由 ⇒ 400」有 note-only 旁路（C1-2 已修）；
+  ③T3-4「人工仲裁胜出」原为跨 job 传播（F4 已限同 job）。
+- deep 现算比对可能暴露合成快照-代码漂移 ⇒ 若红须 `build_calibration.py`
+  重建快照并重登记（护栏预期行为，非误报）。
+- 修复 diff 独立复核结论：8 文件无夹带、无重大问题；唯一偏差（C1-3 测试
+  位置/数量）已登记。PII 未见，测试数据均合成。
+- 变异脚本锚漂移管理：r139 M8 锚随门禁接线同步；r141 三脚本
+  （verdict_path 6 / ui_fp 4 / calibration_guard_v2 8）锚逐一核实恰 1 命中，
+  均含 sha256 还原自校验 + 阴性对照，**只写未跑**。
+
 
 
 

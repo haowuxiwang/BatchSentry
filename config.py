@@ -992,7 +992,7 @@ def load_config():
         "paddle_ocr": PaddleOCRConfig(
             api_url=os.getenv("PADDLE_OCR_API_URL", ""),
             token=os.getenv("PADDLE_OCR_TOKEN", ""),
-            model=os.getenv("PADDLE_OCR_MODEL", "PaddleOCR-VL-1.6"),
+            model=os.getenv("PADDLE_OCR_MODEL", "PaddleOCR-VL-1.8"),
         ),
         "mineru": MinerUConfig(
             token=os.getenv("MINERU_TOKEN", ""),

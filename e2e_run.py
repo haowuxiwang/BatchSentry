@@ -393,7 +393,7 @@ def main():
                 "siliconflow_model": args.model,
                 "paddle_ocr_api_url": "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
                 "paddle_ocr_token": args.paddle_token,
-                "paddle_ocr_model": "PaddleOCR-VL-1.6",
+                "paddle_ocr_model": "PaddleOCR-VL-1.8",
                 "mineru_token": args.mineru_token,
                 "ocr_backend": "paddle",
             }

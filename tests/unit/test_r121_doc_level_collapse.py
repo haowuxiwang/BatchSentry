@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import pytest
 import pytest_asyncio
 
 from core.finding_noise import plan_document_level_collapse
@@ -200,7 +201,7 @@ class TestPersistedLlmNoise:
 
         assert (await _suppress_persisted_llm_noise(db, "job-doc"))["deleted"] == 1
         rows = [dict(r) for r in await (await db.execute(
-            "SELECT job_id, page, type, description, source, reason, evidence_json "
+            "SELECT job_id, page, type, description, source, reason, evidence "
             "FROM finding_suppressions WHERE job_id='job-doc'")).fetchall()]
         assert len(rows) == 1, "被删的 LLM 行必须留下抑制台账"
         s = rows[0]
@@ -211,7 +212,7 @@ class TestPersistedLlmNoise:
         assert s["description"] == "执行人与检查人均为同一人"
         assert s["reason"].strip() and "signature_unreadable" in s["reason"]
         import json as _json
-        ev = _json.loads(s["evidence_json"])
+        ev = _json.loads(s["evidence"])
         assert ev["rule"].endswith("_suppress_persisted_llm_noise")
         assert "finding_id" in ev
 
@@ -568,6 +569,91 @@ class TestPersistedLlmNoise:
         from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
 
         assert (await _suppress_persisted_llm_noise(doc_db, "job-doc"))["deleted"] == 0
+
+
+class TestPersistedVerdictFence:
+    """R141 P1：T3-7 折叠删行不得触碰已裁决行（SELECT 围栏 + DELETE 兜底）。
+
+    已 confirmed/rejected 的人工裁决是复核结论（审计证据）；折叠是噪声治理，
+    方向上绝不能删复核结论 —— 两道围栏各有一条判别力用例钉住。
+    """
+
+    @pytest.mark.parametrize("verdict", ["confirmed", "rejected"])
+    async def test_adjudicated_row_survives_select_fence(self, doc_db, verdict):
+        """满足折叠判据但已裁决 ⇒ 不进计划、不删行、也不登记抑制台账。"""
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 4, 'signature_unreadable', 'info', "
+            "'签名辨认不可靠', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status, reviewer_note) VALUES ('job-doc', 4, 'self_review', "
+            "'warning', '执行人与检查人均为同一人', 'llm_page', ?, "
+            "'人工裁决理由（合成占位）')",
+            (verdict,))
+        await db.commit()
+
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        res = await _suppress_persisted_llm_noise(db, "job-doc")
+        assert res["deleted"] == 0, "已裁决行不得进入折叠计划（SELECT 缺 pending 围栏）"
+        cur = await db.execute(
+            "SELECT status FROM findings WHERE job_id='job-doc' AND type='self_review'")
+        row = await cur.fetchone()
+        assert row is not None and row["status"] == verdict, "人工裁决行被折叠删除"
+        cur = await db.execute(
+            "SELECT COUNT(*) AS n FROM finding_suppressions WHERE job_id='job-doc'")
+        assert (await cur.fetchone())["n"] == 0, "不进计划 ⇒ 也不得登记抑制台账"
+
+    async def test_delete_fence_blocks_verdict_racing_in(self, doc_db, monkeypatch):
+        """SELECT 后、DELETE 前插入人工裁决 ⇒ SQL 兜底必须保住该行。
+
+        SELECT 围栏挡不住这个时序（计划时该行还是 pending）；靠的是 DELETE
+        自带的 status='pending' 条件（与文档级折叠「SQL 再挡一次」同一纪律）。
+        注入点：首条抑制台账 INSERT 执行前，模拟复核员在共享连接上确认该行。
+        """
+        db = doc_db
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 4, 'signature_unreadable', 'info', "
+            "'签名辨认不可靠', 'rule', 'pending')")
+        await db.execute(
+            "INSERT INTO findings (job_id, page, type, severity, description, "
+            "source, status) VALUES ('job-doc', 4, 'self_review', 'warning', "
+            "'执行人与检查人均为同一人', 'llm_page', 'pending')")
+        await db.commit()
+
+        from core.rules.spec_guard import SUPPRESSION_INSERT_SQL
+        from core.pipeline.stage3_persisted import _suppress_persisted_llm_noise
+
+        orig_execute = db.execute
+        raced = False
+
+        async def _execute_with_race(sql, *args, **kwargs):
+            nonlocal raced
+            if not raced and sql == SUPPRESSION_INSERT_SQL:
+                raced = True
+                # 模拟：台账登记前一刻，复核员确认了该行（先行提交）。
+                await orig_execute(
+                    "UPDATE findings SET status='confirmed', "
+                    "reviewer_note='人工确认（合成占位）' "
+                    "WHERE job_id='job-doc' AND type='self_review'")
+                await db.commit()
+            return await orig_execute(sql, *args, **kwargs)
+
+        monkeypatch.setattr(db, "execute", _execute_with_race)
+        await _suppress_persisted_llm_noise(db, "job-doc")
+
+        cur = await db.execute(
+            "SELECT status FROM findings WHERE job_id='job-doc' AND type='self_review'")
+        row = await cur.fetchone()
+        assert row is not None, "计划与执行之间被确认的行遭删除 —— DELETE 缺 pending 兜底"
+        assert row["status"] == "confirmed"
+        # 台账登记逻辑保持：进了计划就留痕（可回退、可抽检），不因围栏而丢失。
+        cur = await db.execute(
+            "SELECT COUNT(*) AS n FROM finding_suppressions WHERE job_id='job-doc'")
+        assert (await cur.fetchone())["n"] == 1
 
 
 class TestPersistedCollapse:

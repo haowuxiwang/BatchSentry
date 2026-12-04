@@ -49,7 +49,7 @@ def _write(root, rel, obj):
 
 
 def _rerecord(root, rel):
-    cg.record_snapshot(root, rel, builder="test")
+    cg.record_snapshot(root, rel, builder=cg.REGISTERED[rel])
 
 
 @pytest.fixture()
@@ -58,7 +58,7 @@ def root(tmp_path):
     _write(tmp_path, cg.REAL_REL, REAL)
     _write(tmp_path, cg.GOLD_REL, GOLD)
     for rel in cg.REGISTERED:
-        cg.record_snapshot(tmp_path, rel, builder="test")
+        cg.record_snapshot(tmp_path, rel, builder=cg.REGISTERED[rel])
     return tmp_path
 
 
@@ -115,6 +115,47 @@ class TestHashLayer:
         assert set(after["files"]) == set(before["files"])
         assert after["files"][cg.SYNTH_REL] == before["files"][cg.SYNTH_REL]
 
+    def test_non_dict_entry_fail_closed(self, root):
+        # Round 141 F1：登记项存在但不是对象 ⇒ 必须红（此前静默 continue）
+        m = json.loads((root / cg.MANIFEST_REL).read_text(encoding="utf-8"))
+        m["files"][cg.SYNTH_REL] = "deadbeef"
+        _write(root, cg.MANIFEST_REL, m)
+        assert any("登记项不是对象" in p for p in cg.verify_calibration(root))
+
+    def test_hash_policy_missing_fail_closed(self, root):
+        m = json.loads((root / cg.MANIFEST_REL).read_text(encoding="utf-8"))
+        del m["hash_policy"]
+        _write(root, cg.MANIFEST_REL, m)
+        assert any("hash_policy" in p for p in cg.verify_calibration(root))
+
+    def test_hash_policy_mismatch_fail_closed(self, root):
+        m = json.loads((root / cg.MANIFEST_REL).read_text(encoding="utf-8"))
+        m["hash_policy"] = "sha256-raw-v0"
+        _write(root, cg.MANIFEST_REL, m)
+        assert any("hash_policy" in p for p in cg.verify_calibration(root))
+
+    def test_crlf_lf_equivalence(self, root):
+        # Round 141 F2：同一内容 CRLF/LF 两种字节形态哈希必须等价
+        # （autocrlf 跨平台 checkout 不得假红/假绿）。
+        p = root / cg.SYNTH_REL
+        lf = p.read_bytes().replace(b"\r\n", b"\n")
+        p.write_bytes(lf.replace(b"\n", b"\r\n"))
+        assert cg.verify_calibration(root) == []
+        p.write_bytes(lf)
+        assert cg.verify_calibration(root) == []
+
+    def test_record_rejects_builder_impersonation(self, root):
+        # Round 141 F3：快照只能由 REGISTERED 声明的构建器登记
+        with pytest.raises(ValueError, match="builder"):
+            cg.record_snapshot(root, cg.SYNTH_REL, builder="rogue")
+
+    def test_manifest_builder_tamper_caught(self, root):
+        m = json.loads((root / cg.MANIFEST_REL).read_text(encoding="utf-8"))
+        m["files"][cg.SYNTH_REL]["builder"] = "rogue"
+        _write(root, cg.MANIFEST_REL, m)
+        assert any("builder" in p and "冒名" in p
+                   for p in cg.verify_calibration(root))
+
 
 class TestRecomputeLayer:
     """关键判别力：篡改 + 重登记哈希后，复算层仍须抓住。"""
@@ -144,6 +185,14 @@ class TestRecomputeLayer:
         _mutate(root, cg.SYNTH_REL, lambda d: d["thresholds"].update(min_n=10))
         _rerecord(root, cg.SYNTH_REL)
         assert any("thresholds" in p for p in cg.verify_calibration(root))
+
+    def test_real_threshold_drift_caught(self, root):
+        # Round 141 F7：真实快照的 veto 阈值漂移同样必须红
+        _mutate(root, cg.REAL_REL,
+                lambda d: d["thresholds"].update(veto_min_n=5))
+        _rerecord(root, cg.REAL_REL)
+        assert any("thresholds" in p and cg.REAL_REL in p
+                   for p in cg.verify_calibration(root))
 
     def test_precision_inconsistent_with_counts(self, root):
         _mutate(root, cg.REAL_REL,
@@ -178,6 +227,54 @@ class TestRecomputeLayer:
         _mutate(root, cg.GOLD_REL, lambda d: d.update(cases=[{"x": 1}]))
         cg.record_snapshot(root, cg.GOLD_REL, builder="manual (--record)")
         assert cg.verify_calibration(root) == []
+
+
+class TestDeepLayer:
+    """Round 141：deep 现算比对 —— 防"改计数 + 重登记哈希"的协同伪造。"""
+
+    def test_deep_match_passes(self, root, monkeypatch):
+        live = json.loads(json.dumps(SYNTH))
+        live["generated_at"] = "2099-01-01T00:00:00"  # 时间戳天然不同，须豁免
+        monkeypatch.setattr("scripts.build_calibration.build", lambda: live)
+        assert cg.verify_calibration(root, deep=True) == []
+
+    def test_deep_count_forgery_caught(self, root, monkeypatch):
+        # 哈希层/复算层全绿（计数自洽 + 已重登记），只有 deep 能抓
+        _mutate(root, cg.SYNTH_REL,
+                lambda d: d["per_rule"]["R-B"].update(tp=30, fp=0, n=30,
+                                                      precision=1.0,
+                                                      sufficient=True))
+        _rerecord(root, cg.SYNTH_REL)
+        assert cg.verify_calibration(root) == []  # 前两层被协同伪造绕过
+        monkeypatch.setattr("scripts.build_calibration.build",
+                            lambda: json.loads(json.dumps(SYNTH)))
+        problems = cg.verify_calibration(root, deep=True)
+        assert any("per_rule" in p and "现算不一致" in p for p in problems)
+
+    def test_deep_build_failure_fail_closed(self, root, monkeypatch):
+        def _boom():
+            raise RuntimeError("corpus unavailable")
+
+        monkeypatch.setattr("scripts.build_calibration.build", _boom)
+        problems = cg.verify_calibration(root, deep=True)
+        assert any("deep 现算失败" in p for p in problems)
+
+    def test_deep_off_by_default(self, root, monkeypatch):
+        def _boom():
+            raise RuntimeError("should not be called")
+
+        monkeypatch.setattr("scripts.build_calibration.build", _boom)
+        assert cg.verify_calibration(root) == []
+
+    def test_cli_check_deep(self, root, monkeypatch):
+        monkeypatch.setattr(cg, "ROOT", root)
+
+        def _boom():
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("scripts.build_calibration.build", _boom)
+        assert cg.main(["--check"]) == 0
+        assert cg.main(["--check", "--deep"]) == 1
 
 
 class TestCli:

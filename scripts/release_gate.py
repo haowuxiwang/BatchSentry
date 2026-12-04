@@ -561,16 +561,19 @@ def check_runtime_eol(root: Path = REPO_ROOT) -> CheckResult:
                        f"在支持线 {supported} 内：{'；'.join(seen)}", _ms() - t0)
 
 
-def check_calibration_integrity(root: Path = REPO_ROOT) -> CheckResult:
+def check_calibration_integrity(root: Path = REPO_ROOT, *,
+                                deep: bool = False) -> CheckResult:
     """T3-5：校准快照 / 金标哈希 + 判定复算（防手改 sufficient=true / 阈值）。
 
-    fail-closed：清单缺失 / 文件缺失 / 哈希不符 / sufficient 或 veto 与
-    n/precision/阈值复算不一致 ⇒ FAIL。判据单一实现点在 calibration_guard。
-    边界：不证明快照由当前规则代码生成 —— 那由 eval_f1 从当前规则现算覆盖。
+    fail-closed：清单缺失 / 文件缺失 / 哈希不符 / hash_policy 或 builder 不符 /
+    sufficient 或 veto 与 n/precision/阈值复算不一致 ⇒ FAIL。判据单一实现点在
+    calibration_guard。deep=True 另加合成快照 vs 当前构建器现算比对（防协同
+    计数伪造/快照-代码漂移，约 40-60s，随完整门禁启用）。
+    边界：真实快照/金标不可零成本现算，只有哈希+复算层；签名/HEAD 绑定超出范围。
     """
     t0 = _ms()
     try:
-        problems = verify_calibration(root)
+        problems = verify_calibration(root, deep=deep)
     except Exception as e:  # 校验器自身异常 ⇒ FAIL，绝不跳过
         return CheckResult("calibration_integrity", FAIL,
                            f"校验器异常: {type(e).__name__}: {e}",
@@ -582,7 +585,8 @@ def check_calibration_integrity(root: Path = REPO_ROOT) -> CheckResult:
         return CheckResult("calibration_integrity", FAIL,
                            "; ".join(shown) + more, duration_ms=_ms() - t0)
     return CheckResult("calibration_integrity", PASS,
-                       "3 份度量文件哈希一致且 sufficient/veto 复算通过",
+                       "3 份度量文件哈希一致且 sufficient/veto 复算通过"
+                       + ("；合成快照与当前构建器现算一致（deep）" if deep else ""),
                        duration_ms=_ms() - t0)
 
 
@@ -1061,7 +1065,9 @@ def run_all(*, skip_tests: bool = False, fail_under: int = 97,
         check_dependency_vulns(),
         check_runtime_eol(),
         # T3-5：度量纪律 P-5 —— 校准快照/金标防篡改（哈希 + 判定复算，秒级）。
-        check_calibration_integrity(),
+        # Round 141：deep 现算比对（合成快照 vs 当前构建器，约 40-60s）随完整
+        # 门禁启用；--skip-tests 快检路径关闭 deep，保住"提交前秒级"契约。
+        check_calibration_integrity(deep=not skip_tests),
     ]
     if skip_tests:
         results.append(CheckResult("eval_f1", SKIP, "已跳过（--skip-tests）"))

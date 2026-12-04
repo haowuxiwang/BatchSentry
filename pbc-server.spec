@@ -135,6 +135,17 @@ hiddenimports = [
     "core.rules.rule_doc",
     "core.rules.llm_checks",
     "core.rules.gmp_basis",  # Round 14 GMP 法规依据映射（v7 findings.gmp_basis）
+    # Round 141 (F8)：以下 guard 模块在生产路径全部为函数内延迟导入
+    # （stage2.py / stage3.py / stage3_persisted.py）。PyInstaller 通常能静态
+    # 抓到函数级 from-import，此处显式登记为预防性冗余 —— 打包后冒烟必须
+    # 覆盖规格/LLM 护栏路径，不能只凭本清单声称已打包。
+    "core.rules.spec_guard",
+    "core.rules.llm_finding_guard",
+    "core.rules.llm_guard_checks",
+    "core.rules.llm_guard_dates",
+    "core.rules.llm_guard_values",
+    # 披露：core.pipeline.stage3_persisted / core.finding_fingerprint 未单列，
+    # 经顶层 import 静态可达（Round 141 核验）；若未来改为延迟导入须补登记。
     "core.kb.store",  # v8 知识库：种子装载 + kb_entries 镜像
     "core.kb.retriever",  # v8 知识库：bigram-BM25 检索 + findings.kb_refs 富集
     "api.settings.kb",  # v8 知识库只读浏览端点

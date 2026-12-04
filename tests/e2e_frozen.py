@@ -364,7 +364,7 @@ try:
                 "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs")
             payload["paddle_ocr_token"] = _paddle
             payload["paddle_ocr_model"] = os.environ.get(
-                "PBC_E2E_PADDLE_MODEL", "PaddleOCR-VL-1.6")
+                "PBC_E2E_PADDLE_MODEL", "PaddleOCR-VL-1.8")
         if _mineru:
             payload["mineru_token"] = _mineru
         try:

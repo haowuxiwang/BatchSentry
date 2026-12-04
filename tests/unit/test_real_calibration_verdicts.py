@@ -27,12 +27,15 @@ def _f(fid, rid="date_year_outlier", page=1, desc=None, job_id="J1"):
             "description": desc or f"日期年份异常 第{fid}处"}
 
 
-def _v(vid, f, verdict, *, job_id="J1", source="rule", fp=None):
+def _v(vid, f, verdict, *, job_id="J1", source="rule", fp=None,
+       origin="ui", note=None):
     return {"id": vid, "job_id": job_id, "finding_id": f["id"],
             "fingerprint": fp if fp is not None else structured_fingerprint(f),
             "page": f["page"], "source": source, "type": "suspicious_date",
             "rule_id": f.get("rule_id"), "user_rule_id": None,
-            "verdict": verdict, "origin": "ui"}
+            "verdict": verdict, "origin": origin,
+            "reviewer_note": note if note is not None
+            else ("测试理由" if verdict == "rejected" else None)}
 
 
 class TestVerdictLabels:
@@ -119,6 +122,30 @@ class TestArbitration:
         assert (b["tp"], b["fp"]) == (2, 1), "仲裁自相矛盾时不得传播"
         assert cal["arbitration_overrides"] == []
 
+    def test_cross_job_same_fingerprint_not_arbitrated(self):
+        # Round 141 F4：仲裁仅同 job 内传播 —— J1 的 xlsx 标签不得污染
+        # J2 里同指纹的 UI 裁决（此前 sheet_fp_labels 只按指纹键，跨 job 串扰）。
+        f1 = _f(1, desc="甲", job_id="J1")
+        f2 = _f(1, desc="乙", job_id="J2")
+        assert structured_fingerprint(f1) == structured_fingerprint(f2)
+        cal = build([f1, f2], {"J1|1": {"判定": "fp"}},
+                    [_v(10, f2, "confirmed", job_id="J2")])
+        b = cal["per_rule"]["date_year_outlier"]
+        assert (b["tp"], b["fp"]) == (1, 1), "跨 job 仲裁污染"
+        assert cal["arbitration_overrides"] == []
+
+    def test_arbitration_origin_row_not_overridden_by_sheet(self):
+        # Round 141 F5：origin='arbitration' 的台账行视同人工仲裁，
+        # 不被 xlsx 覆盖，且计入 verdicts_applied。
+        f1 = _f(1, desc="甲")
+        f2 = _f(2, desc="乙")
+        cal = build([f1, f2], {"J1|1": {"判定": "fp"}},
+                    [_v(10, f2, "confirmed", origin="arbitration")])
+        b = cal["per_rule"]["date_year_outlier"]
+        assert (b["tp"], b["fp"]) == (1, 1)
+        assert cal["arbitration_overrides"] == []
+        assert cal["verdicts_applied"] == 1
+
     def test_cross_version_fingerprints_never_merge(self):
         f1 = _f(1, desc="甲")
         f2 = _f(2, desc="乙")
@@ -143,6 +170,20 @@ class TestFailClosed:
         f1 = _f(1)
         with pytest.raises(ValueError, match="指纹"):
             build([f1], {}, [_v(10, f1, "confirmed", fp="sha1:abc")])
+
+    def test_bad_origin_raises(self):
+        # Round 141 F5：origin 非法 ⇒ 显式失败，不静默当 ui
+        f1 = _f(1)
+        with pytest.raises(ValueError, match="origin"):
+            build([f1], {}, [_v(10, f1, "confirmed", origin="import")])
+
+    def test_rejected_without_reason_raises(self):
+        # Round 141 F6：rejected 缺理由（空/纯空白）⇒ 显式失败
+        f1 = _f(1)
+        with pytest.raises(ValueError, match="理由"):
+            build([f1], {}, [_v(10, f1, "rejected", note="")])
+        with pytest.raises(ValueError, match="理由"):
+            build([f1], {}, [_v(10, f1, "rejected", note="   ")])
 
     def test_latest_verdicts_empty_ok(self):
         assert _latest_verdicts(None) == {} and _latest_verdicts([]) == {}
@@ -169,15 +210,16 @@ class TestFailClosed:
             "CREATE TABLE finding_verdicts (id INTEGER PRIMARY KEY, "
             "job_id TEXT, finding_id INTEGER, fingerprint TEXT, page INTEGER, "
             "source TEXT, type TEXT, rule_id TEXT, user_rule_id TEXT, "
-            "verdict TEXT, origin TEXT)")
+            "verdict TEXT, origin TEXT, reviewer_note TEXT)")
         for v in (_v(10, f1, "confirmed"), _v(11, f2, "rejected")):
             con.execute(
                 "INSERT INTO finding_verdicts (id, job_id, finding_id, "
                 "fingerprint, page, source, type, rule_id, user_rule_id, "
-                "verdict, origin) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "verdict, origin, reviewer_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (v["id"], v["job_id"], v["finding_id"], v["fingerprint"],
                  v["page"], v["source"], v["type"], v["rule_id"],
-                 v["user_rule_id"], v["verdict"], v["origin"]))
+                 v["user_rule_id"], v["verdict"], v["origin"],
+                 v["reviewer_note"]))
         con.commit()
         con.close()
         out = tmp_path / "cal.json"
@@ -193,10 +235,33 @@ class TestFailClosed:
         con.execute("CREATE TABLE finding_verdicts (id INTEGER PRIMARY KEY, "
                     "job_id TEXT, finding_id INTEGER, fingerprint TEXT, "
                     "page INTEGER, source TEXT, type TEXT, rule_id TEXT, "
-                    "user_rule_id TEXT, verdict TEXT, origin TEXT)")
+                    "user_rule_id TEXT, verdict TEXT, origin TEXT, "
+                    "reviewer_note TEXT)")
         con.commit()
         con.close()
         assert load_verdicts(str(db)) == []
+
+    def test_load_verdicts_includes_reviewer_note(self, tmp_path):
+        # Round 141 F6：SELECT 必须带 reviewer_note，否则理由校验形同虚设
+        f1 = _f(1)
+        v = _v(10, f1, "rejected", note="日期实为批号尾缀")
+        db = tmp_path / "app.db"
+        con = sqlite3.connect(str(db))
+        con.execute("CREATE TABLE finding_verdicts (id INTEGER PRIMARY KEY, "
+                    "job_id TEXT, finding_id INTEGER, fingerprint TEXT, "
+                    "page INTEGER, source TEXT, type TEXT, rule_id TEXT, "
+                    "user_rule_id TEXT, verdict TEXT, origin TEXT, "
+                    "reviewer_note TEXT)")
+        con.execute(
+            "INSERT INTO finding_verdicts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (v["id"], v["job_id"], v["finding_id"], v["fingerprint"],
+             v["page"], v["source"], v["type"], v["rule_id"],
+             v["user_rule_id"], v["verdict"], v["origin"], v["reviewer_note"]))
+        con.commit()
+        con.close()
+        rows = load_verdicts(str(db))
+        assert len(rows) == 1
+        assert rows[0]["reviewer_note"] == "日期实为批号尾缀"
 
 
 class TestPrivacy:

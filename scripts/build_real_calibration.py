@@ -22,11 +22,14 @@ DB 裁决源（阶段③拍板 b/c/d）：
 
 - `finding_verdicts` 按 (job_id, finding_id) 取**最新**行；confirmed→tp、
   rejected→fp、corrected→单独计数（不计 tp/fp，不参与 precision）；
-- 同指纹冲突：**人工仲裁 xlsx > UI 裁决**，覆盖记入 `arbitration_overrides`
-  （只含指纹/规则号/标签，不含原文）；同指纹仲裁标签自相矛盾时不传播；
+- 同指纹冲突：**人工仲裁 xlsx > UI 裁决**（仲裁仅在**同 job 内**传播；
+  origin='arbitration' 的台账行视同人工仲裁，不被 xlsx 覆盖），覆盖记入
+  `arbitration_overrides`（只含指纹/规则号/标签，不含原文）；同指纹仲裁
+  标签自相矛盾时不传播；
 - 指纹按**完整版本前缀**分组（fp-v1 / fp-v2 …），跨版本不合并、不仲裁；
-- fail-closed：`--db` 给了但库不可读 / 缺表 / verdict 非法 / 指纹格式非法
-  ⇒ 显式失败（exit 2 / ValueError），绝不静默回落成"只用标注表"。
+- fail-closed：`--db` 给了但库不可读 / 缺表 / verdict 非法 / origin 非法 /
+  rejected 缺理由 / 指纹格式非法 ⇒ 显式失败（exit 2 / ValueError），
+  绝不静默回落成"只用标注表"。
 
 输出**仅聚合计数**（无描述/批号/页号），可入库。标注表与产物本身含真实
 数据，只能放 gitignored 的 devlogs/。
@@ -68,8 +71,8 @@ def load_verdicts(db_path: str) -> list[dict]:
         con.row_factory = sqlite3.Row
         rows = con.execute(
             "SELECT id, job_id, finding_id, fingerprint, page, source, type, "
-            "rule_id, user_rule_id, verdict, origin FROM finding_verdicts "
-            "ORDER BY id"
+            "rule_id, user_rule_id, verdict, origin, reviewer_note "
+            "FROM finding_verdicts ORDER BY id"
         ).fetchall()
         return [dict(r) for r in rows]
     finally:
@@ -79,8 +82,9 @@ def load_verdicts(db_path: str) -> list[dict]:
 def _latest_verdicts(verdicts: list[dict] | None) -> dict[tuple, dict]:
     """纯函数：台账行 → 按 (job_id, finding_id) 取最新行（id 最大者）。
 
-    fail-closed：verdict 非法 / 指纹格式非法 ⇒ ValueError（不静默跳过）；
-    只收 source='rule'（与 build 的口径一致，llm 行不入规则校准）。
+    fail-closed：verdict 非法 / origin 非法 / rejected 缺理由 / 指纹格式非法
+    ⇒ ValueError（不静默跳过）；只收 source='rule'（与 build 的口径一致，
+    llm 行不入规则校准）。
     """
     latest: dict[tuple, dict] = {}
     for v in sorted(verdicts or [], key=lambda r: int(r.get("id") or 0)):
@@ -90,6 +94,12 @@ def _latest_verdicts(verdicts: list[dict] | None) -> dict[tuple, dict]:
         fp = str(v.get("fingerprint") or "")
         if not fp.startswith("fp-v") or ":" not in fp:
             raise ValueError(f"裁决台账指纹格式非法: {fp!r}（fail-closed）")
+        origin = str(v.get("origin") or "")
+        if origin not in ("ui", "arbitration"):
+            raise ValueError(f"裁决台账含未知 origin: {origin!r}（fail-closed）")
+        if verdict == "rejected" and not str(v.get("reviewer_note") or "").strip():
+            raise ValueError(f"裁决台账 rejected 行缺理由（id={v.get('id')}）"
+                             f"—— fail-closed")
         if str(v.get("source") or "").strip() != "rule":
             continue
         latest[(v.get("job_id"), v.get("finding_id"))] = v
@@ -104,9 +114,9 @@ def build(findings: list[dict], sheet: dict[str, dict],
     matched: set[tuple] = set()
     stale = 0
     # pass 1：逐条定标签。标注表（人工仲裁）优先；其次 DB 最新裁决。
-    # entries: (rule_id, label, origin, fingerprint)
-    entries: list[tuple[str, str, str, str]] = []
-    sheet_fp_labels: dict[str, set[str]] = {}
+    # entries: (rule_id, label, origin, fingerprint, job_id)
+    entries: list[tuple[str, str, str, str, str]] = []
+    sheet_fp_labels: dict[tuple[str, str], set[str]] = {}
     unattributed = unlabeled = 0
     for uid, f in zip(uids, findings):
         if (f.get("source") or "").strip() != "rule":
@@ -120,8 +130,8 @@ def build(findings: list[dict], sheet: dict[str, dict],
             _desc_key(f.get("page"), f.get("description") or ""))
         lab = _norm_label((row or {}).get("判定", ""))
         if lab in ("tp", "fp"):
-            entries.append((rid, lab, "sheet", fp))
-            sheet_fp_labels.setdefault(fp, set()).add(lab)
+            entries.append((rid, lab, "sheet", fp, f.get("job_id")))
+            sheet_fp_labels.setdefault((f.get("job_id"), fp), set()).add(lab)
             continue
         key = (f.get("job_id"), f.get("id"))
         v = latest.get(key)
@@ -134,27 +144,28 @@ def build(findings: list[dict], sheet: dict[str, dict],
                 continue
             matched.add(key)
             if v["verdict"] == "corrected":
-                entries.append((rid, "corrected", "ui", fp))
+                entries.append((rid, "corrected", v["origin"], fp, f.get("job_id")))
             else:
                 entries.append((rid, "tp" if v["verdict"] == "confirmed" else "fp",
-                                "ui", fp))
+                                v["origin"], fp, f.get("job_id")))
             continue
         unlabeled += 1
 
     # pass 2：同指纹仲裁（拍板 c）——UI 标签与人工仲裁冲突时仲裁胜出。
-    # 指纹键含版本前缀 ⇒ fp-v1 与 fp-v2 天然不合并、不互相仲裁。
+    # 指纹键含版本前缀 ⇒ fp-v1 与 fp-v2 天然不合并、不互相仲裁；
+    # 仲裁键含 job_id ⇒ 跨 job 同指纹不互相仲裁（Round 141 F4）。
     counts: dict[str, dict[str, int]] = {}
     overrides: list[dict] = []
     verdicts_applied = 0
-    for rid, lab, origin, fp in entries:
+    for rid, lab, origin, fp, job_id in entries:
         bucket = counts.setdefault(rid, {"tp": 0, "fp": 0, "corrected": 0})
+        if origin in ("ui", "arbitration"):
+            verdicts_applied += 1
         if lab == "corrected":
             bucket["corrected"] += 1
-            verdicts_applied += 1
             continue
         if origin == "ui":
-            verdicts_applied += 1
-            arb = sheet_fp_labels.get(fp)
+            arb = sheet_fp_labels.get((job_id, fp))
             if arb and len(arb) == 1:
                 winner = next(iter(arb))
                 if winner != lab:

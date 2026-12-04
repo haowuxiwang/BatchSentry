@@ -5,7 +5,79 @@
 
 ---
 
-## [Unreleased]
+## [1.3.2] - 2026-12-04
+
+### 阶段④ 对抗性审查与修复（Round 141，2026-12-04）
+
+> **阶段④上线就绪批次 · P2/P3/P4**。对 Round 140 全部改动 + 1.8 迁移做三路独立
+> 只读对抗审查，发现与处置登记 `docs/ADVERSARIAL_AUDIT.md` §21；仅登记不修项见
+> TODO 0-96。**Round 140 批随本版本 1.3.2 发布**（其节内"不 bump"为当时纪律）。
+
+- **簇1 裁决写路径**：①4 个写锁块（page_view / evidence_open / update_finding /
+  豁免）补 `try/except ⇒ rollback ⇒ raise`（此前中途异常可留半写态被下次 commit
+  固化）；②理由校验改 `effective_status = status or old_status` + 新 note 或既有
+  note 统一 400 —— 堵住 note-only 更新既有 rejected 行可置空理由的**旁路**；
+  ③T3-7 持久化重算 SELECT/DELETE 均加 `AND status='pending'` 围栏（已裁决行不再
+  被重算扫掉），blank_form DELETE 补 SQL 双保险；④测试修复：`_seed` 补最小 jobs
+  行、`evidence_json`→`evidence` 列名。新增原子性 / note-only / 围栏测试。
+- **簇2 校准护栏 v2**（`scripts/calibration_guard.py` 等）：F1 非字典登记项 ⇒
+  fail-closed（此前静默跳过）；F2 哈希改 **CRLF→LF 规范化**（政策号
+  `sha256-lf-normalized-v1`，防 autocrlf 跨平台假红）+ 清单迁移（**披露：三份
+  文件未被篡改，原始哈希与登记一致，迁移纯为政策升级**）；F3 `record_snapshot` /
+  verify 双侧 **builder 防冒名**；新增 **deep 现算比对**（合成快照 vs 当前构建器，
+  防"改计数 + 重登记哈希"协同伪造；随完整门禁启用，`--skip-tests` 关闭保秒级
+  快检）；F4 真实校准**跨 job 仲裁隔离**（仲裁键含 job_id）；F5 台账 origin 如实
+  传播（arbitration 行不再冒充 ui、不被 xlsx 覆盖）+ 非法 origin fail-closed；
+  F6 SELECT 补 `reviewer_note`，rejected 空理由 ⇒ 显式失败；F8 `pbc-server.spec`
+  预防性登记 5 个函数级延迟导入 guard 模块。
+- **簇3 UI/指纹**：`updateFinding` 单飞丢弃分支补 toast（此前静默丢弃）；指纹
+  **金向量 ×2**（钉布局/归一化/截断位数）；fetch 失败回滚 + 单飞丢弃测试；新增
+  `test_model_default_consistency.py`（四落点各恰 1 命中 + 四值相等 + 版本后缀，
+  fail-closed）。
+- **变异脚本（用户跑）**：`r141_verdict_path_mutation.py`（6 变异）、
+  `r141_ui_fp_mutation.py`（4）、`r141_calibration_guard_v2_mutation.py`（8）；
+  r139 M8 锚随门禁接线同步。
+- **Round 140 过强声明更正（append-only，不改写旧节）**：①T3-5"即便篡改后重新
+  登记哈希也逃不过复算层"过强 —— 自洽计数的协同伪造可绕过哈希+复算两层，本轮
+  deep 现算比对覆盖合成侧；真实快照/金标的协同伪造仍需签名（超出范围，0-96）。
+  ②T3-3"rejected 无理由 ⇒ 400"存在 note-only 旁路，本轮已修。③T3-4"人工仲裁
+  胜出"原为跨 job 传播（污染），现限同 job。
+- **诚实声明**：本批全部为静态落码；测试/变异/门禁/e2e/打包**均待用户跑**
+  （工作区执行限制）；1.8 连通性未实测（凭据 401）。生产就绪/可分发**暂不能
+  声称**，验收清单见 TODO §0.2 阶段④ T4-5/T4-6。
+
+### OCR 底座受控迁移 PaddleOCR-VL-1.6 → 1.8（Round 141，2026-12-04）
+
+> **阶段④上线就绪批次 · P1**。用户拍板（2026-12-04）：模型侧只用最新 SOTA
+> ⇒ 统一切 `PaddleOCR-VL-1.8`。**1.6 并未下线**，本次是主动受控迁移；
+> 上游 API 兼容、只改模型名，其余调用参数一律不动。
+
+- **被跟踪文件 4 处**：`config.py` 默认值 / `.env.example` /
+  `e2e_run.py` e2e 配置注入 / `tests/e2e_frozen.py` 的
+  `PBC_E2E_PADDLE_MODEL` 默认值。冻结 e2e 断言底座同步 1.8 —— 底座变更
+  在本节显式披露，不是静默改判据。
+- **本地配置 3 处（gitignored，不入库）**：仓库根 `.env`、仓库根
+  `config.json`、`%APPDATA%/PBC/config.json` 的 `PADDLE_OCR_MODEL`。
+  ⚠️ config.json **优先级高于 env/默认值**（`config.py` 加载序）⇒
+  只改代码默认值不改持久化配置 = 迁移不生效。逐文件外科式替换
+  （命中数=1 校验 + 替换后残留=0 校验），凭据字段零触碰。
+- **devlogs 驱动同步**：`devlogs/_verify/e2e_real_docs.py`（gitignored）
+  注入改 1.8；历史快照/证据文件（backup config、变异快照、evidence.json、
+  r72 探针）**保持原样** —— 它们是 1.6 时代跑出的记录，改它们等于伪造证据。
+- **可比性披露（度量纪律）**：
+  - **合成校准不受影响**（`FINDING_CALIBRATION.json` 是
+    label-by-construction、零 OCR）；**真实校准快照**
+    （`FINDING_CALIBRATION_REAL.json`）与真实语料 OCR 证据均基于
+    **1.6 底座** ⇒ 与 1.8 输出**不可直接比**。快照保留不删不改，
+    1.8 底座上重建标注/校准并出新快照前，不得宣称跨底座可比。
+  - prompt v8 前后误报对照（T2-5）改为 **1.8 双臂同底座 A/B**
+    （v7 与 v8 都跑在 1.8 上），排除 OCR 底座漂移这一混杂变量。
+  - 历史文档（docs/TODO、CHANGELOG 旧节、ARCHITECTURE_AND_QUALITY_REVIEW
+    的 1.5 调研记录）提及旧型号处**不回改**（append-only / 历史证据纪律）。
+- **诚实声明（不掩盖）**：1.8 的真实连通性与输出质量**未验证**（工作区
+  执行受限 + OCR/LLM 凭据待换新）⇒ 冻结 e2e、真实语料回归、v8 A/B
+  均待用户跑；本批只是静态迁移 + 披露，不构成「1.8 已验证」的宣称。
+  在跑的 dev server 仍持有启动时的旧配置，须重启后才生效（用户操作）。
 
 ### 裁决回流自动化 + prompt v8 + 校准防篡改门禁（Round 140，2026-12-03）
 

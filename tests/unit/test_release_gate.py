@@ -483,6 +483,8 @@ class TestOrchestration:
         # 契约变更（2026-12-03，T3-5）：新增 calibration_integrity（校准快照/金标
         # 哈希 + 判定复算，防手改 sufficient=true / 阈值）。属结构检查（秒级，
         # 读文件即可），紧随 runtime_eol —— 同属"我们依赖的事实还可信吗"维度。
+        # Round 141：deep 现算比对随完整门禁启用（deep=not skip_tests），
+        # --skip-tests 路径仍为秒级；接线由 test_run_all_calibration_deep_wiring 钉住。
         assert names == ["worktree_clean", "no_build_outputs", "no_pii_in_tracked_files",
                          "lint_clean", "types_clean", "dist_variants",
                          "artifact_freshness", "packaging_files", "rules_wired",
@@ -497,19 +499,57 @@ class TestOrchestration:
     def test_calibration_integrity_check_states(self, monkeypatch):
         # T3-5：门禁项三态 —— 有问题 ⇒ FAIL / 校验器异常 ⇒ FAIL（不跳过）/ 干净 ⇒ PASS
         monkeypatch.setattr(rg, "verify_calibration",
-                            lambda root: ["docs/X.json: 哈希不符"])
+                            lambda root, *, deep=False: ["docs/X.json: 哈希不符"])
         r = rg.check_calibration_integrity()
         assert r.status == rg.FAIL and "哈希不符" in r.detail
 
-        def _boom(root):
+        def _boom(root, *, deep=False):
             raise RuntimeError("boom")
 
         monkeypatch.setattr(rg, "verify_calibration", _boom)
         r = rg.check_calibration_integrity()
         assert r.status == rg.FAIL and "校验器异常" in r.detail
 
-        monkeypatch.setattr(rg, "verify_calibration", lambda root: [])
+        seen = {}
+
+        def _spy(root, *, deep=False):
+            seen["deep"] = deep
+            return []
+
+        monkeypatch.setattr(rg, "verify_calibration", _spy)
         assert rg.check_calibration_integrity().status == rg.PASS
+        assert seen["deep"] is False
+        # Round 141：deep kwarg 必须透传，PASS 文案披露 deep 已启用
+        r = rg.check_calibration_integrity(deep=True)
+        assert r.status == rg.PASS and "deep" in r.detail
+        assert seen["deep"] is True
+
+    def test_run_all_calibration_deep_wiring(self, monkeypatch):
+        # Round 141：deep 现算比对随完整门禁启用、--skip-tests 快检关闭。
+        # 本测试只钉接线（其余检查全部打桩），顺序/内容由
+        # test_run_all_skip_tests 钉住。
+        seen = []
+
+        def spy(root=rg.REPO_ROOT, *, deep=False):
+            seen.append(deep)
+            return rg.CheckResult("calibration_integrity", rg.PASS, "ok")
+
+        monkeypatch.setattr(rg, "check_calibration_integrity", spy)
+        stubs = ["check_worktree_clean", "check_no_build_outputs_tracked",
+                 "check_no_pii_in_tracked_files", "check_lint_clean",
+                 "check_types_clean", "check_dist_variants",
+                 "check_artifact_freshness", "check_packaging_files",
+                 "check_rules_wired", "check_kb_corpus", "check_kb_packaging",
+                 "check_dependency_vulns", "check_runtime_eol",
+                 "check_eval_f1", "check_tests_and_coverage"]
+        for name in stubs:
+            monkeypatch.setattr(
+                rg, name,
+                lambda *a, _n=name, **k: rg.CheckResult(
+                    _n.removeprefix("check_"), rg.PASS, "stub"))
+        rg.run_all(skip_tests=True)
+        rg.run_all(skip_tests=False)
+        assert seen == [False, True]
 
     def test_build_report_overall_fail_when_any_fail(self, monkeypatch):
         monkeypatch.setattr(rg, "run_cmd", lambda *a, **k: (0, "abc1234"))

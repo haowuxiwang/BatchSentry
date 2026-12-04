@@ -779,7 +779,13 @@
       }
       note = input.trim();
     }
-    if (actionInFlight) return;
+    // P2 修复：单飞检查在理由弹窗**之后** —— 用户填完理由点确认时若已有
+    // 动作在飞，旧实现静默 return：理由被丢弃、无请求、无提示，复核员会
+    // 以为驳回已落库（审计链路静默断掉）。与批量路径对齐：明确 toast 告知。
+    if (actionInFlight) {
+      window.PBC.showToast("已有操作进行中，本次未提交，请稍后重试", "info");
+      return;
+    }
     actionInFlight = true;
     const btn = e && e.currentTarget ? e.currentTarget : null;
     R.setButtonLoading(btn, true);

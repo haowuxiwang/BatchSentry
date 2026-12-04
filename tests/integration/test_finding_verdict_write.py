@@ -24,6 +24,13 @@ async def _seed(db, **cols):
             "description": "复核日期早于当前年份超过10年", "source": "rule",
             "status": "pending", "rule_id": "date_year_outlier"}
     base.update(cols)
+    # R141：db/client.py 开 foreign_keys=ON ⇒ findings.job_id 必须有对应 jobs
+    # 行。jobs 仅 filename 为 NOT NULL 且无默认（status 有默认），补齐最小行；
+    # OR IGNORE 保证同一测试内多次 _seed 幂等。全部为合成占位数据。
+    await db.execute(
+        "INSERT OR IGNORE INTO jobs (id, filename, status, pdf_path) "
+        "VALUES ('job-001', 'synthetic-batch.pdf', 'review', '/tmp/synthetic-batch.pdf')"
+    )
     await db.execute(
         "INSERT INTO findings (job_id, page, type, severity, description, "
         "source, status, rule_id, user_rule_id, reviewer_note) "
@@ -132,3 +139,80 @@ class TestVerdictLedgerWrite:
         rows = await _verdicts(test_db)
         assert rows[0]["user_rule_id"] == "UR-7"
         assert rows[0]["rule_id"] is None
+
+
+class TestVerdictWriteAtomicity:
+    """R141 P1：中途失败必须整笔回滚。
+
+    共享单连接 + 全局 db_lock：失败事务若不回滚，未决写会挂在连接上，
+    锁释放后**下一个任意写者的 commit** 把半写态固化（UPDATE 生效而
+    audit/台账缺失）。注入点选 insert_audit（UPDATE 之后、台账之前）。
+    """
+
+    async def test_midway_failure_rolls_back_and_next_commit_stays_clean(
+        self, test_db, monkeypatch
+    ):
+        fid = await _seed(test_db)
+
+        async def _boom(*args, **kwargs):
+            raise RuntimeError("故障注入：audit 写入中途失败（合成）")
+
+        monkeypatch.setattr("api.review_write.insert_audit", _boom)
+        with pytest.raises(RuntimeError):
+            await update_finding("job-001", fid, status="confirmed")
+
+        # 同一共享连接上，未回滚的 UPDATE 对本连接立即可见 ⇒ 直接钉原值。
+        assert await _status(test_db, fid) == "pending", "失败事务未回滚"
+        cur = await test_db.execute(
+            "SELECT COUNT(*) AS n FROM audit_log "
+            "WHERE job_id='job-001' AND action='finding_update'")
+        assert (await cur.fetchone())["n"] == 0
+        assert await _verdicts(test_db) == []
+
+        # 随后另一笔正常写提交 ⇒ 半写态不得被这笔 commit 固化。
+        monkeypatch.undo()
+        fid2 = await _seed(test_db, page=4, description="另一条合成缺陷")
+        await update_finding("job-001", fid2, status="confirmed")
+        assert await _status(test_db, fid) == "pending", "半写态被后续 commit 固化"
+        assert await _status(test_db, fid2) == "confirmed"
+        rows = await _verdicts(test_db)
+        assert [r["finding_id"] for r in rows] == [fid2]
+        cur = await test_db.execute(
+            "SELECT COUNT(*) AS n FROM audit_log "
+            "WHERE job_id='job-001' AND action='finding_update'")
+        assert (await cur.fetchone())["n"] == 1
+        # 审计链锚点与 audit 行同事务推进：回滚必须连锚点一起回退，
+        # 否则后续正常写会留下「锚点比链超前」的假截断。
+        from db.audit import verify_audit_chain
+        assert (await verify_audit_chain(test_db))["ok"] is True
+
+
+class TestNoteOnlyRejectedReason:
+    """R141 P2：仅改 note（status=None）不得清空已 rejected 行的当前态理由。"""
+
+    async def test_note_only_empty_on_rejected_is_400(self, test_db):
+        fid = await _seed(test_db, status="rejected", reviewer_note="既有驳回理由")
+        with pytest.raises(HTTPException) as ei:
+            await update_finding("job-001", fid, reviewer_note="")
+        assert ei.value.status_code == 400
+        cur = await test_db.execute(
+            "SELECT reviewer_note FROM findings WHERE id=?", (fid,))
+        assert (await cur.fetchone())["reviewer_note"] == "既有驳回理由"
+        assert await _verdicts(test_db) == []
+
+    async def test_note_only_whitespace_on_rejected_is_400(self, test_db):
+        fid = await _seed(test_db, status="rejected", reviewer_note="既有驳回理由")
+        with pytest.raises(HTTPException) as ei:
+            await update_finding("job-001", fid, reviewer_note="   ")
+        assert ei.value.status_code == 400
+        assert await _status(test_db, fid) == "rejected"
+
+    async def test_note_only_nonempty_updates_without_ledger_row(self, test_db):
+        fid = await _seed(test_db, status="rejected", reviewer_note="既有驳回理由")
+        await update_finding("job-001", fid, reviewer_note="补充后的驳回理由")
+        cur = await test_db.execute(
+            "SELECT status, reviewer_note FROM findings WHERE id=?", (fid,))
+        row = await cur.fetchone()
+        assert row["status"] == "rejected"
+        assert row["reviewer_note"] == "补充后的驳回理由"
+        assert await _verdicts(test_db) == [], "仅改 note 不得产生台账行"

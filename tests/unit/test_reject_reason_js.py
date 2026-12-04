@@ -138,3 +138,91 @@ class TestBatchReject:
         )
         assert out["calls"] == [], "取消 ⇒ 整组不动"
         assert out["c1"] == "pending"
+
+
+class TestFetchFailureRollback:
+    """R141 盲区补强：旧 stub 的 fetch 恒 ok ⇒ 删掉 .catch 里的失败回滚不红。
+
+    钉住：请求失败（网络 reject / HTTP 非 ok）⇒ 卡片 data-status 与 class
+    均未写、行内按钮恢复可用、出 err toast、不整页刷新。
+    """
+
+    _CARD = (
+        "const c = addCard(1, 'pending');\n"
+        "const bar = __makeEl('div'); bar.className = 'action-btns'; c.appendChild(bar);\n"
+        "const b = __makeEl('button'); bar.appendChild(b);\n"
+    )
+    _SNAP = (
+        "console.log(JSON.stringify({calls: __calls.length, reloads: __reloads,\n"
+        "  status: c.dataset.status, rejectedClass: c.classList.contains('rejected'),\n"
+        "  btnDisabled: b.disabled, toasts: __toasts}));"
+    )
+
+    def test_network_reject_rolls_back(self):
+        out = _run(
+            "globalThis.fetch = async (url, opts) => {\n"
+            "  __calls.push({url: String(url), body: opts && opts.body});\n"
+            "  throw new Error('synthetic network error');\n"
+            "};\n"
+            + self._CARD
+            + "setReason('合成驳回理由');\n"
+            "await F.updateFinding(null, 1, 'rejected');\n"
+            "await settle();\n"
+            + self._SNAP
+        )
+        assert out["calls"] == 1
+        assert out["status"] == "pending", "失败不得写 data-status"
+        assert out["rejectedClass"] is False, "失败不得加裁决 class"
+        assert out["btnDisabled"] is False, "失败必须恢复行内按钮（删回滚 ⇒ 此断言红）"
+        assert out["reloads"] == 0
+        assert any(t["type"] == "err" for t in out["toasts"]), "失败必须出 err toast"
+
+    def test_http_error_rolls_back(self):
+        out = _run(
+            "globalThis.fetch = async (url, opts) => {\n"
+            "  __calls.push({url: String(url), body: opts && opts.body});\n"
+            "  return {ok: false, status: 500, text: async () => 'synthetic error body'};\n"
+            "};\n"
+            + self._CARD
+            + "setReason('合成驳回理由');\n"
+            "await F.updateFinding(null, 1, 'rejected');\n"
+            "await settle();\n"
+            + self._SNAP
+        )
+        assert out["calls"] == 1
+        assert out["status"] == "pending" and out["rejectedClass"] is False
+        assert out["btnDisabled"] is False, "HTTP 失败同样必须恢复行内按钮"
+        assert any(
+            t["type"] == "err" and "HTTP 500" in t["msg"] for t in out["toasts"]
+        ), "err toast 必须带上 HTTP 状态码"
+
+
+class TestSingleFlightDiscardToast:
+    """R141：单条路径的单飞检查在理由弹窗**之后** —— 用户填完理由点确认时
+    若已有动作在飞，旧实现静默丢弃（理由白填、无请求、无提示）。
+    钉住：丢弃分支必须出 toast 说明「未提交」，且零请求、零状态写入。
+    """
+
+    def test_discarded_reject_shows_toast(self):
+        out = _run(
+            "globalThis.fetch = (url, opts) => {\n"
+            "  __calls.push({url: String(url), body: opts && opts.body});\n"
+            "  return new Promise(() => {});\n"  # 首个请求永不结算 ⇒ 一直占单飞位
+            "};\n"
+            "addCard(1, 'pending'); addCard(2, 'pending');\n"
+            "F.updateFinding(null, 1, 'confirmed');\n"
+            "await settle();\n"
+            "setReason('合成驳回理由');\n"
+            "await F.updateFinding(null, 2, 'rejected');\n"
+            "await settle();\n"
+            "console.log(JSON.stringify({calls: __calls.length, prompts: __prompts,\n"
+            "  c2: __el('finding-2').dataset.status,\n"
+            "  rejectedClass: __el('finding-2').classList.contains('rejected'),\n"
+            "  toasts: __toasts}));"
+        )
+        assert out["calls"] == 1, "被丢弃的驳回不得产生第二个请求"
+        assert out["prompts"] == 1, "理由框确实弹过（丢弃发生在弹窗之后）"
+        assert out["c2"] == "pending" and out["rejectedClass"] is False
+        assert any("未提交" in t["msg"] for t in out["toasts"]), (
+            "单飞丢弃必须 toast 告知本次未提交（删提示分支 ⇒ 此断言红）"
+        )

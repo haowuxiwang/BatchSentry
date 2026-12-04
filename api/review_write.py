@@ -59,9 +59,15 @@ async def post_review_event(
             raise HTTPException(404, "Job 不存在")
         detail = json.dumps({"action": action, "page": page}, ensure_ascii=False)
         async with db_lock:
-            await insert_audit(db, job_id, "page_view", detail=detail,
-                               operator="local_user")
-            await db.commit()
+            try:
+                await insert_audit(db, job_id, "page_view", detail=detail,
+                                   operator="local_user")
+                await db.commit()
+            except Exception:
+                # R141 P1：共享单连接上中途失败必须回滚，否则未决事务会被
+                # 锁释放后下一个任意写者的 commit 固化成半写态。
+                await db.rollback()
+                raise
         return {"ok": True}
     if action != "evidence_open":
         raise HTTPException(400, "仅支持 action=evidence_open / page_view")
@@ -85,11 +91,16 @@ async def post_review_event(
         ensure_ascii=False,
     )
     async with db_lock:
-        await insert_audit(
-            db, job_id, "evidence_open", detail=detail, finding_id=finding_id,
-            operator="local_user",
-        )
-        await db.commit()
+        try:
+            await insert_audit(
+                db, job_id, "evidence_open", detail=detail, finding_id=finding_id,
+                operator="local_user",
+            )
+            await db.commit()
+        except Exception:
+            # R141 P1：中途失败回滚，防未决事务被下一个写者的 commit 固化。
+            await db.rollback()
+            raise
     return {"ok": True}
 
 
@@ -164,61 +175,72 @@ async def update_finding(
     # ⚠️ 不要改成 `UPDATE ... RETURNING status`：实测（sqlite 3.45.1）RETURNING
     # 返回的是**更新后**的值，拿不到 old_status ⇒ 解决不了本条。
     async with db_lock:
-        cursor = await db.execute(
-            "SELECT id, status, page, source, type, rule_id, user_rule_id, "
-            "reviewer_note, corrected_text FROM findings WHERE id = ? AND job_id = ?",
-            (finding_id, job_id),
-        )
-        row = await cursor.fetchone()
-        if not row:
-            logger.warning(f"[{job_id}] Finding not found: {finding_id}")
-            raise HTTPException(404, "问题记录不存在")
+        try:
+            cursor = await db.execute(
+                "SELECT id, status, page, source, type, rule_id, user_rule_id, "
+                "reviewer_note, corrected_text FROM findings WHERE id = ? AND job_id = ?",
+                (finding_id, job_id),
+            )
+            row = await cursor.fetchone()
+            if not row:
+                logger.warning(f"[{job_id}] Finding not found: {finding_id}")
+                raise HTTPException(404, "问题记录不存在")
 
-        old_status = row["status"]
+            old_status = row["status"]
 
-        # 阶段③ T3-3：裁决台账（finding_verdicts，schema v24）。
-        # rejected 必须带有效理由（本次新 note 或行上既有 note）——在任何写
-        # 之前校验，DB CHECK 只是兜底；API 层 400 给复核员可操作的报错。
-        verdict_note = None
-        if status in ("confirmed", "rejected", "corrected"):
+            # 阶段③ T3-3：裁决台账（finding_verdicts，schema v24）。
+            # rejected 必须带有效理由（本次新 note 或行上既有 note）——在任何写
+            # 之前校验，DB CHECK 只是兜底；API 层 400 给复核员可操作的报错。
+            # R141 P2：按**生效后的状态**（effective_status）统一校验 —— 仅改
+            # note（status=None）作用于已 rejected 行时，同样不得把当前态理由
+            # 清空（台账留痕仍在但当前态无理由 = 驳回不可解释）。
+            # 台账入账条件不变：仅显式三态裁决（见下方 INSERT 的 if）。
+            effective_status = status or old_status
             verdict_note = (reviewer_note if reviewer_note is not None
                             else row["reviewer_note"])
-            if status == "rejected" and not str(verdict_note or "").strip():
+            if effective_status == "rejected" and not str(verdict_note or "").strip():
                 raise HTTPException(400, "驳回必须填写理由（reviewer_note 不能为空）")
 
-        action_parts = []
-        if status:
-            action_parts.append(f"status: {old_status} → {status}")
-        if reviewer_note is not None:
-            action_parts.append(f"note: '{reviewer_note[:50]}'")
-        if corrected_text is not None:
-            action_parts.append(f"corrected: '{corrected_text[:50]}'")
+            action_parts = []
+            if status:
+                action_parts.append(f"status: {old_status} → {status}")
+            if reviewer_note is not None:
+                action_parts.append(f"note: '{reviewer_note[:50]}'")
+            if corrected_text is not None:
+                action_parts.append(f"corrected: '{corrected_text[:50]}'")
 
-        await db.execute(
-            f"UPDATE findings SET {', '.join(sets)} WHERE id = ? AND job_id = ?",
-            params,
-        )
-        await insert_audit(
-            db, job_id, "finding_update",
-            finding_id=finding_id,
-            detail="; ".join(action_parts),
-            operator="local_user",
-        )
-        if status in ("confirmed", "rejected", "corrected"):
-            # 只增不改的台账：每次裁决各记一行（pending 不入账），消费侧按
-            # (job_id, finding_id) 取最新行。与 UPDATE/audit 同一事务提交。
             await db.execute(
-                "INSERT INTO finding_verdicts "
-                "(job_id, finding_id, fingerprint, page, source, type, rule_id, "
-                "user_rule_id, verdict, reviewer_note, corrected_text, origin) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ui')",
-                (job_id, finding_id, structured_fingerprint(dict(row)),
-                 row["page"], row["source"] or "", row["type"],
-                 row["rule_id"], row["user_rule_id"], status, verdict_note,
-                 corrected_text if corrected_text is not None
-                 else row["corrected_text"]),
+                f"UPDATE findings SET {', '.join(sets)} WHERE id = ? AND job_id = ?",
+                params,
             )
-        await db.commit()
+            await insert_audit(
+                db, job_id, "finding_update",
+                finding_id=finding_id,
+                detail="; ".join(action_parts),
+                operator="local_user",
+            )
+            if status in ("confirmed", "rejected", "corrected"):
+                # 只增不改的台账：每次裁决各记一行（pending 不入账），消费侧按
+                # (job_id, finding_id) 取最新行。与 UPDATE/audit 同一事务提交。
+                await db.execute(
+                    "INSERT INTO finding_verdicts "
+                    "(job_id, finding_id, fingerprint, page, source, type, rule_id, "
+                    "user_rule_id, verdict, reviewer_note, corrected_text, origin) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ui')",
+                    (job_id, finding_id, structured_fingerprint(dict(row)),
+                     row["page"], row["source"] or "", row["type"],
+                     row["rule_id"], row["user_rule_id"], status, verdict_note,
+                     corrected_text if corrected_text is not None
+                     else row["corrected_text"]),
+                )
+            await db.commit()
+        except Exception:
+            # R141 P1：共享单连接上中途失败必须回滚 —— 否则未决事务挂在连接上，
+            # 锁释放后下一个任意写者的 commit 会把半写态固化（UPDATE 生效而
+            # audit/台账缺失）。HTTPException 也走此路径（校验失败时尚无写，
+            # 回滚无副作用）。
+            await db.rollback()
+            raise
 
     logger.info(
         f"[{job_id}] Finding update: id={finding_id} "
@@ -265,48 +287,54 @@ async def set_page_exemption(
     # 诊断没了。护栏：tests/integration/test_page_exemption_atomicity.py
     # 注：审计在这里必须用裸 INSERT —— `_audit_log` 自取 db_lock（非重入）。
     async with db_lock:
-        cursor = await db.execute(
-            "SELECT ocr_diagnostics FROM page_cache WHERE job_id = ? AND page = ?",
-            (job_id, page),
-        )
-        row = await cursor.fetchone()
-        if not row:
-            raise HTTPException(404, "页面不存在")
-
-        diag_str = row["ocr_diagnostics"] or "{}"
         try:
-            diag = json.loads(diag_str) if isinstance(diag_str, str) else {}
-        except json.JSONDecodeError:
-            diag = {}
-        if not isinstance(diag, dict):
-            diag = {}
+            cursor = await db.execute(
+                "SELECT ocr_diagnostics FROM page_cache WHERE job_id = ? AND page = ?",
+                (job_id, page),
+            )
+            row = await cursor.fetchone()
+            if not row:
+                raise HTTPException(404, "页面不存在")
 
-        if revoke:
-            had = "exemption" in diag
-            diag.pop("exemption", None)
-            if not had:
-                raise HTTPException(400, "该页面没有已记录的豁免")
-        else:
-            # 上文 650-657 已保证非 revoke 分支 reason 非空
-            assert reason is not None
-            diag["exemption"] = {
-                "reason": reason.strip()[: _MAX_REASON_LEN],
-                "created_at": __import__("time").strftime("%Y-%m-%d %H:%M:%S"),
-            }
+            diag_str = row["ocr_diagnostics"] or "{}"
+            try:
+                diag = json.loads(diag_str) if isinstance(diag_str, str) else {}
+            except json.JSONDecodeError:
+                diag = {}
+            if not isinstance(diag, dict):
+                diag = {}
 
-        await db.execute(
-            "UPDATE page_cache SET ocr_diagnostics = ? WHERE job_id = ? AND page = ?",
-            (json.dumps(diag, ensure_ascii=False), job_id, page),
-        )
-        action = "ocr_exemption_revoke" if revoke else "ocr_exemption"
-        detail = (
-            f"page={page} 撤销豁免"
-            if revoke
-            else f"page={page} reason={(reason or '').strip()[:100]!r}"
-        )
-        await insert_audit(db, job_id, action, detail=detail,
-                           operator="local_user")
-        await db.commit()
+            if revoke:
+                had = "exemption" in diag
+                diag.pop("exemption", None)
+                if not had:
+                    raise HTTPException(400, "该页面没有已记录的豁免")
+            else:
+                # 上文 650-657 已保证非 revoke 分支 reason 非空
+                assert reason is not None
+                diag["exemption"] = {
+                    "reason": reason.strip()[: _MAX_REASON_LEN],
+                    "created_at": __import__("time").strftime("%Y-%m-%d %H:%M:%S"),
+                }
+
+            await db.execute(
+                "UPDATE page_cache SET ocr_diagnostics = ? WHERE job_id = ? AND page = ?",
+                (json.dumps(diag, ensure_ascii=False), job_id, page),
+            )
+            action = "ocr_exemption_revoke" if revoke else "ocr_exemption"
+            detail = (
+                f"page={page} 撤销豁免"
+                if revoke
+                else f"page={page} reason={(reason or '').strip()[:100]!r}"
+            )
+            await insert_audit(db, job_id, action, detail=detail,
+                               operator="local_user")
+            await db.commit()
+        except Exception:
+            # R141 P1：中途失败回滚，防未决事务被下一个写者的 commit 固化。
+            # HTTPException（404/400）也走此路径：此前无写，回滚无副作用。
+            await db.rollback()
+            raise
     logger.info(
         f"[{job_id}] Page exemption {'revoked' if revoke else 'set'}: page={page}"
     )

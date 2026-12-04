@@ -162,11 +162,14 @@ async def _suppress_persisted_llm_noise(db, job_id: str) -> dict:
                 _label_aliases(m.group(1))
             )
 
+    # R141 P1：已裁决（confirmed/rejected/corrected）行是人工复核结论（审计
+    # 证据），绝不进入折叠计划 —— SELECT 先挡一道，下方 DELETE 再以
+    # status='pending' 兜底（与本文件兄弟函数同一纪律）。
     cur = await db.execute(
         "SELECT id, page, type, severity, description, ocr_text, source FROM findings "
         "WHERE job_id = ? AND source IN ('llm_page', 'llm_cross') "
         "AND type IN ('self_review', 'suspicious_date', 'signature_time_anomaly', "
-        "'mass_balance', 'completeness')",
+        "'mass_balance', 'completeness') AND status = 'pending'",
         (job_id,),
     )
     rows = [dict(r) for r in await cur.fetchall()]
@@ -247,8 +250,10 @@ async def _suppress_persisted_llm_noise(db, job_id: str) -> dict:
                 },
             }]):
                 await db.execute(SUPPRESSION_INSERT_SQL, params)
+            # SQL 再挡一次 status='pending'：SELECT 与 DELETE 之间可能插入人工
+            # 裁决（对齐本文件文档级折叠的「SQL 再挡一次」纪律），绝不删复核结论。
             await db.execute(
-                "DELETE FROM findings WHERE id = ? AND job_id = ?", (fid, job_id),
+                "DELETE FROM findings WHERE id = ? AND job_id = ? AND status = 'pending'", (fid, job_id),
             )
         await db.commit()
     detail = [{"id": k, "reason": v} for k, v in drop.items()]
@@ -310,8 +315,11 @@ async def _collapse_persisted_blank_form(
     ]
     async with db_lock:
         for fid in drop:
+            # SELECT 已过滤 pending，SQL 再挡一次（双保险）：计划与执行之间
+            # 可能插入人工裁决，已裁决行绝不删。
             await db.execute(
-                "DELETE FROM findings WHERE id = ? AND job_id = ?", (fid, job_id),
+                "DELETE FROM findings WHERE id = ? AND job_id = ? AND status = 'pending'",
+                (fid, job_id),
             )
         await db.commit()
     await _audit_log(
