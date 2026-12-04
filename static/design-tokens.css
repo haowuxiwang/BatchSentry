@@ -267,7 +267,15 @@ body {
   color: hsl(var(--muted-foreground));
 }
 
-/* === 12. Page nav active state === */
+/* === 12. 全局排印细节 === */
+body {
+  -webkit-font-smoothing: antialiased;
+}
+::selection {
+  background: hsl(var(--primary) / 0.14);
+}
+
+/* === 13. Page nav active state === */
 .page-nav-item.active {
   background-color: hsl(var(--primary));
   color: hsl(var(--primary-foreground));

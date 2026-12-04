@@ -229,6 +229,12 @@ hiddenimports = [
 
 # Filters to exclude unnecessary files
 excludes = [
+    # docling 是可选本地 OCR 后端（缺失即降级，见 core/docling_client.py）。
+    # 冻结产物按设计不含 docling（其依赖 numpy 等重库均被排除，装了也跑不了）；
+    # 开发机若安装了 docling，字面 `import docling` 会被静态收集并拉起 torch
+    # （hook-torch collect_submodules 在本机崩溃 0xC0000409）⇒ 显式排除。
+    "docling",
+    "torch",
     "tkinter",
     "matplotlib",
     "numpy",

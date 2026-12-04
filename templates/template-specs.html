@@ -1,79 +1,173 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="h-full">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>模板规格库 - 制药批记录审查系统</title>
+    <title>模板规格库 — 批记录辅助审查</title>
     <link rel="stylesheet" href="/static/design-tokens.css?v={{ asset_ver('design-tokens.css') }}">
     <link rel="stylesheet" href="/static/app.css?v={{ asset_ver('app.css') }}">
     <style>
-        .tkb-layout { display: grid; grid-template-columns: 340px 1fr; gap: 16px; padding: 16px; }
-        .tkb-panel { background: var(--color-surface, #fff); border: 1px solid var(--color-border, #ddd); border-radius: 8px; padding: 12px; }
+        /* TKB 确认页 — 与 report/review 同壳（sticky 顶栏 + 面包屑）。
+           颜色/圆角/动效全部走 design-tokens，不再使用未定义变量兜底硬编码。
+           类名钩子（tkb-badge/tkb-selected/tkb-evidence/tkb-btn/tkb-muted）
+           由 static/template-specs.js 写入，改名须同步 JS。 */
+        .tkb-wrap { max-width: 1400px; margin: 0 auto; padding: 24px 24px 32px; }
+        .tkb-pagehead { margin-bottom: 20px; }
+        .tkb-pagehead p { margin: 4px 0 0; max-width: 720px; line-height: 1.6; }
+        .tkb-layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start; }
+        .tkb-panel { background: hsl(var(--card)); border: 1px solid hsl(var(--border));
+                     border-radius: var(--radius-lg); box-shadow: var(--shadow-subtle); overflow: hidden; }
+        .tkb-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+                          padding: 12px 16px; border-bottom: 1px solid hsl(var(--border)); }
+        .tkb-panel-title { font-size: 14px; font-weight: 600; color: hsl(var(--foreground)); margin: 0; }
+        .tkb-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+                       padding: 12px 16px; border-bottom: 1px solid hsl(var(--border)); }
+        .tkb-toolbar .tkb-panel-title { margin-right: auto; }
+        .tkb-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+                      color: hsl(var(--muted-foreground)); }
+        .tkb-select { font-size: 12px; padding: 4px 8px; border: 1px solid hsl(var(--input));
+                      border-radius: var(--radius-sm); background: hsl(var(--card)); color: hsl(var(--foreground));
+                      cursor: pointer; transition: border-color var(--motion-hover), box-shadow var(--motion-hover); }
+        .tkb-select:hover { border-color: hsl(var(--foreground) / 0.3); }
+        .tkb-select:focus-visible { outline: none; border-color: hsl(var(--ring));
+                                    box-shadow: 0 0 0 2px hsl(var(--ring) / 0.25); }
+        /* 长列表滚动区 + 粘性表头：数百条规格逐条确认时表头不丢。
+           sticky th 的 border 在 collapse 表里会随滚动消失，用内描边代替。 */
+        .tkb-scroll { overflow: auto; }
+        .tkb-scroll-templates, .tkb-scroll-specs { max-height: calc(100vh - 260px); }
+        .tkb-scroll-specs .tkb-table { min-width: 860px; }
         .tkb-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        .tkb-table th, .tkb-table td { border-bottom: 1px solid var(--color-border, #eee); padding: 6px 8px; text-align: left; vertical-align: top; }
-        .tkb-table tr.tkb-selected { background: var(--color-primary-bg, #eef4ff); }
-        .tkb-evidence { max-width: 320px; word-break: break-all; color: var(--color-text-secondary, #666); font-size: 12px; }
-        .tkb-badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
-        .tkb-badge.pending { background: #fff7e6; color: #ad6800; }
-        .tkb-badge.confirmed { background: #f6ffed; color: #389e0d; }
-        .tkb-badge.disabled { background: #f5f5f5; color: #999; }
-        .tkb-badge.needs_review { background: #fff1f0; color: #cf1322; }
-        .tkb-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
-        .tkb-btn { padding: 2px 10px; border-radius: 4px; border: 1px solid var(--color-border, #ccc); background: #fff; cursor: pointer; font-size: 12px; }
-        .tkb-btn.confirm { color: #389e0d; border-color: #389e0d; }
-        .tkb-btn.disable { color: #cf1322; border-color: #cf1322; }
-        .tkb-muted { color: var(--color-text-secondary, #888); font-size: 12px; }
-        @media (max-width: 900px) { .tkb-layout { grid-template-columns: 1fr; } }
+        .tkb-table th { position: sticky; top: 0; z-index: 1; background: hsl(var(--muted));
+                        color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 500;
+                        text-align: left; padding: 8px 12px; white-space: nowrap;
+                        box-shadow: inset 0 -1px 0 hsl(var(--border)); }
+        .tkb-table td { padding: 8px 12px; border-bottom: 1px solid hsl(var(--border) / 0.7);
+                        text-align: left; vertical-align: top; color: hsl(var(--foreground)); line-height: 1.5; }
+        .tkb-table tbody tr { transition: background-color var(--motion-hover); }
+        .tkb-table tbody tr:hover { background: hsl(var(--muted) / 0.55); }
+        .tkb-table tbody tr:last-child td { border-bottom: none; }
+        #tkb-templates td:last-child { font-variant-numeric: tabular-nums; }
+        #tkb-specs td:first-child { font-variant-numeric: tabular-nums; color: hsl(var(--muted-foreground)); }
+        #tkb-templates tbody tr.tkb-selected { background: hsl(var(--primary) / 0.06);
+                                               box-shadow: inset 2px 0 0 hsl(var(--primary)); }
+        #tkb-templates tbody tr.tkb-selected:hover { background: hsl(var(--primary) / 0.09); }
+        .tkb-evidence { max-width: 320px; word-break: break-all; color: hsl(var(--muted-foreground)); font-size: 12px; }
+        /* 关键参数星标（JS 以 tkb-muted 写入 td 内）— 琥珀色提示而非灰字 */
+        .tkb-table td .tkb-muted { color: hsl(var(--warning)); font-weight: 600; }
+        .tkb-badge { display: inline-block; padding: 1px 8px; border-radius: 999px;
+                     font-size: 12px; font-weight: 500; white-space: nowrap; }
+        .tkb-badge.pending { background: hsl(var(--warning) / 0.12); color: hsl(var(--warning)); }
+        .tkb-badge.confirmed { background: hsl(var(--success) / 0.12); color: hsl(var(--success)); }
+        .tkb-badge.disabled { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
+        .tkb-badge.needs_review { background: hsl(var(--destructive) / 0.10); color: hsl(var(--destructive)); }
+        .tkb-btn { padding: 3px 10px; border-radius: var(--radius-sm); border: 1px solid hsl(var(--input));
+                   background: hsl(var(--card)); color: hsl(var(--foreground)); cursor: pointer;
+                   font-size: 12px; font-weight: 500;
+                   transition: transform var(--motion-pressed), background-color var(--motion-hover),
+                               border-color var(--motion-hover), color var(--motion-hover); }
+        .tkb-btn:hover { border-color: hsl(var(--foreground) / 0.35); background: hsl(var(--muted) / 0.6); }
+        .tkb-btn:active { transform: scale(0.97); }
+        .tkb-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px hsl(var(--ring) / 0.4); }
+        .tkb-btn.confirm { color: hsl(var(--success)); border-color: hsl(var(--success) / 0.45); }
+        .tkb-btn.confirm:hover { background: hsl(var(--success) / 0.08); border-color: hsl(var(--success)); }
+        .tkb-btn.disable { color: hsl(var(--destructive)); border-color: hsl(var(--destructive) / 0.45); }
+        .tkb-btn.disable:hover { background: hsl(var(--destructive) / 0.08); border-color: hsl(var(--destructive)); }
+        .tkb-muted { color: hsl(var(--muted-foreground)); font-size: 12px; }
+        .tkb-empty { padding: 32px 16px; text-align: center; color: hsl(var(--muted-foreground)); font-size: 12px; }
+        /* 双栏仅在两表都放得下时启用（340 + 16 + 860 + 48 ≈ 1264）；
+           更窄视口纵向堆叠，保证确认/停用按钮不藏在横向滚动里。 */
+        @media (max-width: 1240px) {
+            .tkb-layout { grid-template-columns: 1fr; }
+            .tkb-scroll-templates { max-height: 320px; }
+        }
+        @media (max-width: 900px) {
+            .tkb-wrap { padding: 16px 12px 24px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .tkb-btn, .tkb-select, .tkb-table tbody tr { transition: none; }
+            .tkb-btn:active { transform: none; }
+        }
     </style>
 </head>
-<body>
-    <header class="app-header">
-        <div style="display:flex;align-items:center;gap:16px">
-            <a href="/" class="header-back">← 返回首页</a>
-            <div class="breadcrumb">
-                <span>模板规格库</span>
-            </div>
-        </div>
-        <div class="header-actions">
-            <span class="tkb-muted">从空白模板抽取的印刷规格，人工确认后用于回填审查</span>
+<body class="h-full flex flex-col">
+    <a href="#main-content" class="skip-link">跳到主要内容</a>
+    <!-- ============= Top App Bar — 与 report.html / review.html 同构 ============= -->
+    <header class="border-b border-border bg-background/80 backdrop-blur-sm sticky top-0 z-40">
+        <div class="max-w-[1700px] mx-auto px-6 h-12 flex items-center gap-3">
+            <span class="text-meta font-medium text-muted-foreground tracking-wide uppercase">BatchSentry</span>
+            <span class="text-muted-foreground/40">/</span>
+            <a href="/" class="btn-press text-body font-medium hover:text-muted-foreground transition-colors">
+                批记录辅助审查
+            </a>
+            <span class="text-muted-foreground/40">/</span>
+            <span class="text-body font-medium">模板规格库</span>
+            <div class="flex-1"></div>
+            <nav class="flex items-center gap-2" aria-label="页面导航">
+                <a href="/"
+                   class="btn-press focus-ring text-[12px] text-muted-foreground hover:text-foreground px-2 py-1 rounded transition-colors">
+                    首页
+                </a>
+                <a href="/settings"
+                   class="btn-press focus-ring text-[12px] text-muted-foreground hover:text-foreground px-2 py-1 rounded transition-colors">
+                    设置
+                </a>
+            </nav>
         </div>
     </header>
 
-    <div class="tkb-layout">
-        <section class="tkb-panel">
-            <h3>模板列表</h3>
-            <table class="tkb-table" id="tkb-templates">
-                <thead><tr><th>标题</th><th>编号/版本</th><th>规格数</th></tr></thead>
-                <tbody></tbody>
-            </table>
-            <p class="tkb-muted" id="tkb-templates-empty" hidden>暂无模板，请先运行摄取脚本。</p>
-        </section>
-
-        <section class="tkb-panel">
-            <div class="tkb-toolbar">
-                <h3 style="margin:0">规格明细</h3>
-                <label>状态
-                    <select id="tkb-status-filter">
-                        <option value="">全部</option>
-                        <option value="pending">pending</option>
-                        <option value="needs_review">needs_review</option>
-                        <option value="confirmed">confirmed</option>
-                        <option value="disabled">disabled</option>
-                    </select>
-                </label>
-                <button class="tkb-btn" id="tkb-clear-template">清除模板过滤</button>
-                <span class="tkb-muted" id="tkb-spec-count"></span>
+    <main id="main-content" class="flex-1 overflow-y-auto">
+        <div class="tkb-wrap">
+            <div class="tkb-pagehead stagger-in" style="--i: 0">
+                <h1 class="text-h1 font-semibold tracking-tight">模板规格库</h1>
+                <p class="text-meta text-muted-foreground">
+                    从空白批记录模板的岗位操作指导中抽取印刷参数范围；只有人工「确认」的规格才会回填到已填写批记录的审查中。
+                </p>
             </div>
-            <table class="tkb-table" id="tkb-specs">
-                <thead><tr>
-                    <th>页</th><th>参数名</th><th>规格</th><th>单位</th>
-                    <th>证据原文</th><th>状态</th><th>复核原因</th><th>操作</th>
-                </tr></thead>
-                <tbody></tbody>
-            </table>
-            <p class="tkb-muted" id="tkb-specs-empty" hidden>无符合条件的规格。</p>
-        </section>
-    </div>
+
+            <div class="tkb-layout">
+                <section class="tkb-panel stagger-in" style="--i: 1" aria-label="模板列表">
+                    <div class="tkb-panel-head">
+                        <h2 class="tkb-panel-title">模板列表</h2>
+                        <span class="tkb-muted">点击行过滤右侧明细</span>
+                    </div>
+                    <div class="tkb-scroll tkb-scroll-templates">
+                        <table class="tkb-table" id="tkb-templates">
+                            <thead><tr><th scope="col">标题</th><th scope="col">编号/版本</th><th scope="col">规格数</th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <p class="tkb-empty" id="tkb-templates-empty" hidden>暂无模板，请先运行摄取脚本。</p>
+                </section>
+
+                <section class="tkb-panel stagger-in" style="--i: 2" aria-label="规格明细">
+                    <div class="tkb-toolbar">
+                        <h2 class="tkb-panel-title">规格明细</h2>
+                        <label class="tkb-filter">状态
+                            <select id="tkb-status-filter" class="tkb-select">
+                                <option value="">全部</option>
+                                <option value="pending">待确认 pending</option>
+                                <option value="needs_review">存疑 needs_review</option>
+                                <option value="confirmed">已确认 confirmed</option>
+                                <option value="disabled">已停用 disabled</option>
+                            </select>
+                        </label>
+                        <button class="tkb-btn" id="tkb-clear-template">清除模板过滤</button>
+                        <span class="tkb-muted tabular-nums" id="tkb-spec-count"></span>
+                    </div>
+                    <div class="tkb-scroll tkb-scroll-specs">
+                        <table class="tkb-table" id="tkb-specs">
+                            <thead><tr>
+                                <th scope="col">页</th><th scope="col">参数名</th><th scope="col">规格</th><th scope="col">单位</th>
+                                <th scope="col">证据原文</th><th scope="col">状态</th><th scope="col">复核原因</th><th scope="col">操作</th>
+                            </tr></thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <p class="tkb-empty" id="tkb-specs-empty" hidden>无符合条件的规格。</p>
+                </section>
+            </div>
+        </div>
+    </main>
 
     <script src="/static/template-specs.js?v={{ asset_ver('template-specs.js') }}"></script>
 </body>

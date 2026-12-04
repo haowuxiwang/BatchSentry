@@ -100,18 +100,18 @@ def backfill_specs(pages: list[dict], specs: list[dict]) -> dict:
         page_no = page.get("page")
         for step in page.get("steps", []) or []:
             for p in step.get("parameters", []) or []:
-                sp = by_name.get(_norm_name(p.get("name")))
-                if sp is not None:
+                sp_hit = by_name.get(_norm_name(p.get("name")))
+                if sp_hit is not None:
                     _fill_or_conflict(
-                        p, "spec_range", sp, p.get("name"), page_no, findings, stats
+                        p, "spec_range", sp_hit, p.get("name"), page_no, findings, stats
                     )
             for m in step.get("measurements", []) or []:
                 for col, v in (m.get("values") or {}).items():
                     if not isinstance(v, dict):
                         continue
-                    sp = by_name.get(_norm_name(col))
-                    if sp is not None:
+                    sp_hit = by_name.get(_norm_name(col))
+                    if sp_hit is not None:
                         _fill_or_conflict(
-                            v, "spec", sp, col, page_no, findings, stats
+                            v, "spec", sp_hit, col, page_no, findings, stats
                         )
     return {"findings": findings, "stats": stats}

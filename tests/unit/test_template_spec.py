@@ -11,7 +11,7 @@ import fitz
 import pytest
 
 from core.rules.base import _normalize_pages
-from core.template_spec import backfill_specs, page_quality, probe_dir, store
+from core.template_spec import backfill_specs, page_quality, probe_dir
 from core.template_spec.extract import _validate_spec, extract_page_specs
 from core.template_spec.store import (
     get_confirmed_specs,

@@ -12,6 +12,39 @@
 > 误插已定版节，本轮移回此处（结构修复：正文不改，标题按机检形态补批号，
 > 延续第四十五批之后的计数）。
 
+### 前端打磨与发布链收尾（Round 146 第五十批，2026-12-04）
+
+> 停止工程扩张、转运营前的最后一批：TKB 确认页接入设计系统（获奖级
+> 品质自检），打包/类型修复入册，TKB 真实匹配探针如实判读。
+> **未放宽任何业务阈值**。
+
+- **TKB 确认页打磨（`templates/template-specs.html`）**：此前是全站唯一
+  未接入设计系统的页面 —— `.app-header` 等类全仓无定义、颜色走未定义
+  CSS 变量兜底硬编码。重写为与 report/review 同构的 sticky 顶栏 + 面包屑；
+  颜色/圆角/动效全部走 design-tokens；长列表滚动区 + 粘性表头（数百条
+  规格逐条确认时表头不丢）；状态徽章药丸化按 token 着色、确认/停用按钮
+  hover/press/focus-ring 微交互；关键参数星标琥珀色；双栏断点 1240px
+  （两表都放得下才并排，更窄纵向堆叠保证操作按钮不藏横向滚动）+
+  reduced-motion 降级。JS 类名钩子与全部 id 零改动。
+- **全局排印细节（`static/design-tokens.css`）**：body 字体平滑 +
+  选区色走 primary token；Tailwind 再生 app.css（20.4KB，量级不变）。
+- **验证**：定向机检 93/93 绿（template_spec / r117 动效纪律 / 部署文档
+  量级 / innerHTML 转义 / esc 单一真值 / findings-map）；浏览器实测
+  两轮 PASS（顶栏/列表/徽章/行选过滤/状态过滤/空态/960px 堆叠无溢出，
+  控制台零报错）。
+- **打包与类型修复入册**：`pbc-server.spec` excludes 补 docling/torch
+  （修 hook-torch 崩溃）；`core/template_spec/inject.py` 循环变量改名
+  消 mypy Optional 冲突；测试删未用导入。ruff/mypy 0 错。
+- **TKB 真实匹配探针（如实判读，不掩盖）**：29 份模板 2498 条规格
+  抽取完成，但与现有真实批记录的 page_info.file_code+version 键
+  **命中 0** —— 空白模板与已填写记录属不同文件编号系列，是**语料覆盖
+  缺口**而非匹配代码缺陷（合成校准 label-by-construction 已证匹配/回填
+  链路正确）。TKB 闭环点火需补齐对应系列的空白模板或已填写记录。
+- **发布链**：上一轮重建 rc=0、冻结 e2e 29/29、覆盖 4/4、llm_audit 3/3、
+  便携包 205.4MB 重打、变异 7 脚本 50/50 CAUGHT、门禁首跑 13/16
+  （lint/mypy 已修，worktree_clean 挂本提交）。本批前端改动属入包源，
+  提交后重建复验与门禁结果见本轮 devlogs 报告。
+
 ### 模板规格知识库（Round 145 第四十九批，2026-12-04）
 
 > 用真实空白批记录模板建「模板规格知识库」，破标注死胡同：从岗位操作
