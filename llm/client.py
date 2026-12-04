@@ -17,7 +17,7 @@ import json
 import logging
 import re
 import time
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from config import config, dev_config_credential_hint
 from llm.adapters import get_adapter
@@ -266,7 +266,9 @@ class LLMClient:
         在 `_chat_result_attempt`。每跳的 llm_call_audit 自动带各自
         client.provider（实例属性）。
         """
-        kwargs = dict(
+        # 异构 kwargs 转发：值类型各异（int/float/dict/回调），显式 Any 口径；
+        # 类型安全由 _chat_result_attempt 的签名在调用点保证。
+        kwargs: dict[str, Any] = dict(
             max_tokens=max_tokens, temperature=temperature, retries=retries,
             timeout=timeout, audit_ctx=audit_ctx,
             response_format=response_format, on_call_start=on_call_start,

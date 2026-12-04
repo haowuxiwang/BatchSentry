@@ -72,7 +72,7 @@ class TestVerdictLabels:
 
     def test_sheet_label_beats_ui_on_same_finding(self):
         f1 = _f(1)
-        cal = build([f1], {"J1|1": {"判定": "tp"}}, [_v(10, f1, "rejected")])
+        cal = build([f1], {"1#1": {"判定": "tp"}}, [_v(10, f1, "rejected")])
         b = cal["per_rule"]["date_year_outlier"]
         assert (b["tp"], b["fp"]) == (1, 0)
         assert cal["arbitration_overrides"] == []
@@ -103,7 +103,7 @@ class TestArbitration:
         f1 = _f(1, desc="日期年份异常 甲")
         f2 = _f(2, desc="日期年份异常 乙")
         assert structured_fingerprint(f1) == structured_fingerprint(f2)
-        cal = build([f1, f2], {"J1|1": {"判定": "fp"}}, [_v(10, f2, "confirmed")])
+        cal = build([f1, f2], {"1#1": {"判定": "fp"}}, [_v(10, f2, "confirmed")])
         b = cal["per_rule"]["date_year_outlier"]
         assert (b["tp"], b["fp"]) == (0, 2), "人工仲裁必须胜出"
         assert len(cal["arbitration_overrides"]) == 1
@@ -116,7 +116,7 @@ class TestArbitration:
         f2 = _f(2, desc="乙")
         f3 = _f(3, desc="丙")
         cal = build([f1, f2, f3],
-                    {"J1|1": {"判定": "tp"}, "J1|2": {"判定": "fp"}},
+                    {"1#1": {"判定": "tp"}, "1#2": {"判定": "fp"}},
                     [_v(10, f3, "confirmed")])
         b = cal["per_rule"]["date_year_outlier"]
         assert (b["tp"], b["fp"]) == (2, 1), "仲裁自相矛盾时不得传播"
@@ -128,7 +128,7 @@ class TestArbitration:
         f1 = _f(1, desc="甲", job_id="J1")
         f2 = _f(1, desc="乙", job_id="J2")
         assert structured_fingerprint(f1) == structured_fingerprint(f2)
-        cal = build([f1, f2], {"J1|1": {"判定": "fp"}},
+        cal = build([f1, f2], {"1#1": {"判定": "fp"}},
                     [_v(10, f2, "confirmed", job_id="J2")])
         b = cal["per_rule"]["date_year_outlier"]
         assert (b["tp"], b["fp"]) == (1, 1), "跨 job 仲裁污染"
@@ -139,7 +139,7 @@ class TestArbitration:
         # 不被 xlsx 覆盖，且计入 verdicts_applied。
         f1 = _f(1, desc="甲")
         f2 = _f(2, desc="乙")
-        cal = build([f1, f2], {"J1|1": {"判定": "fp"}},
+        cal = build([f1, f2], {"1#1": {"判定": "fp"}},
                     [_v(10, f2, "confirmed", origin="arbitration")])
         b = cal["per_rule"]["date_year_outlier"]
         assert (b["tp"], b["fp"]) == (1, 1)
@@ -152,7 +152,7 @@ class TestArbitration:
         fp_v1 = structured_fingerprint(f1)
         fp_v2 = "fp-v2:" + fp_v1.split(":", 1)[1]
         # fp-v2 的仲裁标签不得影响 fp-v1 的 UI 裁决
-        cal = build([f1, f2], {"J1|1": {"判定": "fp"}},
+        cal = build([f1, f2], {"1#1": {"判定": "fp"}},
                     [_v(10, f2, "confirmed", fp=fp_v1)])
         assert cal["arbitration_overrides"][0]["fingerprint"] == fp_v1
         cal2 = build([f1, f2], {}, [_v(10, f2, "confirmed", fp=fp_v2)])
@@ -191,7 +191,7 @@ class TestFailClosed:
     def test_main_db_missing_table_exits_2(self, tmp_path, capsys):
         findings = [_f(1)]
         fp = _write_findings(tmp_path / "f.json", findings)
-        sheet = _write_sheet(tmp_path / "s.csv", [("J1|1", "tp")])
+        sheet = _write_sheet(tmp_path / "s.csv", [("1#1", "tp")])
         db = tmp_path / "empty.db"
         sqlite3.connect(str(db)).close()
         out = tmp_path / "cal.json"
@@ -268,7 +268,7 @@ class TestPrivacy:
     def test_snapshot_contains_no_raw_text(self):
         f1 = _f(1, desc="批号X 日期异常")
         f2 = _f(2, desc="批号Y 日期异常")
-        cal = build([f1, f2], {"J1|1": {"判定": "fp"}}, [_v(10, f2, "confirmed")])
+        cal = build([f1, f2], {"1#1": {"判定": "fp"}}, [_v(10, f2, "confirmed")])
         s = json.dumps(cal, ensure_ascii=False)
         assert "批号X" not in s and "批号Y" not in s
         assert "日期异常" not in s

@@ -547,7 +547,7 @@ def render_page_links(text: str, job_id: str) -> str:
     escaped = _escape(str(text))
     # Step 1.5 (W2): 规则描述含 **强调**（markdown 子集，如 core/blank_form.py）。
     # 转义后包 <strong> —— 与 JS PbcFindingsMap.renderBold 同口径（机检 parity）。
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", str(escaped))
+    bolded = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", str(escaped))
     # Step 2: insert clickable links on the escaped text
     # UX P1-1: 去掉 target="_blank" — Electron 中 target=_blank 会经
     # setWindowOpenHandler 把 http(s) 交给系统浏览器打开（跳出应用，
@@ -558,7 +558,7 @@ def render_page_links(text: str, job_id: str) -> str:
             f'<a href="/jobs/{job_id}/review?page={page}" '
             f'class="page-link">第{page}页</a>'
         )
-    return Markup(re.sub(r"第(\d+)页", repl, escaped))
+    return Markup(re.sub(r"第(\d+)页", repl, bolded))
 
 
 templates.env.filters["render_page_links"] = render_page_links

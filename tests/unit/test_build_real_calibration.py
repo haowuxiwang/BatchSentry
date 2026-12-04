@@ -22,6 +22,19 @@ def _sheet(fs, verdicts):
     return {uid: {"判定": v} for uid, v in zip(assign_uids(fs), verdicts)}
 
 
+def _write_findings(path, findings):
+    """落盘 findings JSON（verdicts 测试复用），返回路径。"""
+    path.write_text(json.dumps(findings, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _write_sheet(path, rows):
+    """落盘两列标注表 csv（finding_uid,判定；load_sheet 口径），返回路径。"""
+    lines = ["finding_uid,判定"] + [f"{uid},{v}" for uid, v in rows]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 def test_precision_and_insufficient_small_n():
     fs = [_rule(i=i) for i in range(1, 5)]
     cal = brc.build(fs, _sheet(fs, ["正确", "正确", "正确", "误报"]))

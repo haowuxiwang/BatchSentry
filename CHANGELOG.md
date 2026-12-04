@@ -79,6 +79,32 @@
   均待用户跑；本批只是静态迁移 + 披露，不构成「1.8 已验证」的宣称。
   在跑的 dev server 仍持有启动时的旧配置，须重启后才生效（用户操作）。
 
+### 执行侧验收首批修复（Round 142，2026-12-04）
+
+> **阶段④ T4-5 执行侧验收开跑**（工作区已信任，本轮起测试/门禁/变异/打包
+> 由 agent 实际执行，不再只是静态落码）。首次完整门禁 13 PASS / 3 FAIL，
+> 逐一定位后最小修复：
+
+- **测试收集中断（潜伏自 Round 139）**：`test_real_calibration_verdicts.py`
+  import 的 `_write_findings/_write_sheet` 在 `test_build_real_calibration.py`
+  里**从未存在**（该文件 d2733d0 新建时即缺）⇒ 全套件收集阶段 ImportError
+  中断（0 passed 假象）。已补两个 helper（JSON 落盘 / 两列 csv，口径与
+  `load_sheet` 一致）。
+- **verdicts 测试 sheet 键格式错（Round 141 引入）**：8 处用 `J1|1`
+  （job|id），而 `assign_uids` 真实口径是 `页#页内序号`（`1#1`）⇒ 标注行
+  永不命中、6 例全落 UI 分支假红。已改键为真实口径；**builder 的仲裁隔离
+  逻辑（Round 141 F4/F5）经复核正确，未动产品代码**。
+- **mypy 16 条类型错误清零**（types_clean 门禁项）：
+  `llm/client.py` 异构 kwargs 显式 `dict[str, Any]`（类型安全由被调签名
+  保证）；`vision_gate.py` verdicts 循环变量改名 `fv`（消除与上文 dict
+  循环变量的 Optional 冲突）；`api/report.py` 保障节调用点显式判 None
+  （与 has_assurance 同条件赋值，语义等价）；`main.py` render_page_links
+  bold 步骤用新变量（str 不再赋回 Markup 名）。均为类型层修复，行为不变。
+- **验证**：mypy 0 错；两个校准测试文件 34/34 绿；PII 复扫 CLEAN
+  （39 键 / 572 文件 / 0 命中）。
+- **仍红（预期，非代码缺陷）**：`artifact_freshness` —— 产物还是 1.2.3
+  旧版，待本轮重新打包后消除。凭据 401 / 1.8 连通性仍待用户换新 key。
+
 ### 裁决回流自动化 + prompt v8 + 校准防篡改门禁（Round 140，2026-12-03）
 
 > **阶段②③代码批次**（TODO §0.2 T2-1 / T2-5、T3-1~T3-7；拍板记录见 TODO §0.2 末）。

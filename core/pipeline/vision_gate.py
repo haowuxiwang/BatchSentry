@@ -157,22 +157,22 @@ async def _run_vision_gate(db, job_id: str, findings: list[dict]) -> None:
             continue
         checked_pages.append(pg)
         for v in result.verdicts:
-            f = owner.get(v.key)
-            if f is None:
+            fv = owner.get(v.key)
+            if fv is None:
                 continue
             if v.status == AGREE:
                 counts["agree"] += 1
             elif v.status == DISAGREE:
                 counts["disagree"] += 1
-                f["severity"] = "info"
-                f["guard_reason"] = (
+                fv["severity"] = "info"
+                fv["guard_reason"] = (
                     f"视觉互证不一致（OCR={v.ocr_value} 视觉={v.visual_value}）"
                     f"⇒ 待人工核对，不采信任何一方"
                 )
             elif v.status == UNREADABLE:
                 counts["unreadable"] += 1
-                f["severity"] = "info"
-                f["guard_reason"] = (
+                fv["severity"] = "info"
+                fv["guard_reason"] = (
                     "视觉未读出⇒待人工核对（不得据此判定 OCR 正确）"
                 )
 

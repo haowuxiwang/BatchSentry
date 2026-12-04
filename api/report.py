@@ -823,7 +823,9 @@ def _generate_markdown(job: dict, findings: list[dict], total_pages: int,
         _append_manual_check_section(lines, manual_check, esc)
 
     # N2：复核保障分层 + 绿色通过清单（导出件不得丢失复核页的分层口径）
-    if has_assurance:
+    # 显式判 None 而非 has_assurance：两者同条件赋值（L680-681），语义等价，
+    # 但让类型收窄对静态检查可见。
+    if a_counts is not None and src_tiers is not None:
         _append_assurance_section(lines, a_counts, src_tiers, auto_items, esc)
 
     # 门禁 2（OCR 金标发布门禁）：豁免页清单 — 人工已核对原图的 OCR
