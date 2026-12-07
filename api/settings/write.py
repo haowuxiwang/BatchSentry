@@ -76,6 +76,7 @@ _STATIC_FIELDS = {
     "feishu_open_id": "feishu_open_id",
     "feishu_mobile": "feishu_mobile",
     "feishu_events": "feishu_events",
+    "feishu_review_base_url": "feishu_review_base_url",
 }
 
 
@@ -201,6 +202,21 @@ def _build_env_updates(
                 continue
             env_updates[env_key] = mode
             mem_updates[field] = mode
+            continue
+        # 复核页基础地址：仅展示链接（卡片按钮），服务端不 fetch ⇒ 不走
+        # validate_external_url（它拒环回，而本机地址正是默认场景）。
+        # 只挡非 http(s) 协议（javascript: 等垃圾值进卡片）。空串 = 清空
+        # 回退本机地址。注意 env_key 为小写，不会命中 *_BASE_URL SSRF 检查。
+        if field == "feishu_review_base_url":
+            url = str(value).strip()
+            if url and not url.startswith(("http://", "https://")):
+                errors.append(
+                    f"invalid feishu_review_base_url: {value!r} "
+                    "(must start with http:// or https://)"
+                )
+                continue
+            env_updates[env_key] = url
+            mem_updates[field] = url
             continue
         # 飞书事件白名单校验
         if field == "feishu_events":
@@ -333,6 +349,11 @@ def _build_env_updates(
                 env_updates[env_key] = ""
                 mem_updates[field] = ""
                 continue
+            # ② app_secret 落盘加密（P3）：config.json/os.environ 只存
+            # 密文，load_feishu_config 读取时解密。非 Windows 原样返回。
+            if field == "feishu_app_secret" and str_val:
+                from core.secret_store import protect
+                str_val = protect(str_val)
             env_updates[env_key] = str_val
         mem_updates[field] = value
 

@@ -907,6 +907,60 @@ class TestFeishuNotifySettings:
         assert config.load_feishu_config()["webhook_url"] == "https://open.feishu.cn/open-apis/bot/v2/hook/keepme"
 
     @pytest.mark.asyncio
+    async def test_review_base_url_roundtrip_and_clear(self, settings_client):
+        """① 复核页基础地址：写入 → 明文回显 → 空串清空（回退本机）。"""
+        import config
+        r = await settings_client.post("/api/settings", json={
+            "feishu_review_base_url": "http://192.168.1.5:9000/",
+        })
+        assert r.json().get("updated") == 1
+        assert config.load_feishu_config()["review_base_url"] == "http://192.168.1.5:9000/"
+        got = (await settings_client.get("/api/settings")).json()["feishu"]
+        assert got["review_base_url"] == "http://192.168.1.5:9000/"
+        r = await settings_client.post("/api/settings", json={
+            "feishu_review_base_url": "",
+        })
+        assert r.json().get("updated") == 1
+        assert config.load_feishu_config()["review_base_url"] == ""
+
+    @pytest.mark.asyncio
+    async def test_review_base_url_loopback_allowed(self, settings_client):
+        """仅展示链接不走 SSRF 校验：环回地址是合法默认场景。"""
+        r = await settings_client.post("/api/settings", json={
+            "feishu_review_base_url": "http://127.0.0.1:8000",
+        })
+        assert r.json().get("updated") == 1
+
+    @pytest.mark.asyncio
+    async def test_review_base_url_bad_scheme_rejected(self, settings_client):
+        """非 http(s) 协议（javascript: 等）拒绝写入。"""
+        r = await settings_client.post("/api/settings", json={
+            "feishu_review_base_url": "javascript:alert(1)",
+        })
+        assert r.status_code == 400
+        errors = r.json()["detail"]["errors"]
+        assert any("feishu_review_base_url" in e for e in errors)
+
+    @pytest.mark.asyncio
+    async def test_app_secret_encrypted_at_rest(self, settings_client, tmp_path):
+        """② app_secret 落盘加密：磁盘只存密文，读取解密，GET 脱敏明文。"""
+        import json
+        import sys
+        import config
+        r = await settings_client.post("/api/settings", json={
+            "feishu_app_secret": "app-secret-xyz",
+        })
+        assert r.json().get("updated") == 1
+        on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+        if sys.platform == "win32":
+            assert on_disk["feishu_app_secret"].startswith("enc:dpapi:")
+            assert "app-secret-xyz" not in on_disk["feishu_app_secret"]
+        assert config.load_feishu_config()["app_secret"] == "app-secret-xyz"
+        got = (await settings_client.get("/api/settings")).json()["feishu"]
+        assert got["app_secret"] != "app-secret-xyz"
+        assert "*" in got["app_secret"]
+
+    @pytest.mark.asyncio
     async def test_test_feishu_success(self, settings_client):
         """测试消息端点：mock webhook 返回 code=0 → ok=True + audit_log 留痕。"""
         with unittest.mock.patch("core.notify.requests.post") as m:

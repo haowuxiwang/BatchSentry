@@ -130,6 +130,13 @@ def sign_payload(secret: str, timestamp: int) -> str:
     return base64.b64encode(hmac_code).decode("utf-8")
 
 
+_STATUS_ZH = {
+    "review": "分析完成，已生成报告",
+    "partial_review": "部分完成（有失败页）",
+    "error": "处理失败",
+}
+
+
 def build_text_message(
     filename: str,
     status: str,
@@ -143,11 +150,7 @@ def build_text_message(
     The message header always contains the keyword so group keyword rules
     (if configured by the user) never block delivery.
     """
-    status_zh = {
-        "review": "分析完成，已生成报告",
-        "partial_review": "部分完成（有失败页）",
-        "error": "处理失败",
-    }.get(status, status)
+    status_zh = _STATUS_ZH.get(status, status)
     lines = [
         f"【{_KEYWORD}】批生产记录{status_zh}",
         f"文件：{filename or '(未知)'}",
@@ -175,6 +178,90 @@ def build_text_message(
             "utf-8", errors="ignore"
         ) + "…(截断)"
         payload["content"]["text"] = text
+    return payload
+
+
+def _review_url(job_id: str, cfg: dict) -> str:
+    """复核页链接（卡片按钮跳转用）。
+
+    配置 feishu_review_base_url 优先；空则回退本机服务地址。该 URL 只
+    展示给群成员点击，服务端绝不 fetch —— 不走 validate_external_url
+    （它默认拒环回，而本机地址正是默认场景）。
+    """
+    base = (cfg.get("review_base_url") or "").strip().rstrip("/")
+    if not base:
+        from config import config
+        base = f"http://127.0.0.1:{config['app'].port}"
+    return f"{base}/jobs/{job_id}/review"
+
+
+def build_card_message(
+    filename: str,
+    status: str,
+    total_pages: int,
+    findings: dict | None = None,
+    error_message: str = "",
+    review_url: str = "",
+) -> dict:
+    """Build a Feishu interactive card (webhook channel).
+
+    字段语义与 build_text_message 一致，另附「打开复核页」按钮。
+    标题与正文首行都含关键词【BatchSentry】——群关键词校验双保险。
+    整体 JSON 受 20KB 硬限（_MAX_PAYLOAD_BYTES），超限截断正文摘要。
+    """
+    status_zh = _STATUS_ZH.get(status, status)
+    title = f"【{_KEYWORD}】批生产记录{status_zh}"
+    template = {
+        "error": "red", "review": "green", "partial_review": "orange",
+    }.get(status, "grey")
+    lines = [f"**{title}**", f"文件：{filename[:200] or '(未知)'}"]
+    if status != "error":
+        lines.append(f"页数：{total_pages} 页")
+        if findings:
+            lines.append(
+                "发现：{} {} / {} {} / {} {}".format(
+                    findings.get("critical", 0),
+                    zh_severity("critical"),
+                    findings.get("warning", 0),
+                    zh_severity("warning"),
+                    findings.get("info", 0),
+                    zh_severity("info"),
+                )
+            )
+    else:
+        lines.append(f"错误：{error_message[:500] or '(无详细信息)'}")
+    elements: list[dict[str, Any]] = [
+        {"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}}
+    ]
+    # 按钮 URL 长度护栏：异常超长配置值不进卡片（避免挤爆 20KB 限额）
+    if review_url and len(review_url.encode("utf-8")) <= 2048:
+        elements.append({
+            "tag": "action",
+            "actions": [{
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": "打开复核页"},
+                "url": review_url,
+                "type": "primary",
+            }],
+        })
+    payload: dict[str, Any] = {
+        "msg_type": "interactive",
+        "card": {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": template,
+            },
+            "elements": elements,
+        },
+    }
+    # 20KB 是请求体硬限制（含 JSON 结构开销）；超限时只截断正文摘要，
+    # 标题/按钮保留（正常输入下 filename≤200 字 + error≤500 字远不会触发）
+    if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > _MAX_PAYLOAD_BYTES - 256:
+        content = elements[0]["text"]["content"]
+        elements[0]["text"]["content"] = content.encode("utf-8")[
+            :_MAX_PAYLOAD_BYTES - 1024
+        ].decode("utf-8", errors="ignore") + "…(截断)"
     return payload
 
 
@@ -486,19 +573,24 @@ async def _notify_job_locked(job_id: str, status: str, cfg: dict) -> None:
             findings = {}
             for f in await cursor.fetchall():
                 findings[f["severity"]] = f["cnt"]
-        payload = build_text_message(filename, status, total_pages, findings, error_message)
         mode = cfg.get("mode", "webhook")
         if mode == "app_bot":
-            text = payload["content"]["text"]
+            # app_bot 通道保持纯文本（卡片未在该通道实测，不贸然切换）
+            payload = build_text_message(filename, status, total_pages, findings, error_message)
             ok, detail = await asyncio.to_thread(
                 _post_app_bot_sync,
                 cfg["app_id"],
                 cfg["app_secret"],
                 cfg["open_id"],
                 cfg["mobile"],
-                text,
+                payload["content"]["text"],
             )
         else:
+            # webhook 通道升级为交互卡片：摘要 + 复核页按钮
+            payload = build_card_message(
+                filename, status, total_pages, findings, error_message,
+                review_url=_review_url(job_id, cfg),
+            )
             ok, detail = await asyncio.to_thread(
                 _post_sync, cfg["webhook_url"], payload, cfg["secret"]
             )

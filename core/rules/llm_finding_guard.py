@@ -93,8 +93,12 @@ from core.rules.llm_guard_checks import (
     _check_name_variant_claim,
     _check_speculative,
     _is_cross_midnight_clock_claim,
+    check_anomaly_checkbox_claim,
     check_batch_subbatch_claim,
+    check_label_row_filled_claim,
     check_na_value_claim,
+    check_sig_covered_blank_rows,
+    check_tail_date_claim,
     check_trailing_blank_rows,
     handwritten_caveat_clause,
     hedge_signature_name_claim,
@@ -340,14 +344,21 @@ def review_llm_findings(
             # 只在"整段文案都在说有效期"时抑制 —— 复合文案里的真缺陷不能连坐。
             reason = _validity_interval_contradiction(f)
         if reason is None:
-            # ⑤ B12-4：**N/A 与划线行不是"缺失"**。
+            # ⑤ B12-4 / E3：**N/A 与划线行不是"缺失"**。
             #    - 字段值在原页写的是 n/a/无/不适用 ⇒ "内容为空"被同页结构化值反证；
-            #    - "多行空白数据行"若空白行只在表格末尾 ⇒ 印刷表单的未用行。
+            #    - "多行空白数据行"若空白行只在表格末尾 ⇒ 印刷表单的未用行；
+            #    - E3 四判据（原页无 N/A 字符串时的形态证据）：勾「无异常」、
+            #      签名 rowspan 覆盖的末尾空白行、收尾行日期=页头生产日期、
+            #      标签行签名日期齐全。全部 fail-open：无机器证据不抑制。
             #    判据在 `core.rules.llm_guard_checks`（结构化/原文是唯一事实源，
             #    不按描述关键词猜）。划线行的结构化标记 `struck`（prompt v7）
             #    在有数据后同样走这里。
             reason = check_na_value_claim(f, structured) \
                 or check_trailing_blank_rows(f, raw_html, structured) \
+                or check_anomaly_checkbox_claim(f, raw_html) \
+                or check_sig_covered_blank_rows(f, raw_html) \
+                or check_tail_date_claim(f, raw_html) \
+                or check_label_row_filled_claim(f, raw_html) \
                 or check_batch_subbatch_claim(f, structured_by_page)
         _l3_down = None
         if (
@@ -544,6 +555,15 @@ def _layer_of(reason: str) -> str:
         return "L3-validity-interval"
     if "N/A = 本栏不适用" in reason:
         return "L1-na-value"
+    # E3 四判据（注意顺序：收尾日期理由里也含"签名栏跨行覆盖"，须先判）
+    if "已勾选「无」" in reason:
+        return "L1-anomaly-checkbox"
+    if "收尾签署日期" in reason:
+        return "L3-tail-date"
+    if "签名栏跨行覆盖" in reason:
+        return "L1-sig-covered-blank-rows"
+    if "签名与日期均已填写" in reason:
+        return "L1-label-row-filled"
     if "印刷表单固定行数" in reason or "抽取层标记 struck" in reason:
         return "L1-struck-or-blank-rows"
     if "同一主批号" in reason or "结构兼容" in reason:

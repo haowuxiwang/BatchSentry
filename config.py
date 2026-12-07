@@ -387,6 +387,9 @@ _FEISHU_DEFAULTS: dict = {
     "open_id": "",            # receiver open_id (app-scoped, ou_ prefix)
     "mobile": "",             # receiver mobile (optional helper to resolve open_id)
     "events": ["review", "partial_review", "error"],
+    # 复核页基础地址（卡片按钮跳转用，仅展示不 fetch）。空 = 回退本机
+    # http://127.0.0.1:{app.port}；局域网共享复核时填可访问的主机地址。
+    "review_base_url": "",
 }
 
 
@@ -427,9 +430,12 @@ def load_feishu_config() -> dict:
     out["webhook_url"] = str(data.get("feishu_webhook_url", "")).strip()
     out["secret"] = str(data.get("feishu_secret", "")).strip()
     out["app_id"] = str(data.get("feishu_app_id", "")).strip()
-    out["app_secret"] = str(data.get("feishu_app_secret", "")).strip()
+    # ② 落盘加密（P3）：密文在此解密；存量明文前缀感知原样返回
+    from core.secret_store import unprotect
+    out["app_secret"] = unprotect(str(data.get("feishu_app_secret", "")).strip())
     out["open_id"] = str(data.get("feishu_open_id", "")).strip()
     out["mobile"] = str(data.get("feishu_mobile", "")).strip()
+    out["review_base_url"] = str(data.get("feishu_review_base_url", "")).strip()
     events = data.get("feishu_events")
     # 对抗审查：feishu_events 理论上应是逗号分隔字符串；若 config.json
     # 被手改/旧版写入成 list/bool，str() 会把它变成 "['a', 'b']" 之类的
@@ -441,6 +447,16 @@ def load_feishu_config() -> dict:
         if parsed_events:
             out["events"] = parsed_events
     return out
+
+
+def migrate_feishu_app_secret() -> bool:
+    """一次性迁移：存量明文 feishu_app_secret → DPAPI 密文（幂等、原子写）。
+
+    实现在叶子模块 ``core.secret_store.migrate_json_secret``；启动时调用。
+    """
+    from core.secret_store import migrate_json_secret
+    return migrate_json_secret(_config_path(), "feishu_app_secret",
+                               env_key="feishu_app_secret")
 
 
 # ============================================================

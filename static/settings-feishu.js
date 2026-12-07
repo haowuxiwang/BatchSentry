@@ -63,6 +63,8 @@
     }
     if (openIdEl) openIdEl.value = f.open_id || "";
     if (mobileEl) mobileEl.value = f.mobile || "";
+    const reviewBaseEl = document.getElementById("feishu-review-base-url");
+    if (reviewBaseEl) reviewBaseEl.value = f.review_base_url || "";
     const eventsEl = document.getElementById("feishu-events");
     if (!eventsEl) return;
     eventsEl.innerHTML = "";
@@ -140,6 +142,11 @@
     }
     if (mobileEl && mobileEl.value.trim()) {
       body.feishu_mobile = mobileEl.value.trim();
+    }
+    // 复核页基础地址：非敏感字段，空串也提交（= 清空回退本机地址）
+    const reviewBaseEl = document.getElementById("feishu-review-base-url");
+    if (reviewBaseEl) {
+      body.feishu_review_base_url = reviewBaseEl.value.trim();
     }
     // P1 修复：新增 provider 注册随飞书保存一并提交（同 OCR 保存）
     if (S.state.pendingAdds.size > 0) {

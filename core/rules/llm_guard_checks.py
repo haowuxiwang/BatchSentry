@@ -412,6 +412,294 @@ def check_trailing_blank_rows(f: dict, raw_html: str | None,
     return None
 
 
+# ── E3：N/A 划线约定的四个证据型判据（全部 fail-open）─────────────────
+#
+# 实测 job 3a1b6095 五条 rejected 误报（p7/p17/p22/p27/p36）：原页既无 N/A
+# 字符串、结构化也无 struck 标记 —— 上面两条判据够不着。这些页的"不适用/
+# 未用"约定证据在**表格形态**里：勾选状态、签名栏 rowspan 跨行覆盖、收尾行
+# 日期与页头一致、标签行签名日期齐全。每条判据只认机器事实；证据缺失一律
+# 保留（p27「□有/□无」双未勾即反例：无证据 ⇒ 不抑制）。
+
+#: 异常现象栏的字段名（勾「无异常」时这些栏留白属正常填写）。
+_ANOMALY_FIELD_RE = re.compile(r"异常现象|发现问题|报告人|处理措施|处理人")
+#: 「☐ 有 / ☑ 无」：**已勾选「无」**（容空白；双未勾/勾「有」不算）。
+_CHECKED_NO_RE = re.compile(
+    r"[☐□]\s*有\s*[/／]\s*[☑☒✓✔]\s*无|[☑☒✓✔]\s*无\s*[/／]\s*[☐□]\s*有"
+)
+
+
+def check_anomaly_checkbox_claim(f: dict, raw_html: str | None) -> str | None:
+    """「异常现象栏空白」断言，被同表「有无异常」勾选状态反证 ⇒ 抑制。
+
+    实测 p7：同表上一行「生产有无异常 ☐ 有 / ☑ 无」勾的是「无」——
+    无异常时报告人/处理措施/处理人自然不填，留白是**正确填写**。
+    只认"已勾无"的机器形态；双未勾（实测 p27「□有/□无」）⇒ 无证据，
+    保留待人工（fail-open）。
+    """
+    from core.blank_column import _TABLE_RE
+
+    if not isinstance(f, dict) or str(f.get("source") or "") not in LLM_SOURCES:
+        return None
+    text = _finding_text(f)
+    if not _EMPTY_FIELD_CLAIM_RE.search(text):
+        return None
+    fields = set(_ANOMALY_FIELD_RE.findall(text))
+    if not fields:
+        return None
+    for table in _TABLE_RE.findall(str(raw_html or "")):
+        if not _CHECKED_NO_RE.search(table):
+            continue
+        if any(k in table for k in fields):
+            return (
+                "同表「生产有无异常」已勾选「无」⇒ 无异常时异常现象栏"
+                "（发现问题/报告人/处理措施/处理人）留白属正常填写，不构成记录缺失"
+            )
+    return None
+
+
+#: 签名列的表头名（精确匹配，避免把正文里的「操作者 xxx」当表头）。
+_SIG_COL_NAMES = frozenset({"操作者", "复核者", "操作人", "复核人", "签名"})
+#: 完整日期（2025.01.21 / 2025年01月21日 / 2025-1-21）。
+_DATE_FULL_RE = re.compile(r"\d{4}\s*[./\-年]\s*\d{1,2}\s*[./\-月]\s*\d{1,2}\s*日?")
+#: 日期三元组（归一比对用）。
+_DATE_TRIPLE_RE = re.compile(r"(\d{4})\s*[./\-年]\s*(\d{1,2})\s*[./\-月]\s*(\d{1,2})")
+#: 页头生产日期。
+_PROD_DATE_RE = re.compile(
+    r"生产日期[：:]\s*(\d{4})\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?"
+)
+
+
+def _span_grid(table_html: str) -> list[list[tuple[str, int, bool]]]:
+    """与 ``blank_column._grid`` 同形展开，但每格带**来源行号**与 colspan 标记。
+
+    来源行号用于区分"本行新填的内容"与"上方 rowspan 的延续"——空白行的
+    签名格是 rowspan 延续（不是本行内容），序号列同理；不区分就无法正确
+    判断"整行空白"（实测 p22 空白行展开后带着签名与序号文本）。
+    colspan 标记用于识别"合并格汇总行"（见 ``_sig_blocks``）。
+    """
+    from core.blank_column import _CELL_RE, _ROW_RE, _SPAN_RE, _cell_text
+
+    rows: list[list[tuple[str, int, bool]]] = []
+    pending: dict[tuple[int, int], tuple[str, int, bool]] = {}
+    for r, tr in enumerate(_ROW_RE.findall(table_html)):
+        cells = _CELL_RE.findall(tr)
+        if not cells:
+            continue
+        grid: list[tuple[str, int, bool]] = []
+        col = 0
+        ci = 0
+        while ci < len(cells) or (r, col) in pending:
+            if (r, col) in pending:
+                grid.append(pending.pop((r, col)))
+                col += 1
+                continue
+            _, attrs, content = cells[ci]
+            ci += 1
+            text = _cell_text(content)
+            span = dict((k.lower(), int(v)) for k, v in _SPAN_RE.findall(attrs))
+            rs = max(1, span.get("rowspan", 1))
+            cs = max(1, span.get("colspan", 1))
+            for dc in range(cs):
+                grid.append((text, r, cs > 1))
+                for dr in range(1, rs):
+                    pending[(r + dr, col + dc)] = (text, r, cs > 1)
+            col += cs
+        rows.append(grid)
+    return rows
+
+
+def _sig_blocks(grid: list[list[tuple[str, int, bool]]]):
+    """产出 ``(签名列号, [(行号, 网格行)])`` —— 同一签名 rowspan 覆盖的数据块。
+
+    块边界由签名格的**来源行号**决定：签署行及其全部延续行属同一块；
+    遇到新的签名格（下一道工序的签名）即止。这样块后面的"工序收率计算行"
+    不会被误当成本表数据行（实测 p22：收率行在空白行之后，若按整表
+    last_filled 判"末尾"会失效）。
+
+    另一个边界（p22 实测）：签名 rowspan 可能连**合并格汇总行**（如
+    「新鲜无水甲醇批号/用量」colspan 行）一起覆盖。汇总行不是逐列数据行，
+    遇到"有合并格且本行新填内容属实质数据"的行即止；但空白/收尾行不受
+    此限（p17 收尾行的日期格本身是 colspan，仍须留在块内）。
+    """
+    for hi, row in enumerate(grid):
+        sig_cols = [i for i, (t, _o, _m) in enumerate(row) if t.strip() in _SIG_COL_NAMES]
+        if not sig_cols or sum(1 for t, _o, _m in row if t.strip()) < 2:
+            continue
+        last_col = max(sig_cols)
+        for r0 in range(hi + 1, len(grid)):
+            row0 = grid[r0]
+            if len(row0) <= last_col:
+                continue
+            cells0 = [row0[c] for c in sig_cols]
+            if not all(t.strip() for t, _o, _m in cells0):
+                continue
+            if {o for _t, o, _m in cells0} != {r0}:
+                continue  # 签名格必须在本行新签（rowspan 起点），不是延续
+            block = []
+            for r in range(r0, len(grid)):
+                rr = grid[r]
+                if len(rr) <= last_col:
+                    break
+                if not all(rr[c][1] == r0 and rr[c][0].strip() for c in sig_cols):
+                    break
+                own = _own_cells(r, rr, sig_cols)
+                merged_own = any(
+                    m for i, (_t, o, m) in enumerate(rr)
+                    if o == r and i not in sig_cols
+                )
+                if merged_own and _row_kind(own) == "filled":
+                    break  # 合并格汇总行：数据块到此为止
+                block.append((r, rr))
+            if len(block) >= 2:
+                yield sig_cols, block
+            break
+
+
+def _own_cells(row_idx: int, grid_row: list[tuple[str, int, bool]], sig_cols) -> list[str]:
+    """本行**新填写**的内容（排除签名列与上方 rowspan 的延续格）。"""
+    return [
+        t for i, (t, o, _m) in enumerate(grid_row)
+        if o == row_idx and i not in sig_cols and t.strip()
+    ]
+
+
+def _row_kind(own: list[str]) -> str:
+    """blank=整行空白（或只剩行号）；closing=仅日期+短 OCR 噪声；filled=数据行。
+
+    closing 的判据：去掉完整日期后，剩余 token 都 ≤3 字（实测噪声形态
+    「1V 5 143」「n 4」）。有长 token（真实读数/文字）⇒ 仍是数据行。
+    """
+    if not own or (len(own) == 1 and re.fullmatch(r"\d{1,3}", own[0].strip())):
+        return "blank"
+    joined = " ".join(own)
+    if _DATE_FULL_RE.search(joined):
+        rest = _DATE_FULL_RE.sub(" ", joined).split()
+        if all(len(tok) <= 3 for tok in rest):
+            return "closing"
+    return "filled"
+
+
+def check_sig_covered_blank_rows(f: dict, raw_html: str | None) -> str | None:
+    """「空白数据行」断言，被**签名栏跨行覆盖 + 末尾位置**反证 ⇒ 抑制。
+
+    实测 p22：数据表末尾 3 个空白行 + 1 个只含日期/噪声的收尾行，操作者/
+    复核者签名格 rowspan=8 一次覆盖全部 —— 签名覆盖整段数据行，空白行是
+    未用模板行。既有 ``check_trailing_blank_rows`` 把收尾行当"最后有内容
+    的行"而失效；这里用来源行号网格排除延续格，只看本行新填内容。
+    块中段出现空白行、或无签名 rowspan 覆盖 ⇒ 保留（fail-open）。
+    """
+    from core.blank_column import _TABLE_RE
+
+    if not isinstance(f, dict) or str(f.get("source") or "") not in LLM_SOURCES:
+        return None
+    if not _BLANK_ROW_CLAIM_RE.search(_finding_text(f)):
+        return None
+    for table in _TABLE_RE.findall(str(raw_html or "")):
+        for sig_cols, block in _sig_blocks(_span_grid(table)):
+            kinds = [_row_kind(_own_cells(r, row, sig_cols)) for r, row in block]
+            n_blank = kinds.count("blank")
+            if n_blank < 2 or "filled" not in kinds:
+                continue
+            last_filled = max(i for i, k in enumerate(kinds) if k == "filled")
+            if all(k == "filled" for k in kinds[:last_filled + 1]):
+                return (
+                    f"该表末尾 {n_blank} 行空白均在最后一条数据行之后，且全部被"
+                    f"签名栏跨行覆盖（一次签署覆盖整段数据行）—— 印刷表单固定行数"
+                    f"的未用行 ⇒ 不构成记录不完整"
+                )
+    return None
+
+
+def check_tail_date_claim(f: dict, raw_html: str | None) -> str | None:
+    """「末尾日期可疑/误置」断言，被页头生产日期 + 收尾行形态反证 ⇒ 抑制。
+
+    实测 p17：表末行除噪声外只有 2025.01.21 = 页头生产日期，且该行被签名
+    rowspan 覆盖 —— 它是收尾签署日期，不是误置的数据行。三重机器证据
+    （收尾行形态 + 与页头一致 + 签名覆盖）缺一不可；日期 ≠ 页头生产日期
+    ⇒ 保留（fail-open）。
+    """
+    from core.blank_column import _TABLE_RE
+
+    if not isinstance(f, dict) or str(f.get("source") or "") not in LLM_SOURCES:
+        return None
+    if str(f.get("type") or "") != "suspicious_date":
+        return None
+    text = _finding_text(f)
+    if not re.search(r"末尾|最后|数据行之后|数据行后", text):
+        return None
+    cited = {tuple(int(x) for x in m.groups()) for m in _DATE_TRIPLE_RE.finditer(text)}
+    if not cited:
+        return None
+    raw = str(raw_html or "")
+    hm = _PROD_DATE_RE.search(raw)
+    if not hm:
+        return None
+    prod = tuple(int(x) for x in hm.groups())
+    if prod not in cited:
+        return None
+    for table in _TABLE_RE.findall(raw):
+        for sig_cols, block in _sig_blocks(_span_grid(table)):
+            r, row = block[-1]
+            own = _own_cells(r, row, sig_cols)
+            if not own or _row_kind(own) != "closing":
+                continue
+            tail_dates = {
+                tuple(int(x) for x in m.groups())
+                for m in _DATE_TRIPLE_RE.finditer(" ".join(own))
+            }
+            if prod in tail_dates:
+                return (
+                    f"末尾行日期 {prod[0]:04d}.{prod[1]:02d}.{prod[2]:02d} 与页头生产日期一致，"
+                    f"该行除 OCR 噪声外无其它数据且被签名栏跨行覆盖 —— 属收尾签署日期，"
+                    f"不是误置数据 ⇒ 不构成异常"
+                )
+    return None
+
+
+#: 描述里引号内的字段标签（'…' / 「…」）。
+_QUOTED_LABEL_RE = re.compile(r"['‘「『]([^'’」』\n]{2,20})['’」』]")
+_CN_NAME_RE = re.compile(r"[一-龥]{2,4}")
+
+
+def check_label_row_filled_claim(f: dict, raw_html: str | None) -> str | None:
+    """「需确认 XX 栏是否完整」断言，被标签行签名日期齐全反证 ⇒ 抑制。
+
+    实测 p36：描述自认"存在签名和日期…日期格式正常"，却仍要求确认完整性；
+    原表「车间负责人审核/日期：」行三格为 标签|姓名|日期，签名与日期均已
+    填写。只认"标签行同时有姓名格与日期格"的机器事实；标签行缺任一 ⇒
+    保留（fail-open）。
+    """
+    from core.blank_column import _CELL_RE, _ROW_RE, _TABLE_RE, _cell_text
+
+    if not isinstance(f, dict) or str(f.get("source") or "") not in LLM_SOURCES:
+        return None
+    if str(f.get("type") or "") != "completeness":
+        return None
+    labels = [
+        lb.strip().rstrip("：:").strip()
+        for lb in _QUOTED_LABEL_RE.findall(_finding_text(f))
+    ]
+    labels = [lb for lb in labels if len(lb) >= 4]
+    if not labels:
+        return None
+    for table in _TABLE_RE.findall(str(raw_html or "")):
+        for tr in _ROW_RE.findall(table):
+            texts = [_cell_text(c[2]).strip() for c in _CELL_RE.findall(tr)]
+            for lb in labels:
+                if not any(t.rstrip("：:").strip() == lb for t in texts):
+                    continue
+                others = [t for t in texts if t.rstrip("：:").strip() != lb]
+                date_cell = next((t for t in others if _DATE_FULL_RE.search(t)), None)
+                name_cell = next((t for t in others if _CN_NAME_RE.fullmatch(t)), None)
+                if date_cell and name_cell:
+                    return (
+                        f"原表「{lb}」同行已填写签名「{name_cell}」与日期"
+                        f"「{date_cell}」，签名与日期均已填写 ⇒ 「是否完整」的疑虑"
+                        f"无缺失事实支撑"
+                    )
+    return None
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # B12-7：子批后缀 / 跨文书类型 —— 「同主批号的 -NN」不是混批
 # ═══════════════════════════════════════════════════════════════════════

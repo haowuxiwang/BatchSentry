@@ -507,6 +507,15 @@
                       class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
                     />
                   </div>
+                  <div class="flex flex-col gap-1">
+                    <label class="text-[12px] text-muted-foreground" for="feishu-review-base-url">复核页基础地址（可选，通知卡片按钮跳转；留空用本机地址，局域网共享复核时填可访问的主机地址）</label>
+                    <input
+                      type="text"
+                      id="feishu-review-base-url"
+                      placeholder="http://127.0.0.1:8000"
+                      class="rounded-md border border-border bg-background px-3 py-2 text-body focus:outline-none focus:ring-2 focus:ring-foreground/40"
+                    />
+                  </div>
                   <p class="text-[12px] text-muted-foreground leading-relaxed">
                     在飞书群「设置 → 群机器人 → 添加机器人 → 自定义机器人」创建 Webhook，
                     可选勾选签名校验。仅发送到机器人所在群。

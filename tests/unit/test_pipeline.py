@@ -957,6 +957,27 @@ class TestPipelineErrorHandling:
         )
         assert await cursor.fetchone() is not None
 
+    @pytest.mark.asyncio
+    async def test_ocr_zero_pages_notifies_error(self, pipeline_db, tmp_path):
+        """① 通知缺口修复：OCR 0 页终态失败必须触发 notify_job(error)。
+
+        此前 stage1 失败路径只写 error_message + 审计就 return，不走
+        engine 异常路径 ⇒ 最常见的失败模式永不通知。
+        """
+        job_id = await _insert_job(pipeline_db, status="pending")
+        pdf_path = str(tmp_path / "fake.pdf")
+        Path(pdf_path).write_bytes(b"%PDF-1.4 fake")
+
+        with patch(
+            "core.pipeline._get_ocr_chain",
+            return_value=[(lambda p, cb=None, job_id=None: [], "paddle")],
+        ), patch(
+            "core.notify.notify_job", new=AsyncMock()
+        ) as m_notify:
+            await run_pipeline(job_id, pdf_path)
+
+        m_notify.assert_awaited_once_with(job_id, "error")
+
 
 # ─── 4.5 双 OCR 主备切换（failover）──────────────────────────────
 

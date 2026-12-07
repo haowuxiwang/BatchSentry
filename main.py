@@ -76,6 +76,14 @@ async def lifespan(app: FastAPI):
     logger.info(f"  output_dir: {config['app'].output_dir}")
     logger.info(f"  frozen: {getattr(sys, 'frozen', False)}")
     await get_db()  # initializes schema on first connect
+    # ② 存量明文 feishu_app_secret 一次性迁移为 DPAPI 密文（P3）。
+    # 失败不阻塞启动（加密是加固，不是功能前提）。
+    try:
+        from config import migrate_feishu_app_secret
+        if migrate_feishu_app_secret():
+            logger.info("  feishu_app_secret migrated to DPAPI ciphertext")
+    except Exception as e:
+        logger.warning(f"  feishu_app_secret migration skipped: {e}")
     # 启动时恢复卡死的 job（应用上次崩溃/强杀时留下的非终态 job）。
     # 异步执行：不阻塞 lifespan yield，避免 Electron 首屏延迟。
     # 竞态防护（B7）：process_started_at = 本进程启动时刻 — 仅恢复 created_at

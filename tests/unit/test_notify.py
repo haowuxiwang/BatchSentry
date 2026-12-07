@@ -15,9 +15,11 @@ import unittest.mock as mock
 
 from core.notify import (
     build_text_message,
+    build_card_message,
     notify_job,
     sign_payload,
     _post_sync,
+    _review_url,
     _should_notify,
 )
 
@@ -913,3 +915,147 @@ class TestEdgeBranches:
                     db_mod._db = orig
 
         asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# Interactive card (webhook channel) + review-page link
+# ---------------------------------------------------------------------------
+
+class TestBuildCardMessage:
+    def test_error_card_structure(self):
+        msg = build_card_message(
+            "f.pdf", "error", 0, error_message="OCR down",
+            review_url="http://127.0.0.1:8000/jobs/j1/review",
+        )
+        assert msg["msg_type"] == "interactive"
+        card = msg["card"]
+        assert card["header"]["template"] == "red"
+        # 关键词在标题与正文首行双保险（群关键词校验）
+        assert "BatchSentry" in card["header"]["title"]["content"]
+        md = card["elements"][0]["text"]["content"]
+        assert "BatchSentry" in md
+        assert "OCR down" in md
+        assert "f.pdf" in md
+        btn = card["elements"][1]["actions"][0]
+        assert btn["tag"] == "button"
+        assert btn["url"] == "http://127.0.0.1:8000/jobs/j1/review"
+        assert btn["text"]["content"] == "打开复核页"
+
+    def test_review_card_green_with_findings(self):
+        msg = build_card_message(
+            "f.pdf", "review", 12, {"critical": 1, "warning": 2, "info": 3},
+            review_url="http://h/jobs/j/review",
+        )
+        assert msg["card"]["header"]["template"] == "green"
+        md = msg["card"]["elements"][0]["text"]["content"]
+        assert "12 页" in md
+        assert "1 " in md and "2 " in md and "3 " in md
+
+    def test_partial_review_orange(self):
+        msg = build_card_message("f.pdf", "partial_review", 3)
+        assert msg["card"]["header"]["template"] == "orange"
+
+    def test_no_review_url_no_button(self):
+        msg = build_card_message("f.pdf", "review", 1)
+        assert all(el["tag"] != "action" for el in msg["card"]["elements"])
+
+    def test_error_detail_truncated_to_500(self):
+        msg = build_card_message("f.pdf", "error", 0, error_message="x" * 5000)
+        md = msg["card"]["elements"][0]["text"]["content"]
+        assert "x" * 500 in md
+        assert "x" * 501 not in md
+
+    def test_payload_within_20kb_for_huge_inputs(self):
+        msg = build_card_message(
+            "名" * 10000, "error", 0, error_message="错" * 10000,
+            review_url="http://127.0.0.1:8000/jobs/j/review",
+        )
+        size = len(json.dumps(msg, ensure_ascii=False).encode("utf-8"))
+        assert size <= 20 * 1024
+
+    def test_overlong_review_url_drops_button(self):
+        msg = build_card_message(
+            "f.pdf", "review", 1, review_url="http://x/" + "a" * 3000,
+        )
+        assert all(el["tag"] != "action" for el in msg["card"]["elements"])
+
+
+class TestReviewUrl:
+    def test_custom_base_strips_trailing_slash(self):
+        assert _review_url("j1", {"review_base_url": "http://host:9000/"}) == \
+            "http://host:9000/jobs/j1/review"
+
+    def test_empty_falls_back_to_local_port(self):
+        from config import config
+        assert _review_url("j1", {}) == \
+            f"http://127.0.0.1:{config['app'].port}/jobs/j1/review"
+
+
+class TestWebhookCardIntegration:
+    """job 级集成：webhook 通道发交互卡片（真临时 DB + mock HTTP）。"""
+
+    def _run(self, tmp_path, extra_cfg=None):
+        import aiosqlite
+        from db.client import init_schema, migrate
+        import db.client as db_mod
+
+        db_path = tmp_path / "t_card.db"
+        cfg = tmp_path / "config.json"
+        data = {
+            "feishu_enabled": True,
+            "feishu_webhook_url": "https://open.feishu.cn/hook/abc",
+            "feishu_events": "error",
+        }
+        data.update(extra_cfg or {})
+        cfg.write_text(json.dumps(data), encoding="utf-8")
+        result = {}
+
+        async def run():
+            async with aiosqlite.connect(db_path) as conn:
+                conn.row_factory = aiosqlite.Row
+                await init_schema(conn)
+                await migrate(conn)
+                await conn.execute(
+                    "INSERT INTO jobs (id, filename, status, total_pages) "
+                    "VALUES ('job-x', 'f.pdf', 'error', 0)"
+                )
+                await conn.commit()
+                orig = db_mod._db
+                db_mod._db = conn
+                resp = mock.MagicMock(status_code=200)
+                resp.json.return_value = {"code": 0, "msg": "success"}
+                try:
+                    with mock.patch("config._config_path", return_value=cfg), \
+                            mock.patch("core.notify.requests.post", return_value=resp) as m:
+                        await notify_job("job-x", "error")
+                    result["payload"] = m.call_args.kwargs["json"]
+                    cur = await conn.execute(
+                        "SELECT detail FROM audit_log WHERE action = 'feishu_notify'"
+                    )
+                    rows = await cur.fetchall()
+                    result["audit"] = [r["detail"] for r in rows]
+                finally:
+                    db_mod._db = orig
+
+        asyncio.run(run())
+        return result
+
+    def test_webhook_sends_interactive_card(self, tmp_path):
+        result = self._run(tmp_path)
+        payload = result["payload"]
+        assert payload["msg_type"] == "interactive"
+        assert payload["card"]["header"]["template"] == "red"
+        btn = payload["card"]["elements"][1]["actions"][0]
+        # 未配置 review_base_url → 回退本机地址
+        assert btn["url"].startswith("http://127.0.0.1:")
+        assert btn["url"].endswith("/jobs/job-x/review")
+        # 审计 detail 格式不变（去重 LIKE 与既有断言依赖）
+        assert len(result["audit"]) == 1
+        assert "status=error ok=True" in result["audit"][0]
+
+    def test_webhook_card_custom_review_base(self, tmp_path):
+        result = self._run(tmp_path, {
+            "feishu_review_base_url": "http://192.168.1.5:9000/",
+        })
+        btn = result["payload"]["card"]["elements"][1]["actions"][0]
+        assert btn["url"] == "http://192.168.1.5:9000/jobs/job-x/review"

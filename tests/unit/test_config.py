@@ -6,9 +6,12 @@
 - _mask 脱敏函数
 - _settings_config_path 路径解析（dev/frozen 模式，JSON 配置文件）
 """
+import json
+import os
 import sys
 from unittest.mock import patch
 
+import pytest
 
 from config import (
     load_config,
@@ -361,6 +364,30 @@ class TestLoadFeishuConfig:
         assert cfg["webhook_url"] == "https://open.feishu.cn/hook/x"
         assert cfg["events"] == ["review", "error"]
 
+    def test_review_base_url_default_and_strip(self, tmp_path):
+        """① 复核页基础地址：缺省空串；配置值 strip 后原样保留尾斜杠。"""
+        from config import load_feishu_config
+        with patch("config._config_path", return_value=tmp_path / "nope.json"):
+            assert load_feishu_config()["review_base_url"] == ""
+        self._write(tmp_path, {
+            "feishu_review_base_url": "  http://192.168.1.5:9000/  ",
+        })
+        with patch("config._config_path", return_value=tmp_path / "config.json"):
+            cfg = load_feishu_config()
+        assert cfg["review_base_url"] == "http://192.168.1.5:9000/"
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 仅 Windows")
+    def test_app_secret_ciphertext_decrypted_on_load(self, tmp_path):
+        """② 落盘密文在 load_feishu_config 读取时解密为明文。"""
+        from config import load_feishu_config
+        from core.secret_store import protect
+        enc = protect("s3cret-值")
+        assert enc.startswith("enc:dpapi:")
+        self._write(tmp_path, {"feishu_app_secret": enc})
+        with patch("config._config_path", return_value=tmp_path / "config.json"):
+            cfg = load_feishu_config()
+        assert cfg["app_secret"] == "s3cret-值"
+
     def test_string_false_parsed_as_false(self, tmp_path):
         """config.json 中的 "false" 字符串必须解析为 False（bool("false")=True 陷阱）。"""
         from config import load_feishu_config
@@ -433,3 +460,48 @@ class TestLoadFeishuConfig:
         self._write(tmp_path, {"feishu_mode": "slack"})
         with patch("config._config_path", return_value=tmp_path / "config.json"):
             assert load_feishu_config()["mode"] == "webhook"
+
+
+class TestMigrateFeishuAppSecret:
+    """② 存量明文 app_secret 一次性启动迁移（幂等、不丢其他键）。"""
+
+    def test_no_file_returns_false(self, tmp_path):
+        from config import migrate_feishu_app_secret
+        with patch("config._config_path", return_value=tmp_path / "nope.json"):
+            assert migrate_feishu_app_secret() is False
+
+    def test_empty_secret_returns_false(self, tmp_path):
+        from config import migrate_feishu_app_secret
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({"feishu_app_secret": ""}), encoding="utf-8")
+        with patch("config._config_path", return_value=path):
+            assert migrate_feishu_app_secret() is False
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 仅 Windows")
+    def test_plaintext_migrated_idempotent(self, tmp_path):
+        from config import load_feishu_config, migrate_feishu_app_secret
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({
+            "feishu_app_secret": "plain-secret",
+            "feishu_enabled": True,
+        }), encoding="utf-8")
+        try:
+            with patch("config._config_path", return_value=path):
+                assert migrate_feishu_app_secret() is True
+                data = json.loads(path.read_text(encoding="utf-8"))
+                assert data["feishu_app_secret"].startswith("enc:dpapi:")
+                assert data["feishu_enabled"] is True  # 其他键不丢
+                assert migrate_feishu_app_secret() is False  # 幂等
+                assert load_feishu_config()["app_secret"] == "plain-secret"
+        finally:
+            os.environ.pop("feishu_app_secret", None)
+
+    def test_protect_unavailable_no_write(self, tmp_path):
+        """非 Windows/加密失败（protect 原样返回）→ 不写盘。"""
+        from config import migrate_feishu_app_secret
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({"feishu_app_secret": "plain"}), encoding="utf-8")
+        with patch("config._config_path", return_value=path), \
+             patch("core.secret_store.protect", side_effect=lambda v: v):
+            assert migrate_feishu_app_secret() is False
+        assert json.loads(path.read_text(encoding="utf-8"))["feishu_app_secret"] == "plain"

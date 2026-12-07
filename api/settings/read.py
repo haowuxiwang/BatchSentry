@@ -156,5 +156,7 @@ async def get_settings(request: Request):
             "open_id": feishu_cfg.get("open_id", ""),
             "mobile": feishu_cfg.get("mobile", ""),
             "events": feishu_cfg.get("events") or ["review", "partial_review", "error"],
+            # 复核页基础地址（非敏感，明文回显；卡片按钮跳转用）
+            "review_base_url": feishu_cfg.get("review_base_url", ""),
         },
     }

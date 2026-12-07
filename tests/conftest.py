@@ -52,6 +52,26 @@ def _suppress_noisy_loggers():
 
 
 @pytest.fixture(autouse=True)
+def _block_real_feishu_sends():
+    """测试期安全护栏：禁止真实飞书消息外发（autouse）。
+
+    仓库 config.json 可能配置了真实 webhook（feishu_enabled=true），
+    pipeline 错误路径测试会经 notify_job 真发消息到生产群（stage1 OCR
+    失败路径接入通知后暴露面更大）。这里把 core.notify 引用的发送边界
+    requests.post 替换为"立即失败"mock：未自行 mock 网络的用例触发通知
+    时只记一条旁路警告（notify_job 吞异常），绝不外发、不重试睡眠；
+    自行 mock 的用例（with mock.patch("core.notify.requests.post")）在
+    上下文内覆盖本护栏，不受影响。
+    """
+    from unittest import mock
+    with mock.patch(
+        "core.notify.requests.post",
+        side_effect=AssertionError("real Feishu send blocked in tests"),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_terminal_snap_cache():
     """每个测试前后清空 SSE 终态快照缓存（T6.2）。
 

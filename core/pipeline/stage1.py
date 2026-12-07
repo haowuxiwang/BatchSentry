@@ -132,6 +132,15 @@ async def _run_stage1_full(
             await db.commit()
         await transition_status(db, job_id, "error", "OCR 失败（所有后端）")
         await _audit_log(db, job_id, "stage1_failed", err_msg)
+        # 通知缺口修复：OCR 全后端失败是最常见的终态失败，此前只写
+        # error_message + 审计就 return None —— 不走 engine 异常路径，
+        # feishu_notify 永不触发。与 engine/watchdog 调用点同款：锁外
+        # 调用、异常吞掉（通知是旁路，绝不影响流水线）。
+        try:
+            from core.notify import notify_job
+            await notify_job(job_id, "error")
+        except Exception:
+            pass
         return None
 
     if used_backend != "cached":
