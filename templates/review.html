@@ -565,6 +565,8 @@
                              class="finding-card tier-{{ f.tier or 'rule' }} stagger-in hover-lift border-b border-border last:border-b-0 {% if f.status == 'confirmed' %}opacity-50{% elif f.status == 'rejected' %}opacity-40{% endif %} py-2.5 px-1"
                              data-tier="{{ f.tier or 'rule' }}"
                              data-status="{{ f.status or 'pending' }}"
+                             data-type="{{ f.type }}"
+                             {% if f.aggregate_meta and f.aggregate_meta.readability %}data-readability="1"{% endif %}
                              data-ocr="{{ f.ocr_text | e }}"
                              style="--i: {{ idx }}">
                             <div class="flex items-start gap-2">

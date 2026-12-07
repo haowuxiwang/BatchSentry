@@ -114,6 +114,14 @@
     // 默认收起，键盘选中到里面的卡片时用户看不到 —— 标注模式下一律展开。
     const manual = document.getElementById("manual-check-list");
     if (manual && annotationMode) manual.open = true;
+    // F-9：完整性/可读性折叠区与其中的文档级汇总同理 —— 键盘选中项若在
+    // 收起的 <details> 里，复核员看不到自己正在裁决哪一条。
+    if (annotationMode) {
+      const noise = list.querySelector("#noise-findings");
+      if (noise) noise.open = true;
+      const doc = list.querySelector("#doc-scope-findings");
+      if (doc) doc.open = true;
+    }
     // P0-2：同页同类型聚合组同理 —— 键盘选中项若在收起的 <details> 里，
     // 复核员看不到自己正在裁决哪一条。标注模式一律展开；退出标注不强制收起
     //（用户手动展开的状态要保留）。
@@ -147,6 +155,86 @@
       const actions = group.querySelector(".finding-group-actions");
       if (actions) actions.style.display = pending ? "" : "none";
     });
+  }
+
+  // ── F-9 完整性/可读性噪声折叠（纯呈现层）──────────────────────────────
+  //
+  // 复核页的 completeness 条目与聚合可读性提示（手写/勾选/置信度）数量大、
+  // 单条信息量低，混在实质发现里把真正的偏差淹没。这里只做**呈现**收敛：
+  //   · 判据是卡片上的结构化标记（data-type / data-readability，SSR 宏与
+  //     mainCardHtml 同源写入）——不做描述关键词匹配；
+  //   · 噪声卡片/全噪声组/全噪声文档级汇总移入底部默认收起的折叠区，
+  //     实质发现保持原有顺序置顶；
+  //   · **一条不删**：id / data-status / 裁决按钮 / 聚合明细全部保留，
+  //     展开即可逐条裁决；标注模式一律展开（键盘选中项必须可见）。
+  // 混合组（含实质条目）与混合文档级汇总不动 —— 宁可少折叠，不可把
+  // 实质发现藏起来。
+  function isNoiseCard(card) {
+    const d = (card && card.dataset) || {};
+    return d.type === "completeness" || d.readability === "1";
+  }
+
+  function collapseNoise() {
+    const list = findingsListEl();
+    if (!list) return;
+    const moved = [];
+    // 顶层单卡（未聚组的条目）
+    Array.from(list.children).forEach((node) => {
+      if (
+        node.classList &&
+        node.classList.contains("finding-card") &&
+        isNoiseCard(node)
+      ) {
+        moved.push(node);
+      }
+    });
+    // 全噪声聚合组：组内每一张卡都是噪声才整组移入
+    list.querySelectorAll("details.finding-group").forEach((g) => {
+      if (g.closest("#noise-findings")) return;
+      const cards = g.querySelectorAll(".finding-card");
+      if (cards.length && Array.from(cards).every(isNoiseCard)) moved.push(g);
+    });
+    // 文档级汇总（全份记录）：全部为噪声时整节移入并收起；
+    // 含实质条目则原样保留（计数文案不随之失真）。
+    const doc = list.querySelector("#doc-scope-findings");
+    if (doc && !doc.closest("#noise-findings")) {
+      const cards = doc.querySelectorAll(".finding-card");
+      if (cards.length && Array.from(cards).every(isNoiseCard)) {
+        doc.open = false;
+        moved.push(doc);
+      }
+    }
+    if (!moved.length) return;
+    let wrap = list.querySelector("#noise-findings");
+    if (!wrap) {
+      wrap = document.createElement("details");
+      wrap.id = "noise-findings";
+      wrap.className = "border-b border-border py-2 px-1";
+      const summary = document.createElement("summary");
+      summary.className =
+        "cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground";
+      wrap.appendChild(summary);
+      const note = document.createElement("p");
+      note.className = "mt-1 text-meta text-muted-foreground leading-relaxed";
+      note.textContent =
+        "完整性与可读性类条目默认收起（含跨页汇总）。折叠不等于删除：展开可逐条核对与裁决。";
+      wrap.appendChild(note);
+      // 放在实质发现之后、"需人工核对"区之前
+      const manual = list.querySelector("#manual-check-list");
+      if (manual) list.insertBefore(wrap, manual);
+      else list.appendChild(wrap);
+    }
+    moved.forEach((n) => {
+      // 显式摘离原父节点再挂入（浏览器 appendChild 自带移动语义，这里
+      // 显式写出来，行为等价且可在简化 DOM 桩里验证）。
+      if (n.parentNode) n.parentNode.removeChild(n);
+      wrap.appendChild(n);
+    });
+    const summary = wrap.querySelector("summary");
+    if (summary) {
+      const count = wrap.querySelectorAll(".finding-card").length;
+      summary.textContent = `完整性 / 可读性提示（${count} 条 · 默认收起）`;
+    }
   }
 
   // 头部计数与提示状态。计数**只报本页已渲染的卡片**（与清单同一口径，
@@ -548,7 +636,7 @@
                 </div>`
             : "";
         return `
-                <div id="finding-${fid}" class="finding-card tier-${tier} stagger-in hover-lift border-b border-border last:border-b-0 ${statusOpacity} py-2.5 px-1" data-tier="${tier}" data-status="${esc(f.status || "pending")}" data-ocr="${esc(f.ocr_text || "")}" style="--i: ${i}">
+                <div id="finding-${fid}" class="finding-card tier-${tier} stagger-in hover-lift border-b border-border last:border-b-0 ${statusOpacity} py-2.5 px-1" data-tier="${tier}" data-status="${esc(f.status || "pending")}" data-type="${esc(f.type || "")}"${f.aggregate_meta && f.aggregate_meta.readability ? ' data-readability="1"' : ""} data-ocr="${esc(f.ocr_text || "")}" style="--i: ${i}">
                     <div class="flex items-start gap-2">
                         <span class="w-1.5 h-1.5 rounded-full ${sevDot} mt-[7px] shrink-0"></span>
                         <div class="flex-1 min-w-0">
@@ -755,6 +843,8 @@
       .concat(manual.length ? manualCheckHtml(manual) : "");
     // 三色计数条随本页清单同步（AJAX 翻页后红/蓝数字必须跟上）
     updateTierCounts(findings);
+    // F-9：完整性/可读性噪声移入底部折叠区（纯呈现，一条不删）
+    collapseNoise();
     // 标注模式下新渲染的卡片要立即套用过滤与选中态（翻页/SSE 刷新路径都会到这里）
     applyAnnotationFilter();
   }
@@ -1253,6 +1343,7 @@
   const findings = (global.PbcReview = global.PbcReview || {});
   findings.findings = {
     renderFindings: renderFindings,
+    collapseNoise: collapseNoise,
     updateTierCounts: updateTierCounts,
     emptyFindingsNote: emptyFindingsNote,
     updateFinding: updateFinding,

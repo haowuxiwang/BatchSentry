@@ -424,6 +424,9 @@
     // 跨页总览的按钮监听（P1）。防御式：review-findings.js 缺席时不该连带
     // 废掉整个 DOMContentLoaded（后面的 PDF 初始化 / SSE 订阅都要跑）。
     if (R.findings && R.findings.initOverview) R.findings.initOverview();
+    // F-9：SSR 首屏不走 renderFindings，噪声折叠要在首屏也生效一次。
+    // 防御式：缺席不连带废掉后续初始化。
+    if (R.findings && R.findings.collapseNoise) R.findings.collapseNoise();
     // 标注模式开关（人工标注提效）。同样防御式：缺席不连带废掉后续初始化。
     if (R.findings && R.findings.annotations) R.findings.annotations.init();
 
