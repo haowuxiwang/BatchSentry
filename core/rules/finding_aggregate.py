@@ -83,6 +83,10 @@ CAUSE_CORROBORATION_CONFLICT = "corroboration_conflict"
 #: 99.0% 被 OCR 读成 49.0%，4/9 混淆）。同样只能交人工：替换后合规不等于
 #: 原值就是替换值，只说明"这个读数的越界结论不可信"。
 CAUSE_OCR_DIGIT_CONFUSION = "ocr_digit_confusion"
+#: 多区间规格（F-10，9930 实证）：「0.1~0.2(收集前), 1.0~1.5(收集后)」这类
+#: 分阶段规格被解析层静默截断成第一个区间硬判 ⇒ 落在其他区间的值被误报超差。
+#: 阶段对应关系记录未写清时，比较本身不成立 ⇒ 交人工（fail-closed）。
+CAUSE_MULTI_RANGE_SPEC = "multi_range_spec"
 
 #: 「规格无法核定」的根因全集 —— `expected_type()` 的唯一判据来源。
 #: 不在集合内的 cause（printed/edge_margin/hard）才是真正的「超差」断言。
@@ -98,6 +102,7 @@ UNVERIFIABLE_CAUSES = frozenset({
     CAUSE_KEY_PARAM_UNVERIFIED,
     CAUSE_CORROBORATION_CONFLICT,
     CAUSE_OCR_DIGIT_CONFUSION,
+    CAUSE_MULTI_RANGE_SPEC,
 })
 
 KIND_PARAM = "param"
@@ -265,6 +270,11 @@ _UNVERIFIABLE_BODY: dict[str, str] = {
         "实测「{raw}」与规格 {spec} 相差较大，但把其中一个数字按常见 OCR 形近"
         "误读替换为「{extra}」即落在规格内；无法断定是记录超差还是识别错误，"
         "请核对原页数字（尤其 4/9、5/6、1/7 的笔迹）"
+    ),
+    CAUSE_MULTI_RANGE_SPEC: (
+        "规格「{spec}」含多个独立数值区间（如收集前/后分阶段），记录未写明"
+        "实测「{raw}」对应哪一阶段；只取其中一个区间断言超差不成立，"
+        "请核对原页的阶段/时间对应关系"
     ),
 }
 

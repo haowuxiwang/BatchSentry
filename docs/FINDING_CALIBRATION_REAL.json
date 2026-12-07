@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-03T13:09:01",
+  "generated_at": "2026-12-07T11:35:03",
   "corpus": "real",
   "thresholds": {
     "min_precision": 0.98,
@@ -10,38 +10,19 @@
   },
   "per_rule": {
     "R3": {
-      "tp": 2,
-      "fp": 7,
-      "n": 9,
-      "precision": 0.2222,
+      "tp": 6,
+      "fp": 10,
+      "corrected": 0,
+      "n": 16,
+      "precision": 0.375,
       "sufficient": false,
-      "veto": false
-    },
-    "R1a": {
-      "tp": 1,
-      "fp": 0,
-      "n": 1,
-      "precision": 1.0,
-      "sufficient": false,
-      "veto": false
-    },
-    "R1b": {
-      "tp": 0,
-      "fp": 1,
-      "n": 1,
-      "precision": 0.0,
-      "sufficient": false,
-      "veto": false
-    },
-    "R15": {
-      "tp": 1,
-      "fp": 0,
-      "n": 1,
-      "precision": 1.0,
-      "sufficient": false,
-      "veto": false
+      "veto": true
     }
   },
-  "unattributed": 7,
-  "unlabeled": 46
+  "unattributed": 14,
+  "unlabeled": 31,
+  "verdicts_applied": 16,
+  "verdicts_unmatched": 4,
+  "verdicts_stale": 0,
+  "arbitration_overrides": []
 }

@@ -20,6 +20,7 @@ from core.rules.finding_aggregate import (
     CAUSE_DECIMAL_LOSS,
     CAUSE_HARD,
     CAUSE_LIMIT_LITERAL,
+    CAUSE_MULTI_RANGE_SPEC,
     CAUSE_RATIO_IMPLAUSIBLE,
     CAUSE_SPEC_NOT_A_LIMIT,
     CAUSE_SPEC_ZERO_BOUND,
@@ -31,6 +32,7 @@ from core.rules.parsing import (
     _judge,
     _parse_spec,
     bound_plausibility_reason,
+    is_multi_range_spec,
     spec_shape_reason,
     value_shape_reason,
 )
@@ -417,3 +419,65 @@ class TestOcrTextCarriesUnit:
             "CR-23：不得静默截断 100 字 —— 规格与单位常落在其后"
         )
         assert 'title="${esc(f.ocr_text)}"' in js, "全量原文必须可悬停查看"
+
+
+# ---------------------------------------------------------------------------
+# F-10：多区间规格 fail-closed（真实 job 3a1b6095-b4c p22 finding 9930）
+# ---------------------------------------------------------------------------
+
+
+#: 9930 原始规格：`_parse_spec` 的行首正则只取第一段 0.1~0.2，
+#: 1.401 落在第二段 1.0~1.5 内却被硬判超差（人工裁决 id=39 rejected）。
+_SPEC_9930 = "0.1~0.2 m^3/h (收集前), 1.0~1.5 m^3/h (收集后)"
+
+
+class TestMultiRangeSpecDetection:
+    @pytest.mark.parametrize("spec", [
+        _SPEC_9930,
+        "0.1~0.2 m^3/h，1.0~1.5 m^3/h",   # 全角逗号
+        "0.1~0.2; 1.0~1.5",              # 分号
+        "0.1~0.2、1.0~1.5",              # 顿号
+    ])
+    def test_two_independent_ranges_detected(self, spec):
+        assert is_multi_range_spec(spec) is True
+
+    @pytest.mark.parametrize("spec", [
+        "10,000",            # 千分位：分段后不是两个可解析限值
+        "40±3℃, 保温2h",     # 第二段是文字说明，不是限值
+        "99%~101%",          # 单区间
+        "0~5°C",
+        "",
+        None,
+    ])
+    def test_non_multi_range_not_flagged(self, spec):
+        assert is_multi_range_spec(spec) is False
+
+
+class TestMultiRangeFailClosed:
+    def test_9930_becomes_spec_unverifiable_not_oos(self):
+        """1.401 不得再被截断成 0.1~0.2 硬判超差 ⇒ 交人工。"""
+        findings, queue = _judge_one("空气流量", _SPEC_9930, "1.401", "m^3/h")
+        assert len(findings) == 1 and queue == []
+        f = findings[0]
+        assert f["type"] == "spec_unverifiable"
+        assert f["severity"] == "warning"
+        assert "阶段" in f["description"]
+        assert "spec=" in f["ocr_text"] and "1.401" in f["ocr_text"]
+
+    def test_cell_path_same_guard(self):
+        """单元格判定与参数判定共用 _judge_value ⇒ 同一守卫必须都生效。"""
+        findings: list[dict] = []
+        queue: list[dict] = []
+        _judge_cell({"spec": _SPEC_9930, "actual": "1.401", "unit": "m^3/h"},
+                    22, "3", "空气流量", "10:00", findings, queue)
+        assert len(findings) == 1 and queue == []
+        assert findings[0]["type"] == "spec_unverifiable"
+
+    def test_cause_maps_to_unverifiable(self):
+        assert expected_type(CAUSE_MULTI_RANGE_SPEC) == "spec_unverifiable"
+
+    def test_single_range_real_deviation_still_hard_judged(self):
+        """反向对照：守卫不得吞掉单区间的真实超差。"""
+        findings, _ = _judge_one("温度", "0~5°C", "45.6", "°C")
+        assert len(findings) == 1
+        assert findings[0]["type"] == "param_out_of_spec"

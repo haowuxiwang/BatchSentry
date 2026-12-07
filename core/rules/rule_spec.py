@@ -14,6 +14,7 @@ from core.rules.parsing import (
     _try_unit_normalize,
     _violated_bound,
     bound_plausibility_reason,
+    is_multi_range_spec,
     spec_shape_reason,
     value_shape_reason,
 )
@@ -25,6 +26,7 @@ from core.rules.finding_aggregate import (
     CAUSE_EDGE_MARGIN,
     CAUSE_HARD,
     CAUSE_KEY_PARAM_UNVERIFIED,
+    CAUSE_MULTI_RANGE_SPEC,
     CAUSE_PRINTED,
     CAUSE_RATIO_IMPLAUSIBLE,
     CAUSE_SIGN_UNCERTAIN,
@@ -231,6 +233,13 @@ def _judge_value(*, page: int, step_no, name: str, spec, actual, unit: str,
         if kind == KIND_CELL:
             entry["time"] = where
         llm_queue.append(entry)
+
+    # F-10（9930 实证）：多区间规格不得静默截断成第一个区间硬判 ——
+    # 值可能落在另一区间、阶段对应关系记录未写清 ⇒ 比较本身不成立，
+    # 降级 spec_unverifiable 交人工（与 CR-12 同族，fail-closed）。
+    if is_multi_range_spec(spec):
+        _emit_unverifiable(CAUSE_MULTI_RANGE_SPEC)
+        return None
 
     # ① 规格级：先确认"存在一个可比较的数值规格"。
     #    ⚠️ 顺序不能反：`接收开始时间`/`搅拌结束时间` 这类参数**本来就**是

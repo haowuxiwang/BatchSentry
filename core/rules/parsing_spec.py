@@ -278,6 +278,30 @@ def _parse_spec(spec: Optional[str]) -> Optional[SpecBounds]:
     return None
 
 
+#: 多区间规格的分段符（F-10，job 3a1b6095-b4c 的 9930 实证）。
+_MULTI_RANGE_SPLIT_RE = re.compile(r"[,，、;；]")
+
+
+def is_multi_range_spec(spec: Optional[str]) -> bool:
+    """规格是否含**多个各自独立可解析**的数值区间。
+
+    实证形态：``0.1~0.2 m^3/h (收集前), 1.0~1.5 m^3/h (收集后)``。
+    `_parse_spec` 只取行首第一个匹配，其余区间被静默丢弃 ⇒ 落在第二区间
+    的值会被误判超差（9930：1.401 ∈ 1.0~1.5 仍被报 OOS）。本函数把这种
+    结构识别出来，调用方据此 fail-closed 降级人工核对，而不是硬判。
+
+    判据刻意保守：**每一段都要能独立解析成数值限值**才算数 ——
+    ``10,000``（千分位）、``40±3℃, 保温2h``（后半非限值）都不触发，
+    避免把单区间规格误降级、丢掉真偏差检出力。
+    """
+    if not spec or not isinstance(spec, str):
+        return False
+    segments = [s.strip() for s in _MULTI_RANGE_SPLIT_RE.split(spec) if s.strip()]
+    if len(segments) < 2:
+        return False
+    return sum(1 for s in segments if _parse_spec(s) is not None) >= 2
+
+
 def _judge(bounds: SpecBounds, actual: float) -> bool:
     if bounds.op == "between":
         # 解析层只在 low/high 都取到值时才构造 between（见 _parse_spec）；

@@ -1,1 +1,21 @@
-{"files": {"docs/FINDING_CALIBRATION.json": {"builder": "scripts/build_calibration.py", "recorded_at": "2026-12-04T00:00:00", "sha256": "8662e7b3573586191682ebe4e9f26994c3f2ed83f976c599a512526413b9f8f2"}, "docs/FINDING_CALIBRATION_REAL.json": {"builder": "scripts/build_real_calibration.py", "recorded_at": "2026-12-04T00:00:00", "sha256": "7f70409ceb2f20cfb5122abaf614b2edbb629d2a1b5808c1634c93ccfe9cc48d"}, "docs/FINDING_GROUND_TRUTH.json": {"builder": "manual (--record)", "recorded_at": "2026-12-04T00:00:00", "sha256": "fceea9811c2680fa027d83b56e0bac6718ea0507d7ffb74b450b3bc376f3dd27"}}, "hash_policy": "sha256-lf-normalized-v1", "schema_version": 1}
+{
+  "files": {
+    "docs/FINDING_CALIBRATION.json": {
+      "builder": "scripts/build_calibration.py",
+      "recorded_at": "2026-12-04T00:00:00",
+      "sha256": "8662e7b3573586191682ebe4e9f26994c3f2ed83f976c599a512526413b9f8f2"
+    },
+    "docs/FINDING_CALIBRATION_REAL.json": {
+      "sha256": "db1fbea79ec2223f3082634afd72b59ff6b07f046c7338816cf53de66d312d32",
+      "recorded_at": "2026-12-07T11:35:03",
+      "builder": "scripts/build_real_calibration.py"
+    },
+    "docs/FINDING_GROUND_TRUTH.json": {
+      "builder": "manual (--record)",
+      "recorded_at": "2026-12-04T00:00:00",
+      "sha256": "fceea9811c2680fa027d83b56e0bac6718ea0507d7ffb74b450b3bc376f3dd27"
+    }
+  },
+  "hash_policy": "sha256-lf-normalized-v1",
+  "schema_version": 1
+}

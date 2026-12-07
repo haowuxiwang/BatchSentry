@@ -50,6 +50,7 @@ from core.rules.parsing_spec import (
     _try_unit_normalize,
     _violated_bound,
     bound_plausibility_reason,
+    is_multi_range_spec,
     spec_shape_reason,
     value_shape_reason,
 )
@@ -98,5 +99,6 @@ __all__ = [
     "_decimal_loss_factor", "_expand_power_notation", "_extract_unit",
     "_judge", "_normalize_spec_notation", "_parse_number", "_parse_spec",
     "_sign_convention_uncertain", "_try_unit_normalize", "_violated_bound",
-    "bound_plausibility_reason", "spec_shape_reason", "value_shape_reason",
+    "bound_plausibility_reason", "is_multi_range_spec", "spec_shape_reason",
+    "value_shape_reason",
 ]
