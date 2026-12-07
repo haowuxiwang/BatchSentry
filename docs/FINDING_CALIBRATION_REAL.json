@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T11:35:03",
+  "generated_at": "2026-12-07T14:14:56",
   "corpus": "real",
   "thresholds": {
     "min_precision": 0.98,
@@ -17,11 +17,20 @@
       "precision": 0.375,
       "sufficient": false,
       "veto": true
+    },
+    "R2": {
+      "tp": 0,
+      "fp": 1,
+      "corrected": 0,
+      "n": 1,
+      "precision": 0.0,
+      "sufficient": false,
+      "veto": false
     }
   },
   "unattributed": 14,
-  "unlabeled": 31,
-  "verdicts_applied": 16,
+  "unlabeled": 30,
+  "verdicts_applied": 17,
   "verdicts_unmatched": 4,
   "verdicts_stale": 0,
   "arbitration_overrides": []

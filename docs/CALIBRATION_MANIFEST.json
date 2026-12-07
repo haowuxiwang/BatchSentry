@@ -6,8 +6,8 @@
       "sha256": "8662e7b3573586191682ebe4e9f26994c3f2ed83f976c599a512526413b9f8f2"
     },
     "docs/FINDING_CALIBRATION_REAL.json": {
-      "sha256": "db1fbea79ec2223f3082634afd72b59ff6b07f046c7338816cf53de66d312d32",
-      "recorded_at": "2026-12-07T11:35:03",
+      "sha256": "84892387c7867aa1477c2c91aace99e709d87d61186c9b24e62e57d3ddcd7fa2",
+      "recorded_at": "2026-12-07T14:14:56",
       "builder": "scripts/build_real_calibration.py"
     },
     "docs/FINDING_GROUND_TRUTH.json": {

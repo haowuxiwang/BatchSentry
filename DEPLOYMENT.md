@@ -428,6 +428,49 @@ curl -X POST http://127.0.0.1:58765/api/settings \
 > ⚠️ **不得**简单放宽 `is_local_request` 或把 `PBC_ALLOWED_HOSTS` 写成通配 —— 那等于把
 > 写接口暴露给整段内网；白名单只应包含你**确实通过 SSO 保护**的对外域名。
 
+#### 零改码多用户部署配方（2026-12-07 实测验证）
+
+后端一行不改，鉴权外包给前置网关（Nginx `auth_request` + oauth2-proxy 对接企业
+OIDC/SSO）。已验证：`PBC_ALLOWED_HOSTS` 白名单 Host 放行（应用层正常处理）、
+非白名单 Host 一律 403（**含读路径**）、`X-Forwarded-Host` 伪造无效、
+白名单 Host + 第三方 Origin 仍 403（CSRF）；守卫单测 67 项全绿
+（`tests/unit/test_security.py::TestProxyHostAllowlist`）。
+
+1. **后端**：专用服务账户下运行现有产物 `pbc-server.exe`（数据落该账户
+   `%APPDATA%/PBC`），或源码 `python server.py`。启动前设
+   `PBC_ALLOWED_HOSTS=pbc.pharma.example.com`（= 对外域名，精确匹配）；
+   `APP_HOST` 保持默认 `127.0.0.1`，**只对网关暴露回环**。
+   ⚠️ 数据目录 `config.json` 的键会**强制覆盖 OS 环境变量**
+   （`config.py` `_load_json_config`），部署前核对其内容不含意外的
+   `DATABASE_PATH`/`OUTPUT_DIR` 等残留键。
+   ⚠️ `workers=1` 是正确性前提（进程内单锁/单池/配额），不得多 worker/多实例
+   水平扩容；SQLite + db_lock 支撑 <10 人团队。
+2. **网关**（示意，TLS/SSO 细节按企业 IdP 调整）：
+
+   ```nginx
+   # oauth2-proxy 监听 127.0.0.1:4180，上游接企业 OIDC
+   location /oauth2/ { proxy_pass http://127.0.0.1:4180; }
+   location = /oauth2/auth { internal; proxy_pass http://127.0.0.1:4180; }
+
+   server {
+     listen 443 ssl;
+     server_name pbc.pharma.example.com;
+     client_max_body_size 200m;          # 与上传上限配套
+     location / {
+       auth_request /oauth2/auth;        # 未登录 → 302 到 IdP
+       error_page 401 = /oauth2/sign_in;
+       proxy_pass http://127.0.0.1:58765;
+       proxy_set_header Host pbc.pharma.example.com;  # 必须精确命中白名单
+       proxy_read_timeout 300s;
+     }
+   }
+   ```
+
+3. **GMP 归因缺口（明示）**：网关 SSO 只证明"谁进了门"；应用内 `audit_log`
+   无 owner 字段，多人共享队列下**复核动作无法归因到具体人**。需要应用内
+   用户身份（飞书免登）时走 WEB.md 既定路线；本网关方案短期只适合
+   单人使用或信任小团队 + 网关访问日志兜底的口径。
+
 数据面：知识库（GMP/ALCOA+/21 CFR Part 11 等）是**随包分发的本地 JSON**，检索不出网；
 无遥测/崩溃上报；上传的 PDF、生成的 `report.md`、SQLite（`data.db`）都只落在
 `%APPDATA%/PBC`。secret 以**明文**存于同目录 `config.json` —— 多用户/共享机器场景应由
