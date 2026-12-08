@@ -70,6 +70,9 @@ _AUDITED: tuple[tuple[str, str, str], ...] = (
      "detail 在上一行经 esc() 转义；esc 缺席时 fail-closed 为空串"),
     ("upload-jobs.js", "flex items-center justify-between px-5 py-3 border-t",
      "分页模板：全部插值为数字（页码/总数）或字面量三元，无不可信文本"),
+    ("settings-vision.js", "= html;",
+     "html = 字面量 option 模板 + 循环拼接；仅有的两处插值 p.name 与 "
+     "display(p.name) 均经 esc()，suffix 是字面量（未配置密钥标注）"),
 )
 
 #: 站点数下限（当前 38）。降到这个数以下 ⇒ 扫描器坏了（不是"没有风险"）。

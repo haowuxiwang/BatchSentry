@@ -12,6 +12,44 @@
 > 误插已定版节，本轮移回此处（结构修复：正文不改，标题按机检形态补批号，
 > 延续第四十五批之后的计数）。
 
+### 分发终审：拥塞降级模型 + app_bot 实证 + 设置页补齐（Round 147 第五十一批，2026-12-08）
+
+> 分发前最后一次对抗性审查与闭环：飞书自建应用通道生产实证、Paddle
+> 主通道拥塞降级、设置页 VLM/并发控件补齐、隐私审计与数据清理。
+> **未放宽任何业务阈值**。
+
+- **飞书 app_bot 全链路实证**：真实批次（51 页，review，115 findings）
+  与小批次（10 页，review）均走完 OCR→分析→通知，自建应用私聊卡片
+  生产送达（`ok=True`）。配置现状：`feishu_mode=app_bot`、`open_id`
+  可留空由手机号解析、`app_secret` DPAPI 加密落盘。设置页通道文案
+  中性化（去「（推荐）」，双通道平权说明）。
+- **Paddle 拥塞降级模型**（`PADDLE_OCR_FALLBACK_MODEL`，默认
+  `PaddleOCR-VL-1.6`，空串=关闭）：主模型提交被容量类拒绝
+  （`is_congestion_error` 单一真值）时改用降级模型重提**一次**；
+  认证/参数错、轮询超时、用户取消**不触发**（看门狗静默上界不变式
+  不受影响）。env/API 级配置（POST 白名单 + `update_config` 热生效），
+  设置页无控件；`.env.example` 同步。
+- **设置页补齐**：新增「视觉互证 (VLM)」分区（provider/model/两上限，
+  留空=关闭，保存只发 `vision_*` 四字段）与「并发分析页数」控件
+  （保存只发 `llm_concurrency`）—— 通道隔离防跨分区串写；GET 回显 +
+  白名单 + 热生效 + 控件/白名单逐项一致均有机器门禁。
+- **对抗性审查修复（本批）**：① `paddle_ocr_fallback_model` 补写入
+  路径门禁测试（可达性类级护栏之外，钉住 `update_config` 消费与
+  空串关闭语义）；② `config.py` 本轮 +13 行越上帝文件上限
+  （1213>1200）⇒ vision 配置块字节级下沉 `core/vision_config.py`
+  叶子模块，`config.py` 逐名 re-export（调用方与 monkeypatch 面不变）。
+- **数据清理**：30 个历史测试 job 软删（`jobs.deleted_at`），保留两个
+  真实批次 job；`audit_log`/`llm_call_audit` 按 GMP 永不删。
+- **隐私审计（分发前）**：8 项真实凭据 + 曾在聊天出现的明文
+  app_secret 做全历史 pickaxe（含所有分支）与 HEAD/origin/main 扫描
+  **0 命中**；`config.json`/`.env` 从未入库；电话/appid 模式命中均为
+  合成夹具。GitHub main 仍在 `cf5dd3f`（本地领先，未推送；push 待确认）。
+- **遗留（用户动作）**：分发他机前 `feishu_review_base_url` 需改局域网
+  地址；`app_secret` 曾聊天明文 ⇒ 建议冻结后轮换；115 条标注可选不阻塞。
+- **验证**：本轮相关单测（ocr_client/settings 白名单/JS 门禁/vision/
+  仓库卫生/秘密门禁）全绿；全量回归与产物重建随本提交同批执行，
+  结果见本轮 devlogs 门禁报告。
+
 ### 前端打磨与发布链收尾（Round 146 第五十批，2026-12-04）
 
 > 停止工程扩张、转运营前的最后一批：TKB 确认页接入设计系统（获奖级

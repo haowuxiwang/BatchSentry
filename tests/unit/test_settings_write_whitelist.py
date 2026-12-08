@@ -129,3 +129,117 @@ class TestUnknownFieldsAreReportedNotSilent:
         assert errors == []
         assert env["KB_PROMPT_INJECT"] == "true"
         assert env["GLM_API_KEY"] == "sk-not-a-mask-1234567890"
+
+
+class TestVisionAndConcurrencyFields:
+    """视觉互证 (VLM) + LLM 并发数：字段必须真的能落盘 / 被校验。"""
+
+    def test_empty_provider_and_model_mean_off(self):
+        """空串 = 关闭互证（放行落盘），不是校验错误、也不进 dropped。"""
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(vision_provider="", vision_model="")
+        )
+        assert errors == []
+        assert env["VISION_PROVIDER"] == ""
+        assert env["VISION_MODEL"] == ""
+        assert "vision_provider" not in dropped
+        assert "vision_model" not in dropped
+
+    def test_unregistered_provider_rejected(self):
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(vision_provider="nope-not-registered")
+        )
+        assert errors, "未注册 provider 必须报错（否则互证静默跑不通）"
+        assert "VISION_PROVIDER" not in env
+
+    def test_registered_provider_accepted(self):
+        from config import config
+
+        name = next(iter(config["providers"].keys()))
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(vision_provider=name)
+        )
+        assert errors == []
+        assert env["VISION_PROVIDER"] == name.lower()
+
+    def test_max_pages_zero_rejected(self):
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(vision_max_pages=0)
+        )
+        assert errors, "成本上限必须 >= 1"
+        assert "VISION_MAX_PAGES" not in env
+
+    def test_max_cells_two_lands_in_env(self):
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(vision_max_cells=2)
+        )
+        assert errors == []
+        assert env["VISION_MAX_CELLS"] == "2"
+
+    def test_model_is_stripped(self):
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(vision_model="  vlm-x  ")
+        )
+        assert errors == []
+        assert env["VISION_MODEL"] == "vlm-x"
+
+    def test_llm_concurrency_env_and_mem(self):
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(llm_concurrency=2)
+        )
+        assert errors == []
+        assert env["LLM_CONCURRENCY"] == "2"
+        assert mem["llm_concurrency"] == 2
+
+    def test_llm_concurrency_zero_rejected(self):
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(llm_concurrency=0)
+        )
+        assert errors, "并发数必须 >= 1"
+        assert "LLM_CONCURRENCY" not in env
+
+    def test_update_config_consumes_llm_concurrency(self):
+        """白名单接通了、update_config 不认 ⇒ 内存不生效（仍等于装饰）。"""
+        from config import config, update_config
+
+        app = config["app"]
+        saved = app.llm_concurrency
+        try:
+            update_config({"llm_concurrency": 3})
+            assert app.llm_concurrency == 3
+        finally:
+            update_config({"llm_concurrency": saved})
+
+
+class TestPaddleFallbackModelField:
+    """拥塞降级模型（2026-12-07）：env/API 级配置，无 UI 控件。
+
+    可达性由类级护栏覆盖；这里钉住热生效半边 —— update_config 必须
+    消费该键，否则 POST 落盘后运行中的 run_ocr 仍读旧值（装饰开关）。
+    """
+
+    def test_env_and_mem_mapping(self):
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(paddle_ocr_fallback_model="PaddleOCR-VL-1.6")
+        )
+        assert errors == []
+        assert env["PADDLE_OCR_FALLBACK_MODEL"] == "PaddleOCR-VL-1.6"
+        assert mem["paddle_ocr_fallback_model"] == "PaddleOCR-VL-1.6"
+        assert "paddle_ocr_fallback_model" not in dropped
+
+    def test_empty_string_disables_and_reaches_config(self):
+        """空串 = 关闭降级，必须原样落盘并热生效（不得被当"未填"跳过）。"""
+        from config import config, update_config
+
+        env, mem, errors, skipped, dropped = _build_env_updates(
+            SettingsUpdate(paddle_ocr_fallback_model="")
+        )
+        assert errors == []
+        assert env["PADDLE_OCR_FALLBACK_MODEL"] == ""
+        pc = config["paddle_ocr"]
+        saved = pc.fallback_model
+        try:
+            update_config({"paddle_ocr_fallback_model": ""})
+            assert pc.fallback_model == ""
+        finally:
+            update_config({"paddle_ocr_fallback_model": saved})

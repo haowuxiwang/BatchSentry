@@ -472,5 +472,15 @@
     el.value = v === true ? "true" : v === false ? "false" : "auto";
   }
 
-  Object.assign(S, { renderProviders, syncEnableThinking });
+  /**
+   * 用 GET payload 的 llm.concurrency 回填并发数控件（load() 每次调用）。
+   * 缺省 5（与 config.py 的 LLM_CONCURRENCY 默认一致）。
+   */
+  function syncLlmConcurrency() {
+    const el = document.getElementById("llm_concurrency");
+    if (!el) return;
+    el.value = ((S.state.current && S.state.current.llm) || {}).concurrency || 5;
+  }
+
+  Object.assign(S, { renderProviders, syncEnableThinking, syncLlmConcurrency });
 })();

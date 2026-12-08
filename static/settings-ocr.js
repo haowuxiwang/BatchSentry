@@ -461,6 +461,8 @@
     const providers = S.state.current.llm.providers || [];
     S.renderProviders(providers, S.state.activeProvider);
     S.syncEnableThinking();
+    S.syncLlmConcurrency();
+    S.syncVisionForm();
     fillOcrForm();
     syncKbInjectToggle();
     S.fillFeishuForm();

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from config import _is_real_key, config, load_feishu_config
+from config import _is_real_key, config, load_feishu_config, load_vision_config
 import config as _config_module
 from core.security import is_local_request
 from api.settings import router
@@ -82,6 +83,8 @@ async def get_settings(request: Request):
             "active_provider": cfg["app"].llm_provider,
             # 思考模式（vLLM 类网关）：None=auto（不下发），True/False=显式
             "enable_thinking": getattr(cfg["app"], "llm_enable_thinking", None),
+            # Stage 2 并发 LLM 页面分析数
+            "concurrency": getattr(cfg["app"], "llm_concurrency", 5),
             # 混合路由（H0）：外溢策略自述（纯 provider 名/布尔/计数，
             # 不含端点/模型名/密钥）
             "routing": {
@@ -141,6 +144,16 @@ async def get_settings(request: Request):
             # API 白名单缺失 ⇒ 设置页无控件、POST 静默丢弃（装饰开关）。
             # 前端「知识库」分区据此回填复选框。
             "prompt_inject": getattr(cfg["app"], "kb_prompt_inject", True),
+        },
+        # 视觉互证（R3/P1a）：运行时唯一真值是 env（load_vision_config
+        # 调用期读取），此处回显同源值。enabled 以门禁实际判定为准
+        # （provider 未注册/缺 Key 时即使填了字段也是 False）。
+        "vision": {
+            "provider": os.getenv("VISION_PROVIDER", "").strip().lower(),
+            "model": os.getenv("VISION_MODEL", "").strip(),
+            "max_pages": max(1, _config_module._env_int("VISION_MAX_PAGES", 3)),
+            "max_cells": max(1, _config_module._env_int("VISION_MAX_CELLS", 8)),
+            "enabled": load_vision_config() is not None,
         },
         "app": {
             "host": cfg["app"].host,

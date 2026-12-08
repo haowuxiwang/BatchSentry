@@ -657,3 +657,161 @@ class TestPaddleTransientResubmit:
             with pytest.raises(ocr_client.OCRCancelled):
                 ocr_client.run_ocr(self._fake_pdf(tmp_path))
         assert calls["submit"] == 1
+
+
+class TestPaddleCongestionFallback:
+    """提交拥塞（10010 队列已满/429/5xx）→ 降级模型重提一次（2026-12-07）。
+
+    只降级**提交阶段的容量类**错误；认证/参数错、轮询超时、用户取消
+    不触发降级。fallback 未配置或与主模型相同时行为与旧版完全一致。
+    """
+
+    _CONGESTION = '提交失败 HTTP 400: {"code":10010,"message":"任务提交队列已满"}'
+
+    def _fake_pdf(self, tmp_path):
+        pdf = tmp_path / "x.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        return str(pdf)
+
+    def _cfg(self, model="PaddleOCR-VL-1.8", fallback="PaddleOCR-VL-1.6"):
+        pc = ocr_client.config["paddle_ocr"]
+        return (mock.patch.object(pc, "model", model),
+                mock.patch.object(pc, "fallback_model", fallback))
+
+    def test_congestion_submit_falls_back_once_then_succeeds(self, tmp_path):
+        """主模型提交拥塞 → 用 fallback 模型重提一次 → 成功。"""
+        calls = []
+
+        def fake_submit(_, model=None):
+            calls.append(model)
+            if model is None:
+                raise RuntimeError(self._CONGESTION)
+            return "job-fb"
+
+        p1, p2 = self._cfg()
+        with p1, p2, \
+             mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "poll_job",
+                               return_value={"data": {"state": "done"}}), \
+             mock.patch.object(ocr_client, "download_result",
+                               return_value=[{"page": 1}]):
+            out = ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert out == [{"page": 1}]
+        assert calls == [None, "PaddleOCR-VL-1.6"]
+
+    def test_401_submit_no_fallback(self, tmp_path):
+        """认证错（401）不是拥塞 → 不降级，直接上抛。"""
+        calls = []
+
+        def fake_submit(_, model=None):
+            calls.append(model)
+            raise RuntimeError("提交失败 HTTP 401: unauthorized")
+
+        p1, p2 = self._cfg()
+        with p1, p2, \
+             mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(RuntimeError, match="401"):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls == [None]
+
+    def test_fallback_empty_no_fallback(self, tmp_path):
+        """fallback 未配置（空串）→ 拥塞也直接上抛（关闭降级）。"""
+        calls = []
+
+        def fake_submit(_, model=None):
+            calls.append(model)
+            raise RuntimeError(self._CONGESTION)
+
+        p1, p2 = self._cfg(fallback="")
+        with p1, p2, \
+             mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(RuntimeError, match="10010"):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls == [None]
+
+    def test_fallback_same_as_model_no_fallback(self, tmp_path):
+        """fallback 与主模型相同 → 不做无意义的同模型重提。"""
+        calls = []
+
+        def fake_submit(_, model=None):
+            calls.append(model)
+            raise RuntimeError(self._CONGESTION)
+
+        p1, p2 = self._cfg(fallback="PaddleOCR-VL-1.8")
+        with p1, p2, \
+             mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(RuntimeError, match="10010"):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls == [None]
+
+    def test_fallback_submit_also_congested_raises(self, tmp_path):
+        """降级提交也拥塞 → 上抛，不无限循环（共两次提交）。"""
+        calls = []
+
+        def fake_submit(_, model=None):
+            calls.append(model)
+            raise RuntimeError(self._CONGESTION)
+
+        p1, p2 = self._cfg()
+        with p1, p2, \
+             mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(RuntimeError, match="10010"):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls == [None, "PaddleOCR-VL-1.6"]
+
+    def test_cancel_after_fallback_submit_propagates(self, tmp_path):
+        """降级提交成功后用户取消 → OCRCancelled 放行，不再重提。"""
+        calls = []
+
+        def fake_submit(_, model=None):
+            calls.append(model)
+            if model is None:
+                raise RuntimeError(self._CONGESTION)
+            return "job-fb"
+
+        def fake_poll(*_a, **_kw):
+            raise ocr_client.OCRCancelled("cancelled")
+
+        p1, p2 = self._cfg()
+        with p1, p2, \
+             mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "poll_job", side_effect=fake_poll), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(ocr_client.OCRCancelled):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls == [None, "PaddleOCR-VL-1.6"]
+
+    def test_poll_timeout_no_fallback(self, tmp_path):
+        """轮询超时不是拥塞（刻意排除）→ 不降级重提。"""
+        calls = []
+
+        def fake_submit(_, model=None):
+            calls.append(model)
+            return "job-1"
+
+        def fake_poll(*_a, **_kw):
+            raise RuntimeError("轮询超时: 630s 内未完成")
+
+        p1, p2 = self._cfg()
+        with p1, p2, \
+             mock.patch.object(ocr_client, "submit_pdf", side_effect=fake_submit), \
+             mock.patch.object(ocr_client, "poll_job", side_effect=fake_poll), \
+             mock.patch.object(ocr_client, "download_result", return_value=[]):
+            with pytest.raises(RuntimeError, match="轮询超时"):
+                ocr_client.run_ocr(self._fake_pdf(tmp_path))
+        assert calls == [None]
+
+    def test_submit_pdf_model_override_sent_in_payload(self, tmp_path):
+        """submit_pdf(model=...) 应把覆盖模型写进提交 payload。"""
+        pdf = self._fake_pdf(tmp_path)
+        resp = mock.MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"data": {"jobId": "j-1"}}
+        with mock.patch.object(ocr_client.requests, "post", return_value=resp) as mp:
+            job = ocr_client.submit_pdf(pdf, model="PaddleOCR-VL-1.6")
+        assert job == "j-1"
+        assert mp.call_args.kwargs["data"]["model"] == "PaddleOCR-VL-1.6"

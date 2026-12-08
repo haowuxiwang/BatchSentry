@@ -1,6 +1,6 @@
 # TODO —— 活的待办清单
 
-> **复核戳：Round 146（2026-12-04）** ← `tests/unit/test_todo_freshness.py` 机检读这一行；
+> **复核戳：Round 147（2026-12-08）** ← `tests/unit/test_todo_freshness.py` 机检读这一行；
 > 该戳**不得落后于 `CHANGELOG.md` 的最新 Round**。
 >
 > **状态（R66 复核，2026-09-30）——本文件分两层，别混读**：
@@ -123,6 +123,7 @@
 >   另记 **0-38**（本轮**新发现**：截断型解析失败的 fix-hint 重试链**无产**、可挂住单页 ~21 分钟；**并发本身正常**，3 条 FAIL 同根因）—— 登记为**未修**（属行为决策 + 需重建）。
 > - **R92 第三十五批（Round 87，2026-10-14）**：**0-33 后端 OCR 前置门**（与 LLM 门对称，位点 = `api/jobs/upload.py` 的 LLM 门之后、并发额度之前）+ **0-38 截断治理**（行为决策：`finish_reason == "length"` ⇒ **跳过** fix-hint 重试、fail-closed）+ **0-43**（`core/ocr_client.py` / `core/page_analyzer.py` 的 23 个 U+FFFD 替换字符，仅注释/docstring）。三者都改**入包源** ⇒ 与产物重建同批（`electron/main.js` 未动 ⇒ 不触发 §六十三）。护栏：`tests/integration/test_upload_ocr_guard.py`（4 条）+ `tests/unit/test_llm_finish_reason.py`（44 条）；变异 `devlogs/_verify/mutation_r92_038_finish_reason.py` ⇒ **11/11 CAUGHT**。属**当前 backlog** ⇒ **就地记 §0 表（0-33 / 0-38 核销 + 新增 0-43）**，**不进 §0.1 台账**。
 > - **R139 收尾批（2026-12-03）**：① **全仓保结构脱敏**（39 键真值复扫 **65 文件 / 468 处**逐处占位/掩码，含 3 处人工残串修正；独立终验 568 个文本文件 + `build.bat`（GBK）+ 发布说明 PDF（PyMuPDF 提取）**0 命中**；`scripts/scrub_pii.py` SUFFIXES 扩展 `.spec/.css/.ts/.mjs/.cjs`）；② `pbc-server.spec` hiddenimports 补 **6 个新模块**（`llm.router` / `core.pipeline.vision_gate` 为函数内延迟导入、静态分析必漏；另 4 个按叶模块登记约定显式注册）；③ **版本 1.3.0 正式化**（CHANGELOG `[Unreleased]` → `[1.3.0]`，吞并 1.2.x dev 增量；`main.py` / `package.json` / `package-lock.json` / `CLAUDE.md` / `PORTABLE_README.txt` 同步）；④ CHANGELOG 补 **Round 139**（覆盖 11-02 后全部批次：P0–P2 标注闭环、P1a 视觉互证门禁、库上折叠回放/回填、God-module 续拆、混合路由调研 + H0–H5 实施、活体 e2e；证据直引 `ADVERSARIAL_AUDIT.md` §18/§19/§20，不重写）；⑤ 新登记 **0-89**（force 重传不取消旧 pipeline，待查）/ **0-90**（S2 脚本预算与白名单写死）/ **0-91**（脱敏后用户须复跑全量测试 + 门禁）。⚠️ 本轮**未跑全量回归**（工作区执行受限），发布清障见 0-91。属**当前 backlog** ⇒ **就地记 §0 表**，**不进 §0.1 台账**。
+> - **R147 分发终审批（2026-12-08）**：分发前最后闭环 —— ① 飞书 **app_bot 生产实证**（真实 51 页批次 + 10 页小批次全链路，私聊卡片送达 `ok=True`；`open_id` 可留空由手机号解析，`app_secret` DPAPI 加密落盘）；② **Paddle 拥塞降级模型** `PADDLE_OCR_FALLBACK_MODEL`（默认 `PaddleOCR-VL-1.6`，空=关；仅容量类提交拒绝触发、一次性重提；认证/超时/取消不触发；env/API 级配置无 UI 控件）；③ 设置页补 **VLM 视觉互证分区 + LLM 并发页数控件**（保存通道隔离 + 白名单/热生效/控件一致机检）；④ 对抗审查修两处：fallback 模型补写入路径门禁测试、`config.py` 越上帝文件上限 ⇒ vision 块下沉 `core/vision_config.py`（re-export 兼容）；⑤ **30 个历史测试 job 软删**（审计表永不删）；⑥ **隐私审计**：真实凭据全历史 pickaxe 0 命中、`config.json`/`.env` 从未入库、GitHub main 未收到本轮内容。**遗留（用户动作）**：`feishu_review_base_url` 分发他机前改局域网地址；`app_secret` 曾聊天明文建议轮换；push 待确认。详见 CHANGELOG Round 147。属**当前 backlog** ⇒ 就地记本条，**不进 §0.1 台账**。
 > - **§A 及以下 = Round 59（2026-09-23）的快照**，**已做过一轮核销，但未逐条复核**。
 >   核销过的条目带 **`—— **R66 已核销**（证据见 §0.1）`** 尾注；
 >   **其余仍标 `[ ]` 的，按"未复核"对待，不要当成当前事实。**

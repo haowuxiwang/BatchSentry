@@ -130,9 +130,14 @@ def is_transient_ocr_failure(err: object) -> bool:
     return bool(_TRANSIENT_TASK_RE.search(str(err or "")))
 
 
-def submit_pdf(pdf_path: str, retries: int = 3) -> str:
-    """Submit a PDF to PaddleOCR-VL async API, return job_id."""
+def submit_pdf(pdf_path: str, retries: int = 3, model: str | None = None) -> str:
+    """Submit a PDF to PaddleOCR-VL async API, return job_id.
+
+    model: 覆盖配置里的主模型（拥塞降级重提时由 run_ocr 传入
+    fallback_model）；缺省用 config["paddle_ocr"].model。
+    """
     cfg = config["paddle_ocr"]
+    model_name = model or cfg.model
     headers = {"Authorization": f"bearer {cfg.token}"}
     optional_payload = json.dumps({
         # 批记录来源包含扫描件、拍摄件和横向表格；关闭这两项会把可纠正
@@ -142,7 +147,7 @@ def submit_pdf(pdf_path: str, retries: int = 3) -> str:
         "useDocUnwarping": True,
         "useChartRecognition": False,
     })
-    data = {"model": cfg.model, "optionalPayload": optional_payload}
+    data = {"model": model_name, "optionalPayload": optional_payload}
 
     # 流式读取：避免一次性将大文件（131MB+）全部读入内存
     # 使用文件对象让 requests 自动分块上传
@@ -155,7 +160,7 @@ def submit_pdf(pdf_path: str, retries: int = 3) -> str:
     upload_timeout = max(120, int(120 + file_size_mb * 3))
     logger.info(
         f"Submitting to PaddleOCR-VL: file={Path(pdf_path).name} "
-        f"size={file_size_mb:.1f}MB model={cfg.model} url={cfg.api_url} "
+        f"size={file_size_mb:.1f}MB model={model_name} url={cfg.api_url} "
         f"timeout={upload_timeout}s"
     )
 
@@ -505,6 +510,13 @@ def run_ocr(
     5xx（实测 doc02「OCR服务请求失败，状态码 500」）时，整单重提一次。
     只重试 `is_transient_ocr_failure` 判定的瞬时故障 —— 认证/参数错、
     用户取消、轮询超时一律原样抛出（重试无收益且会翻倍等待）。
+
+    拥塞降级（2026-12-07）：**提交阶段**命中容量/拥塞类错误
+    （`is_congestion_error`：10010 队列已满/429/5xx）且配置了
+    fallback_model（≠主模型）时，改用降级模型重提一次。实测
+    「任务提交队列已满」拥塞窗口 ≥18 分钟，submit_pdf 内置的
+    2s/4s 退避远不够；换模型队列可能绕开拥塞（服务级队列，
+    不保证成功）。降级提交再失败则原样上抛，不再循环。
     """
     if job_id:
         _token = ocr_job_id_var.set(job_id)
@@ -512,7 +524,18 @@ def run_ocr(
         attempts = 2
         for attempt in range(1, attempts + 1):
             try:
-                paddle_job_id = submit_pdf(pdf_path)
+                try:
+                    paddle_job_id = submit_pdf(pdf_path)
+                except Exception as submit_err:
+                    cfg = config["paddle_ocr"]
+                    fb = cfg.fallback_model
+                    if not (is_congestion_error(submit_err) and fb and fb != cfg.model):
+                        raise
+                    logger.warning(
+                        f"提交拥塞（{redact_urls(str(submit_err))[:200]}）"
+                        f"⇒ 降级模型 {fb} 重提一次"
+                    )
+                    paddle_job_id = submit_pdf(pdf_path, model=fb)
                 # 大文档按页数扩展轮询预算（e2e 实证 51 页 600s 超时）
                 timeout_s = poll_timeout_for(pdf_path)
                 poll_response = poll_job(

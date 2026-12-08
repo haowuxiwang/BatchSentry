@@ -31,6 +31,7 @@ SETTINGS_MODULES = [
     "settings-ocr.js",     # section 导航 + KB 面板 + OCR 配置 + load()
     "settings-feishu.js",  # 飞书通知
     "settings-rules.js",   # 合规规则编辑器 + 模板面板
+    "settings-vision.js",  # 视觉互证 (VLM) 表单回填 + 分区保存
 ]
 ENTRY = "settings.js"
 

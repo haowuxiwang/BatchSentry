@@ -126,6 +126,7 @@ hiddenimports = [
     "core.pipeline.stage2",
     "core.pipeline.stage3",
     "core.pipeline.vision_gate",  # Round 139: stage3.py 函数内延迟导入 → 静态分析漏检
+    "core.vision_config",  # Round 147: config.py 上帝文件拆分的 vision 配置叶子（显式登记保清单完整）
     "core.pipeline.engine",
     "core.rules",
     "core.rules.base",

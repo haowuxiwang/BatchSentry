@@ -52,6 +52,7 @@ FILES = [
     "settings-ocr.js",
     "settings-feishu.js",
     "settings-rules.js",
+    "settings-vision.js",
     "settings.js",
 ]
 
@@ -886,3 +887,163 @@ class TestEnableThinkingWhitelistParity:
         )
         values = set(re.findall(r'<option value="([^"]+)"', m.group(1)))
         assert values == set(_THINKING_MODES)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 视觉互证 (VLM) 分区 + LLM 并发数控件
+# ─────────────────────────────────────────────────────────────────────
+# 假 DOM 不解析模板，stub 的 body 没有 vision 元素；按 _KB_EXTRA 的先例
+# 补齐元素（生产代码对它们判空早退，不是"缺了就整页挂掉"那一类）。
+_VISION_EXTRA = r"""
+__el("vision_provider", "select");
+["vision_model", "vision_max_pages", "vision_max_cells", "vision-badge",
+ "vision-save-btn", "vision-msg", "llm_concurrency"].forEach((id) => {
+  document.body.appendChild(__el(id));
+});
+"""
+
+
+def _probe_vision(body: str, *, settings: dict | None = None):
+    """同 `_probe`，但额外建出 vision 分区与并发数控件元素。"""
+    return run_js_async(
+        FILES,
+        _PRE + "\nawait settle();\n" + body,
+        stub=_stub(settings, None) + "\n" + _VISION_EXTRA,
+    )
+
+
+class TestVisionForm:
+    """vision 表单回填必须来自 GET payload 的 vision 块（护栏语义）。"""
+
+    def test_backfill_from_get_payload(self):
+        s = _settings(providers=[_prov("internal", configured=True)])
+        s["vision"] = {"provider": "internal", "model": "vlm-x",
+                       "max_pages": 4, "max_cells": 9, "enabled": True}
+        body = """
+console.log(JSON.stringify({
+  provider: el("vision_provider").value,
+  model: el("vision_model").value,
+  pages: el("vision_max_pages").value,
+  cells: el("vision_max_cells").value,
+  badge: txt("vision-badge"),
+  cls: el("vision-badge").className,
+}));
+"""
+        assert _probe_vision(body, settings=s) == {
+            "provider": "internal", "model": "vlm-x", "pages": "4", "cells": "9",
+            "badge": "已启用", "cls": "badge badge-success",
+        }
+
+    def test_missing_vision_defaults_to_off(self):
+        """GET 无 vision 块 ⇒ 关闭态 + 成本上限缺省 3/8（不得残留旧值）。"""
+        s = _settings()
+        s.pop("vision", None)
+        body = """
+console.log(JSON.stringify({
+  provider: el("vision_provider").value,
+  model: el("vision_model").value,
+  pages: el("vision_max_pages").value,
+  cells: el("vision_max_cells").value,
+  badge: txt("vision-badge"),
+}));
+"""
+        assert _probe_vision(body, settings=s) == {
+            "provider": "", "model": "", "pages": "3", "cells": "8",
+            "badge": "未启用",
+        }
+
+    def test_provider_options_reuse_llm_registry(self):
+        """选项来自 llm.providers；未配置密钥的必须标注（选了也跑不通）。"""
+        body = """
+console.log(JSON.stringify({ html: el("vision_provider").innerHTML }));
+"""
+        html = _probe_vision(body)["html"]
+        assert "关闭 · 不启用互证" in html, "缺「关闭」首项 —— 用户无法关掉互证"
+        assert 'value="glm"' in html and "未配置密钥" in html, (
+            "未配置密钥的 provider 选项缺标注（glm configured=False）"
+        )
+
+    def test_save_posts_vision_fields(self):
+        """分区独立保存：POST body 含 4 个 vision 字段（页/格为整数）。"""
+        s = _settings(providers=[_prov("internal", configured=True)])
+        body = """
+el("vision_provider").value = "internal";
+el("vision_model").value = "vlm-x";
+el("vision_max_pages").value = "4";
+el("vision_max_cells").value = "9";
+el("vision-save-btn").dispatchEvent({ type: "click" });
+await settle(20);
+const posts = __postBodies.filter((p) => p.url === "/api/settings");
+console.log(JSON.stringify({
+  body: posts.length ? posts[0].body : null,
+  msg: txt("vision-msg"),
+  btn: txt("vision-save-btn"),
+}));
+"""
+        out = _probe_vision(body, settings=s)
+        assert out["body"] is not None, "点击保存未发出 POST"
+        assert out["body"]["vision_provider"] == "internal"
+        assert out["body"]["vision_model"] == "vlm-x"
+        assert out["body"]["vision_max_pages"] == 4
+        assert isinstance(out["body"]["vision_max_pages"], int)
+        assert out["body"]["vision_max_cells"] == 9
+        assert isinstance(out["body"]["vision_max_cells"], int)
+        # 同 saveFeishu 范式：带上当前活跃 provider，避免后端按默认值热切
+        assert out["body"]["llm_provider"] == "deepseek"
+        assert out["msg"].startswith("✓"), out["msg"]
+        assert out["btn"] == "保存互证配置", "finally 未恢复按钮文案"
+
+
+class TestLlmConcurrencyControl:
+    def test_backfill_from_get_payload(self):
+        s = _settings()
+        s["llm"]["concurrency"] = 2
+        body = """
+console.log(JSON.stringify({ value: el("llm_concurrency").value }));
+"""
+        assert _probe_vision(body, settings=s) == {"value": 2}
+
+    def test_missing_concurrency_defaults_to_5(self):
+        s = _settings()
+        s["llm"].pop("concurrency", None)
+        body = """
+console.log(JSON.stringify({ value: el("llm_concurrency").value }));
+"""
+        assert _probe_vision(body, settings=s) == {"value": 5}, (
+            "缺省值须与 config.py 的 LLM_CONCURRENCY=5 一致"
+        )
+
+
+class TestVisionWhitelistParity:
+    """模板控件 ↔ 后端白名单一致性（纯静态断言，防"装饰控件"）。"""
+
+    def test_vision_section_and_nav_present(self):
+        html = SETTINGS_HTML.read_text(encoding="utf-8")
+        assert html.count('data-section="vision"') == 1
+        assert html.count('data-target="vision"') == 2, (
+            "桌面 + 移动导航各须一处 vision 链接"
+        )
+
+    def test_controls_exist_and_are_whitelisted(self):
+        from api.settings.write import _STATIC_FIELDS
+
+        html = SETTINGS_HTML.read_text(encoding="utf-8")
+        for field in ("vision_provider", "vision_model", "vision_max_pages",
+                      "vision_max_cells", "llm_concurrency"):
+            assert f'id="{field}"' in html, f"模板缺控件 #{field}"
+            assert field in _STATIC_FIELDS, (
+                f"{field} 不在 POST 白名单 —— 保存会静默丢弃（装饰控件）"
+            )
+
+    def test_save_channel_split(self):
+        """vision 控件只用 id（分区独立保存）；并发控件带 name（统一保存）。
+
+        vision 若带 name，底部统一保存会把空串当"未填"跳过 ⇒ 互证关不掉。
+        """
+        html = SETTINGS_HTML.read_text(encoding="utf-8")
+        assert 'name="vision_' not in html, (
+            "vision 控件不得带 name —— 统一保存跳过空串会导致互证无法关闭"
+        )
+        assert 'name="llm_concurrency"' in html, (
+            "并发控件缺 name —— 底部「保存全部设置」收集不到"
+        )

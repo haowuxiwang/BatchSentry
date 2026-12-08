@@ -48,6 +48,16 @@ _STATIC_FIELDS = {
     "ocr_slices": "OCR_SLICES",  # MinerU 分片 OCR（流式输出）页数/片
     "ocr_dual_compare": "OCR_DUAL_COMPARE",  # 门禁 3：双后端输出对比（opt-in）
     "llm_json_mode": "LLM_JSON_MODE",  # 结构化输出 json_object（网关不支持自动降级）
+    # 视觉互证（R3/P1a）：load_vision_config() 每次 job 调用期读 env，
+    # 保存后下方 os.environ 同步即热生效（无需 update_config 分支）。
+    # 空 vision_provider / vision_model = 关闭互证（整个门禁 no-op）。
+    "vision_provider": "VISION_PROVIDER",
+    "vision_model": "VISION_MODEL",
+    "vision_max_pages": "VISION_MAX_PAGES",
+    "vision_max_cells": "VISION_MAX_CELLS",
+    # Stage 2 并发 LLM 页面分析数（engine/stage2 调用期读 config["app"]，
+    # 热生效走 update_config 的 llm_concurrency 分支）
+    "llm_concurrency": "LLM_CONCURRENCY",
     # vLLM 思考模式：true/false/auto（auto = 不下发参数，走网关默认）
     "llm_enable_thinking": "LLM_ENABLE_THINKING",
     # 混合路由（H0）：LLM 外溢策略与熔断参数（默认 fail-closed）
@@ -60,6 +70,7 @@ _STATIC_FIELDS = {
     "paddle_ocr_api_url": "PADDLE_OCR_API_URL",
     "paddle_ocr_token": "PADDLE_OCR_TOKEN",
     "paddle_ocr_model": "PADDLE_OCR_MODEL",
+    "paddle_ocr_fallback_model": "PADDLE_OCR_FALLBACK_MODEL",
     "mineru_token": "MINERU_TOKEN",
     "mineru_base_url": "MINERU_BASE_URL",
     "mineru_model_version": "MINERU_MODEL_VERSION",
@@ -108,6 +119,14 @@ class SettingsUpdate(BaseModel):
     llm_internal_providers: Optional[str] = None
     llm_breaker_fails: Optional[int] = None
     llm_breaker_cooldown: Optional[int] = None
+    # 视觉互证（VLM）：provider 须已注册（复用其端点/Key），model 独立指定；
+    # 空 provider/model = 关闭。max_pages/max_cells 为成本上限（正整数）。
+    vision_provider: Optional[str] = None
+    vision_model: Optional[str] = None
+    vision_max_pages: Optional[int] = None
+    vision_max_cells: Optional[int] = None
+    # Stage 2 并发页数（正整数）
+    llm_concurrency: Optional[int] = None
     # 向后兼容字段（旧前端仍可使用）
     deepseek_api_key: Optional[str] = None
     deepseek_base_url: Optional[str] = None
@@ -120,6 +139,8 @@ class SettingsUpdate(BaseModel):
     paddle_ocr_api_url: Optional[str] = None
     paddle_ocr_token: Optional[str] = None
     paddle_ocr_model: Optional[str] = None
+    # 拥塞降级模型（空串 = 关闭降级）
+    paddle_ocr_fallback_model: Optional[str] = None
     mineru_token: Optional[str] = None
     mineru_model_version: Optional[str] = None
     mineru_language: Optional[str] = None
@@ -251,7 +272,10 @@ def _build_env_updates(
         # llm_provider 需校验为已注册的 provider（如果新增 provider 的
         # llm_providers_add 与 llm_provider 同批提交，注册表尚未更新，
         # 我们允许这次写入但内存热更新在 add 之后执行）
-        if field in ("llm_breaker_fails", "llm_breaker_cooldown"):
+        if field in (
+            "llm_breaker_fails", "llm_breaker_cooldown",
+            "llm_concurrency", "vision_max_pages", "vision_max_cells",
+        ):
             try:
                 n = int(value)
             except (TypeError, ValueError):
@@ -283,6 +307,33 @@ def _build_env_updates(
                 continue
             env_updates[env_key] = str(n)
             mem_updates[field] = n
+            continue
+        # 视觉互证 provider：空串 = 关闭互证（放行）；非空须已注册
+        # （与 llm_provider 同口径，含同批 llm_providers_add）。
+        # 不写 mem_updates —— load_vision_config 调用期读 env。
+        if field == "vision_provider":
+            name = str(value).strip().lower()
+            if name:
+                if not _validate_provider_name(name):
+                    errors.append(f"invalid vision_provider name: {value!r}")
+                    continue
+                registered = set(config["providers"].keys())
+                add_names = {
+                    n.strip().lower()
+                    for n in str(req.llm_providers_add or "").split(",")
+                    if n.strip()
+                }
+                if name not in registered and name not in add_names:
+                    errors.append(
+                        f"vision_provider {name!r} is not a registered provider "
+                        f"(registered: {sorted(registered)})"
+                    )
+                    continue
+            env_updates[env_key] = name
+            continue
+        if field == "vision_model":
+            # 模型标识不做白名单（网关模型名任意）；空串 = 关闭互证
+            env_updates[env_key] = str(value).strip()
             continue
         if field == "llm_provider":
             name = str(value).strip().lower()
