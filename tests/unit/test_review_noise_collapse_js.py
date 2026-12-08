@@ -223,3 +223,61 @@ console.log(JSON.stringify({
         assert 'data-type="{{ f.type }}"' in macro
         assert 'data-readability="1"' in macro
         assert "f.aggregate_meta and f.aggregate_meta.readability" in macro
+
+
+class TestDocScopeDefaultClosed:
+    """F-9 补充（2026-12-08）：文档级汇总默认收起 + summary 实质计数。
+
+    混合汇总区（噪声+实质跨页条目）不在 collapseNoise 的整区折叠判据内，
+    渲染层若默认 open，同一面跨页汇总墙会在每页置顶展开（信息爆炸）。
+    锁：渲染层默认收起；含实质条目时 summary 明示条数（不静默藏实质发现）。
+    """
+
+    def test_render_doc_scope_closed_with_real_count(self):
+        out = _probe(
+            """
+F.renderFindings([
+  { id: 1, page: 1, type: "completeness", severity: "info", source: "rule",
+    description: "签名聚合", status: "pending", tier: "rule",
+    aggregate_meta: { scope: "document", readability: true, count: 2, pages: [1], members: [] } },
+  { id: 2, page: 1, type: "suspicious_date", severity: "warning", source: "llm_cross",
+    description: "跨页日期存疑", status: "pending", tier: "llm",
+    aggregate_meta: { scope: "document", count: 2, pages: [1], members: [] } },
+], false, 2);
+const html = list.innerHTML;
+console.log(JSON.stringify({
+  closed: html.indexOf('<details id="doc-scope-findings" class="border-b border-border py-2 px-1">') === 0,
+  real: html.includes("含 1 条实质发现，展开核对"),
+  count: html.includes("2 条跨页汇总"),
+}));
+"""
+        )
+        assert out["closed"] is True, "文档级汇总默认收起（每页重复展开=信息爆炸）"
+        assert out["real"] is True, "含实质条目时 summary 必须明示条数"
+        assert out["count"] is True
+
+    def test_render_all_noise_doc_scope_no_real_suffix(self):
+        out = _probe(
+            """
+F.renderFindings([
+  { id: 1, page: 1, type: "completeness", severity: "info", source: "rule",
+    description: "签名聚合", status: "pending", tier: "rule",
+    aggregate_meta: { scope: "document", count: 2, pages: [1], members: [] } },
+], false, 1);
+const html = list.innerHTML;
+console.log(JSON.stringify({
+  closed: html.indexOf('<details id="doc-scope-findings" class="border-b border-border py-2 px-1">') === 0,
+  suffix: html.includes("实质发现"),
+}));
+"""
+        )
+        assert out["closed"] is True
+        assert out["suffix"] is False, "全噪声汇总不挂实质计数（文案不得误导）"
+
+    def test_ssr_doc_scope_default_closed_same_wording(self):
+        """SSR 与 AJAX 同源锁：模板默认收起 + 实质计数文案与 JS 一致。"""
+        src = (_PROJECT_ROOT / "templates" / "review.html").read_text(encoding="utf-8")
+        assert '<details id="doc-scope-findings" class="border-b border-border py-2 px-1">' in src
+        assert "含 {{ doc_real_count }} 条实质发现，展开核对" in src
+        js = (_PROJECT_ROOT / "static" / "review-findings.js").read_text(encoding="utf-8")
+        assert "含 ${docReal} 条实质发现，展开核对" in js

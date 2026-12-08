@@ -790,11 +790,20 @@
     let html = "";
     let cardIndex = 0;
     // 文档级摘要置顶：带"整份记录"说明，避免把跨页汇总读成本页缺陷。
+    // 默认收起（与 SSR 同源，F-9 补充 2026-12-08）：混合汇总区不在
+    // collapseNoise 整区折叠判据内，默认 open 会让同一面跨页汇总墙在每页
+    // 置顶展开；含实质条目时 summary 明示条数，避免实质发现被静默藏掉
+    // （标注模式自动展开）。实质判据与模板 doc_real_count 同源。
     if (docScope.length) {
+      const docReal = docScope.filter(
+        (f) =>
+          f.type !== "completeness" &&
+          !(f.aggregate_meta && f.aggregate_meta.readability),
+      ).length;
       html +=
-        `<details id="doc-scope-findings" class="border-b border-border py-2 px-1" open>` +
+        `<details id="doc-scope-findings" class="border-b border-border py-2 px-1">` +
         `<summary class="cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">` +
-        `全份记录（${docScope.length} 条跨页汇总 · 不计入本页）</summary>` +
+        `全份记录（${docScope.length} 条跨页汇总 · 不计入本页${docReal ? ` · 含 ${docReal} 条实质发现，展开核对` : ""}）</summary>` +
         `<p class="mt-1 text-meta text-muted-foreground leading-relaxed">` +
         `以下条目的范围是<span class="text-foreground font-medium">整份记录</span>` +
         `（同一事实在多个页面重复出现），不是当前页的独立问题；逐页明细见各条的「聚合明细」。</p>` +

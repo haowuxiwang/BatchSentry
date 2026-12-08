@@ -708,9 +708,16 @@
                        本页的独立问题，而是跨页汇总。判据来自 aggregate_meta.scope，
                        不计入本页条目数与侧边栏计数。 #}
                     {% if doc_scope_findings %}
-                    <details id="doc-scope-findings" class="border-b border-border py-2 px-1" open>
+                    {# F-9 补充（2026-12-08）：混合汇总区（噪声+实质跨页条目）不在
+                       collapseNoise 的整区折叠判据内，此前 SSR 默认 open 会让同一面
+                       跨页汇总墙在每页置顶展开（信息爆炸）。改为默认收起；含实质条目
+                       时 summary 明示条数，避免实质发现被静默藏掉（标注模式自动展开）。
+                       实质判据与 review-findings.js 的 docReal 同源：非 completeness
+                       且非可读性提示。 #}
+                    {% set doc_real_count = doc_scope_findings | rejectattr('type', 'equalto', 'completeness') | rejectattr('aggregate_meta.readability', 'true') | list | length %}
+                    <details id="doc-scope-findings" class="border-b border-border py-2 px-1">
                         <summary class="cursor-pointer select-none text-body font-medium text-muted-foreground hover:text-foreground">
-                            全份记录（{{ doc_scope_count }} 条跨页汇总 · 不计入本页）
+                            全份记录（{{ doc_scope_count }} 条跨页汇总 · 不计入本页{% if doc_real_count %} · 含 {{ doc_real_count }} 条实质发现，展开核对{% endif %}）
                         </summary>
                         <p class="mt-1 text-meta text-muted-foreground leading-relaxed">
                             以下条目的范围是<strong class="text-foreground">整份记录</strong>（同一事实在多个页面重复出现），

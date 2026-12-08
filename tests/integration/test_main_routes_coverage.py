@@ -157,6 +157,44 @@ class TestReviewPageFullRendering:
         assert status["page_finding_counts"]["1"]["total"] == 2
 
     @pytest.mark.asyncio
+    async def test_mixed_doc_scope_default_closed_with_real_count(
+        self, client_with_full_job, test_db,
+    ):
+        """F-9 补充：混合汇总区（噪声+实质）默认收起，summary 明示实质条数。
+
+        混合区不在 collapseNoise 整区折叠判据内；默认 open 会让同一面跨页
+        汇总墙在每页置顶展开（信息爆炸）。收起但明示实质条数 = 不静默藏发现。
+        """
+        import json as _json
+
+        metas = (
+            ("completeness", {
+                "scope": "document", "readability": True,
+                "family": "checkbox_unreadable", "count": 5,
+                "pages": [1, 3], "page_counts": {"1": 3, "3": 2}, "members": [],
+            }),
+            ("suspicious_date", {
+                "scope": "document", "family": "date", "count": 2,
+                "pages": [1, 3], "page_counts": {"1": 1, "3": 1}, "members": [],
+            }),
+        )
+        for ftype, meta in metas:
+            await test_db.execute(
+                "INSERT INTO findings (job_id, page, type, severity, source, "
+                "description, status, aggregate_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "full-job", 1, ftype, "info", "rule",
+                    "合成跨页汇总条目", "pending", _json.dumps(meta, ensure_ascii=False),
+                ),
+            )
+        await test_db.commit()
+        c, _ = client_with_full_job
+        r = await c.get("/jobs/full-job/review?page=1")
+        assert r.status_code == 200
+        assert "全份记录（2 条跨页汇总 · 不计入本页 · 含 1 条实质发现，展开核对）" in r.text
+        assert '<details id="doc-scope-findings" class="border-b border-border py-2 px-1">' in r.text
+
+    @pytest.mark.asyncio
     async def test_document_scope_visible_on_non_anchor_page(
         self, client_with_full_job, test_db,
     ):
