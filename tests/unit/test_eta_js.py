@@ -34,7 +34,8 @@ def _run_node(body: str):
             encoding="utf-8",
         )
         r = subprocess.run(
-            ["node", str(p)], capture_output=True, text=True, timeout=30
+            ["node", str(p)], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=30
         )
     return r
 

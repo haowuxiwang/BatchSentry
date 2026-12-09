@@ -52,7 +52,8 @@ def status_dot_classes(js_text: str, states=STATES) -> dict[str, str]:
         )
         r = subprocess.run(
             ["node", "-e", script, p, json.dumps(list(states))],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60,
         )
         if r.returncode != 0:
             raise AssertionError(

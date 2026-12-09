@@ -49,7 +49,7 @@ def _run_probe(probe: str):
         p = Path(td) / "probe.js"
         p.write_text(src, encoding="utf-8")
         r = subprocess.run(["node", str(p)], capture_output=True, text=True,
-                           timeout=30)
+                           encoding="utf-8", errors="replace", timeout=30)
     assert r.returncode == 0, f"node failed: {r.stderr}"
     return json.loads(r.stdout.strip().splitlines()[-1])
 

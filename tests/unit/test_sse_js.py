@@ -95,7 +95,7 @@ def _run_node(script: str):
             encoding="utf-8",
         )
         r = subprocess.run(["node", str(p)], capture_output=True, text=True,
-                           timeout=30)
+                           encoding="utf-8", errors="replace", timeout=30)
     assert r.returncode == 0, f"node failed: {r.stderr}"
     out = r.stdout.strip().splitlines()
     assert out, "node 无输出"

@@ -531,7 +531,10 @@ def run_js(
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "probe.js"
         p.write_text(src, encoding="utf-8")
-        r = subprocess.run(["node", str(p)], capture_output=True, text=True, timeout=timeout)
+        # encoding 必须显式 utf-8：CI 的 Windows runner 默认 cp1252，node 输出中文
+        # 会在读取线程里 UnicodeDecodeError ⇒ stdout=None（本地 936/65001 恰好不炸）。
+        r = subprocess.run(["node", str(p)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
     assert r.returncode == 0, f"node failed:\nSTDERR:\n{r.stderr}\nSTDOUT:\n{r.stdout}"
     last = r.stdout.strip().splitlines()[-1]
     return json.loads(last) if expect_json else last
